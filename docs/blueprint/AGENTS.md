@@ -17,7 +17,9 @@ Run `python3 -I tools/flows/flows.py brief docs/blueprint/flows.json <file>`. It
 | A harness verb (identify, presence, intent, inject, wake, resume, fork_ask, board verbs) | `src/local/adapters/<harness>.py` | `src/local/hooks/rewake.sh`, and `taskboard/taskboard_core/notifications.py#listen` for T3 Code |
 | A membership or repository-access rule | `src/hub/network` | none yet: the first one sets the pattern |
 | A file intent rule | `src/hub/intents` | `src/hub/conflicts/__init__.py` |
-| Redelivery or expiry of a wake | `src/hub/watcher` | `taskboard/taskboard_core/shepherd.py` |
+| Redelivery or expiry of a wake | `src/hub/watcher` | `taskboard/taskboard_core/shepherd.py` (read it; do not edit it) |
+| A pause, resume or handoff rule | `src/hub/watcher` | the wake redelivery in `src/hub/watcher` once built; the shepherd's 3 s loop until then |
+| A snapshot or work record | `src/local/daemon`, with its schema `src/contract/schemas/work_record.json` and a fixture | `src/contract/fixtures` |
 | A ladder step | `src/hub/decisions` | `src/hub/decisions/rules.py` |
 | A schema for a message or tool | `src/contract/schemas` with a fixture | `src/contract/fixtures` |
 | A test | `src/tests` | `src/tests/test_flow_hosted.py` |
@@ -36,6 +38,8 @@ A test exists only for behavior a user or caller can observe, and the map names 
 | Owner override | m-veto in `src/hub/decisions` | ladder chart in `statecharts/coordinate` |
 | Edits under an intent | m-intent, the pre-edit hook in `src/local/guard` | policy edits-under-intent in `conform`; `statecharts/mainline` in CI |
 | One claim per wake | m-wake-claim in `src/hub/delivery` | policy wakes-claimed-once in `conform`; `statecharts/wake` in CI |
+| One claim per handoff | m-handoff-claim in `src/hub/watcher` | policy handoffs-claimed-once in `conform`; `statecharts/handoff` in CI |
+| Work leaves the laptop | m-work-record in `src/local/daemon` | policy work-leaves-the-laptop in `conform`; `statecharts/workrecord` in CI |
 | Data access | `src/hub/db` | `boundaries`: only `db` imports `sqlite3` |
 | Errors | `PastorError` from `src/contract` | contract tests |
 
@@ -48,7 +52,7 @@ A test exists only for behavior a user or caller can observe, and the map names 
 - `conform`: a write outside a store's owner, a status set outside its chart, a file outside its layout place, a test the map does not name, contract drift.
 - `python3 -m unittest discover -s src/tests` and `board conformance` against the team's Board server.
 - The adapter conformance suite for each harness adapter.
-- The six models in `docs/blueprint/statecharts/`: every safe configuration passes and every naive configuration still fails.
+- The eight models in `docs/blueprint/statecharts/`, through `statecharts/check.sh`: every safe configuration passes and every naive configuration still breaks its named rule.
 
 When one fails, fix the code, or change the map with `flows.py decide`. Do not push with `--no-verify`.
 

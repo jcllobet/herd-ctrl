@@ -1,6 +1,8 @@
 # Task
 
-TLC reached 553 states, more than the chart budget of 500, so the chart draws only the bug paths: 3 states and 3 arrows.
+TLC reached 415 states and 1204 steps. The chart draws 8 states and 19 arrows.
+The chart does not draw 329 steps that stay in one chart state.
+The view hides 152 steps, so the chart does not draw them.
 
 ## NoWriteWithoutLiveClaim breaks
 The shortest path has 3 steps:
@@ -10,4 +12,4 @@ The shortest path has 3 steps:
 3. an agent with an old claim writes: Completed
 
 ## Rules that hold
-SliceBounded, OneControllerWhileWorking, NoControllerWhenBlocked, NoDeadlock
+SliceBounded, OneControllerWhileWorking, NoControllerWhenBlocked, PausedWorkCanBeResumed, OfferedToSomeoneElse, NoOfferAfterAVeto, NoDeadlock

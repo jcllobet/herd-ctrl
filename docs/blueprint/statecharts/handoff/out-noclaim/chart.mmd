@@ -1,0 +1,43 @@
+---
+title: "Handoff: the watcher moves a paused task to an agent with usage left"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: owner
+    lg2: Breaks AtMostOneTakeoverPerPause or NoTakeoverAfterVeto
+    lg3: Path to the AtMostOneTakeoverPerPause or NoTakeoverAfterVeto bug
+  }
+  class lg0 blue
+  class lg1 orange
+  class lg2 breaks
+  class lg3 bugPath
+  s0: Jesus's agent working
+  s1: Paused, Jesus's agent out of usage
+  s2: Offered to Jan's agent, Jesus may veto
+  s3: Paused, Jesus vetoed the handoff
+  s4: Jan's agent working, taken after a veto
+  s5: Jan's agent working, two agents took it
+  [*] --> s0
+  s0 --> s1: the controller runs out of usage
+  s1 --> s1: its usage limit resets
+  s1 --> s2: the watcher offers it
+  s2 --> s3: the paused agent's owner vetoes
+  s2 --> s0: the paused agent resumes, usage back
+  s3 --> s4: the offered agent claims it
+  s0 --> s5: the offered agent claims it
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 blue
+  class s0 bugPath
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 orange
+  class s3 bugPath
+  class s4 orange
+  class s4 breaks
+  class s4 bugPath
+  class s5 blue
+  class s5 breaks
+  class s5 bugPath

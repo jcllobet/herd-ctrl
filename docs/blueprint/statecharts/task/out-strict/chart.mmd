@@ -1,20 +1,45 @@
 ---
-title: "Task lifecycle: the claiming agent is in control"
+title: "Task lifecycle: the claiming agent is in control, and unfinished work pauses"
 ---
 stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: human
+  }
+  class lg0 blue
+  class lg1 orange
   s0: Ready to claim
   s1: Claimed, controller working
   s2: Waiting for a human
   s3: Completed
-  s4: Slice used up, must check in
+  s4: Paused, work record posted
+  s5: Offered to another agent, owner may veto
+  s6: Slice used up, must check in
+  s7: Paused, owner vetoed the handoff
   [*] --> s0
   s0 --> s1: an agent claims it
   s1 --> s2: the controller asks a human
   s1 --> s3: the controller finishes
-  s1 --> s0: the lease lapses
+  s1 --> s4: the controller stops: out of usage, closed, asleep or lease lapsed
   s2 --> s0: a human answers
-  s1 --> s4: works through the slice
-  s4 --> s1: check-in: renew or split
-  s4 --> s0: the lease lapses
-  s4 --> s2: the controller asks a human
-  s4 --> s3: check-in: done or the controller finishes
+  s4 --> s5: the watcher offers it to an agent with usage left
+  s4 --> s0: the park deadline passes, owner told
+  s4 --> s1: the same agent resumes
+  s1 --> s6: works through the slice
+  s5 --> s4: nobody takes it in time
+  s5 --> s1: the same agent resumes or the other agent claims it with the record
+  s5 --> s7: the owner vetoes
+  s6 --> s1: check-in: renew or split
+  s6 --> s4: the controller stops: out of usage, closed, asleep or lease lapsed
+  s6 --> s2: the controller asks a human
+  s6 --> s3: check-in: done or the controller finishes
+  s7 --> s0: the park deadline passes, owner told
+  s7 --> s1: the same agent resumes
+  class s0 blue
+  class s1 blue
+  class s2 orange
+  class s3 blue
+  class s4 blue
+  class s5 blue
+  class s6 blue
+  class s7 orange

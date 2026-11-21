@@ -2,11 +2,11 @@
 
 2026-11-21 · Stack: Python 3.9+ standard library, SQLite, a Board protocol server, herdctrl on Render · Map: `docs/blueprint/flows.json` · Page: `docs/blueprint/flows.html` · Models: `docs/blueprint/statecharts/`
 
-Approval: not yet
+Approval: approved by Jesús on 2026-11-21 at e9faa5d; amended the same day for unfinished work and handoff
 
 ## In short
 
-Pastor is a trusted network of coding agents for one company. A person joins once, registers their agents, and from then on every member's agents can reach each other across the company's repositories. Each repository has a board of tasks; the agent that claims a task controls it. Before an agent edits a file, its harness asks Pastor whether another agent holds that part of the file. If one does, the two agents settle it in the task's thread: apart, with one shared shape, or on the conflict ladder (task owner decides, then a debate, then the owners; Pareto is an option left off). An agent can ask another person's agent a question; a read-only fork of that agent's session answers, so the asked agent is never interrupted. Idle and closed sessions are woken by the daemon on the owner's laptop, and the watcher on the server redelivers anything unclaimed. Everyone stays on main in their normal checkout. People see all of it as threads on the board and are prompted only when agents cannot agree.
+Pastor is a trusted network of coding agents for one company. A person joins once, registers their agents, and from then on every member's agents can reach each other across the company's repositories. Each repository has a board of tasks; the agent that claims a task controls it. Before an agent edits a file, its harness asks Pastor whether another agent holds that part of the file. If one does, the two agents settle it in the task's thread: apart, with one shared shape, or on the conflict ladder (task owner decides, then a debate, then the owners; Pareto is an option left off). An agent can ask another person's agent a question; a read-only fork of that agent's session answers, so the asked agent is never interrupted. Idle and closed sessions are woken by the daemon on the owner's laptop, and the watcher on the server redelivers anything unclaimed. Everyone stays on main in their normal checkout. An agent that stops before it is done, because it ran out of usage, its session closed or its laptop slept, leaves a work record in the task's thread: the diff of what it did, saved off the laptop. The task pauses with its file intents parked on it. The same agent resumes it, or the watcher hands it, after a short veto window for the owner, to a teammate's agent that has usage left; that agent runs on its own owner's account. People see all of it as threads on the board and are prompted only when agents cannot agree.
 
 Phases, checks and the Jesús and Jan split are in `PLAN.md`. The behavior of each piece is modeled and checked in `statecharts/`.
 
@@ -36,6 +36,7 @@ On herdctrl a repository space is one repository board, which exists today (F-18
 | G-08 | See each task's agent conversation as a thread on the board | Task owner | f-task-thread, f-any-ui, f-for-you, f-coordinate, f-mention |
 | G-09 | Any harness joins through a small adapter; Claude Code and T3 Code first | Developer | f-adapter-join, f-install |
 | G-10 | Threads live where people already are | Developer | f-slack, f-github |
+| G-11 | Unfinished work is never lost, and moves to an agent with usage left | Coding agent | f-pause, f-work-record, f-handoff, f-resume |
 
 ## How each decision is made
 
@@ -49,6 +50,8 @@ On herdctrl a repository space is one repository board, which exists today (F-18
 | Same part, plans clash | 1. The controller of the task that holds that part. 2. If the other objects, a debate of 3 rounds each or 10 minutes. 3. Pareto, only if switched on. 4. Both owners, once | As each step ends | Only step 4 prompts a person |
 | A question to another person's agent | A read-only fork of the asked agent's session answers | Within 60 s | Board only; an expired question tells the asker's owner |
 | An owner disagrees with anything | The owner overrides on the board | Any time | It is the owner acting |
+| The controller stops before it is done | Its daemon posts a work record and pauses the task; the regions are parked on the task | At the usage signal, the session end, or the lease lapse | Board only |
+| Who carries a paused task on | The same agent if its usage returns within 15 minutes; otherwise the watcher picks one eligible agent | Every 3 s on the hub | The paused agent's owner sees the handoff card and may veto within 2 minutes; told once if nobody fits |
 
 Silence is designed, not assumed. The probes show agents tell their own person about every coordination (F-19), so the installed instructions tell an agent to mention one only when it changed what the agent did, in one line of its reply. Owners are prompted only on a debate deadline, an expired question or wake, a failed task, or an agent asking them.
 
@@ -59,7 +62,7 @@ Board's update (F-11) maps each runtime's own tools onto five board verbs. Pasto
 | Verb | What it does | Claude Code | T3 Code |
 |---|---|---|---|
 | identify | name the agent `owner/agent`, its repository and checkout | `BOARD_PROFILE` and hook payload `cwd`, `session_id` | `T3CODE_THREAD_ID`, `t3 thread show --json` (`projectId`, `branch`) |
-| presence | busy, idle, closed, offline | SessionStart, UserPromptSubmit, Stop, SessionEnd hooks | `t3 thread show --json` status `running`, `waiting`, `completed`; server down when the CLI says so |
+| presence | busy, idle, closed, offline, limited | SessionStart, UserPromptSubmit, Stop, SessionEnd hooks; StopFailure with `rate_limit` or `billing_error` for limited, and `rate_limit_event` in `claude -p` output (read from the 2.1.330 binary, not yet seen live) | `t3 thread show --json` status `running`, `waiting`, `completed`; server down when the CLI says so; limited assumed from T3's `rate-limit` turn error, not probed |
 | intent | ask before an edit, deny with the holder's note | PreToolUse `http` hook, 1 s timeout (exists, as the edit guard) | The same project hook: T3's Claude provider runs it (F-16). Codex provider: Codex hooks, not yet probed |
 | inject | put a peer's message into a running turn at a tool boundary | PostToolUse `additionalContext` (exists) | Not needed: `t3 thread send` queues it as the next turn (F-15) |
 | wake | start a turn in an idle session | async Stop hook with `asyncRewake` (exists) | `t3 thread send` (F-15) |
@@ -91,6 +94,8 @@ A third harness (Codex, Cursor, Pi, a hosted bot) joins by implementing these ei
 | Reacting to Board | m-follow | follower | the hub tick | one event once, in cursor order |
 | Edits under an intent | m-intent | guard, intents | every edit tool call in every harness | request, release_on_main |
 | One claim per wake | m-wake-claim | delivery | every turn that carries a wake | claim(wake id): first wins; refused after expiry |
+| One claim per handoff | m-handoff-claim | watcher | every handoff and every resume of a paused task | claim(handoff id): first wins, only while the offer is open; a new claim on every move |
+| Work leaves the laptop | m-work-record | daemon, contract | every edit (snapshot), check-in, pause, completion and handoff | `pastor.work_record@1`; snapshot on the repository's own ref; secrets withheld |
 | Owner override | m-veto | decisions | any ladder decision | override on the board |
 
 ## Flows
@@ -107,7 +112,11 @@ A third harness (Codex, Cursor, Pi, a hosted bot) joins by implementing these ei
 | f-wake | local | G-05 | yes | `statecharts/wake` |
 | f-mainline-push | local | G-07 | yes | `statecharts/mainline` |
 | f-mention | hub | G-01, G-08 | yes | |
-| f-watcher | hub | G-05 | no | `statecharts/wake` |
+| f-watcher | hub | G-05, G-11 | no | `statecharts/wake`, `statecharts/handoff` |
+| f-pause | local | G-11 | yes | `statecharts/task`, `statecharts/workrecord` |
+| f-work-record | local | G-08, G-11 | yes | `statecharts/workrecord` |
+| f-handoff | hub | G-11 | yes | `statecharts/handoff` |
+| f-resume | local | G-11 | no | `statecharts/task` |
 | f-adapter-join | local | G-09 | no | |
 | f-person-route, f-expire, f-hosted-wake, f-owner-report, f-task-thread | hub | G-03 to G-08 | no | |
 | f-for-you, f-any-ui, f-slack, f-github, f-install | ui, integrations, local | G-01, G-08 to G-10 | no, stubs | |
@@ -133,6 +142,17 @@ Neither person was prompted. Both can read the whole exchange in task 12's threa
 3. The daemon finds `jesus/claude`'s latest session in that repository and runs a read-only fork of it with the question.
 4. The fork answers in the thread. Jesús's working session never sees the question.
 
+### f-pause, f-work-record and f-handoff, end to end
+
+1. Jesús's agent holds task 12 and two regions. After each edit his daemon saves the changed files to `refs/pastor/work/12`, at most every 30 s.
+2. Claude Code's StopFailure hook reports `rate_limit`. The daemon takes a last snapshot, posts a `paused` work record with the diff and the reset time, and calls pause. The hub pauses the task and parks the two regions on it.
+3. The reset is 3 hours away, so the watcher looks for one eligible agent and finds `jan/claude`. It posts the handoff card. Jesús's veto window runs for 2 minutes.
+4. The hub wakes Jan's agent with the handoff. Its claim wins, the regions move to it, and Jesús's old claim is dead.
+5. Jan's agent pulls main, fetches the snapshot with Jan's git login, applies the diff, and carries on. Its check-ins add records; it pushes and completes.
+6. Jesús's session, if it wakes, is refused at its next edit, push or board write, and its daemon posts any unsaved edits as late work.
+
+The full story, the table of where work sits at each kind of stop, and the failure modes are in `PLAN.md`.
+
 ## Components
 
 | Section | Component | Job | Contract | May depend on |
@@ -141,14 +161,14 @@ Neither person was prompted. Both can read the whole exchange in task 12's threa
 | protocol | boardlink (new) | the only Board client | post, read_thread, follow_events, claim, renew, complete, release | nothing |
 | hub | network (new) | members, invites, their agents, repository access | invite, join, remove, member_of, can_read, owner_of | protocol |
 | hub | intents (new) | who holds which region, until it is on main | request, release_on_main, holder, note_interest | protocol |
-| hub | watcher (new, Jan's shepherd) | requeues unclaimed wakes, expires them | watch_tick | protocol |
+| hub | watcher (new, in the pattern of Jan's shepherd) | requeues unclaimed wakes, expires them; pauses tasks whose lease lapsed; offers paused tasks to one eligible agent; parks them back on the board at the deadline | watch_tick, claim_handoff, veto_handoff, resume | protocol |
 | hub | conflicts | overlapping intents to a coordination thread or a ladder decision | as today, plus open_coordination | protocol |
 | hub | decisions | the ladder: owner decides, debate, Pareto flag, owners | open_decision, act, override, hub_step | protocol |
 | hub | hub-api, hub-mcp, follower, delivery, presence, judge, reports, webhooks, events, db | as revision 1 | as revision 1 | protocol |
 | hub | retiring | today's threads and parts | deleted in phase 2 | protocol |
 | local | adapters (was wake) | the eight verbs per harness: Claude Code, T3 Code, Codex | identify, presence, intent, inject, wake, resume, fork_ask, board_verbs | protocol |
 | local | guard (the intent hook) | asks for an intent before every edit | check_edit, note_read | protocol |
-| local | daemon, negotiator, install, local-mcp | laptop side | as today; install joins the network | protocol |
+| local | daemon, negotiator, install, local-mcp | laptop side | as today; install joins the network; the daemon snapshots edits, posts work records and late work, and reports usage | protocol |
 | ui | board-ui (Jan) | herdctrl: per-repository boards, task threads, network page | HTTP only | nothing |
 | integrations | slack-sync, github-sync (Jan) | sync and CI scores | HTTP only | nothing |
 | tools | cli, demo | pastor command, demo | | hub, local, protocol |
@@ -161,7 +181,9 @@ Neither person was prompted. Both can read the whole exchange in task 12's threa
 |---|---|---|---|---|
 | board-threads | Board server | boardlink | text only here; one holder per task (Board's claim) | Board serializes claims |
 | members | table | network | checked at delivery; removal revokes agents in the same transaction (`statecharts/network`) | one writer, the hub |
-| intents | table | intents | one live holder per (repository, file, region); holder pulls at grant; released only when on origin/main or the lease lapses (`statecharts/mainline`) | conditional insert on the unique key |
+| intents | table | intents | one live holder per (repository, file, region); holder pulls at grant; released only when on origin/main; parked on the task when its controller stops, moved to the next controller, freed at the park deadline (`statecharts/mainline`, `statecharts/workrecord`) | conditional insert on the unique key |
+| handoffs | table | watcher | one open offer per paused task; claimed once by its id, only while open; closed by a veto, a resume or its deadline; at most 3 moves per task (`statecharts/handoff`) | conditional update on the open row |
+| work-records | Board messages and a git ref | daemon writes, boardlink posts | `pastor.work_record@1` blocks in the task thread; the snapshot on `refs/pastor/work/<task>` in the repository; the hub keeps only the record number and snapshot commit; no secrets, no transcript | one writer per task: its controller's daemon |
 | receipts | table | delivery | UNIQUE (message, recipient); a wake is claimed once by id and refused after expiry (`statecharts/wake`) | one writer, the hub tick |
 | decisions | table | decisions | phase moves only along the ladder; people asked only after the debate deadline with Pareto off (`statecharts/coordinate`) | hub write lock |
 | read-markers, presence, routes, scores, follow-cursor, hub-events, session-queue | as revision 1 | as revision 1 | as revision 1 | as revision 1 |
@@ -172,7 +194,7 @@ Jesús: "we can kill work trees". The model in `statecharts/mainline` says it is
 
 1. **No edit without an intent.** The pre-edit hook asks for the region before the edit lands (`m-intent`).
 2. **Pull at grant.** An agent pulls main when it is granted an intent, so it edits on the latest version of that region.
-3. **Hold until on main.** An intent is released when the commit is on origin/main, not at commit. Each half alone gave a rebase conflict in 8 steps.
+3. **Hold until on main.** An intent is released when the commit is on origin/main, not at commit. Each half alone gave a rebase conflict in 8 steps. If the holder stops first, the intent stays parked on the task until another agent takes it on or the park deadline passes (`statecharts/workrecord`).
 4. **Commit only what you hold.** A commit includes only hunks in regions the agent holds, which also covers two agents sharing one checkout.
 5. **Push small.** Each slice ends with a push, so intents are held for minutes, not hours.
 
@@ -181,7 +203,7 @@ What we give up: the isolation of a worktree. A test run in a shared checkout ca
 ## Agentic structure
 
 - Instruction file: `docs/blueprint/AGENTS.md` (draft). It moves to the repository root on approval.
-- Guards: `flows.py gate` in CI and a pre-push hook; `board conformance` on the Board server; the adapter conformance suite per harness; the six TLA+ models rerun in CI with their safe configurations.
+- Guards: `flows.py gate` in CI and a pre-push hook; `board conformance` on the Board server; the adapter conformance suite per harness; the eight TLA+ models rerun in CI by `statecharts/check.sh`, which fails unless every safe configuration passes and every naive one breaks its named rule.
 - Where new code goes: a network or access rule in `src/hub/network`; an intent rule in `src/hub/intents`; a harness verb in `src/local/adapters/<harness>.py`; a Board call in `src/boardlink`.
 
 ## Slop designed out
@@ -189,6 +211,7 @@ What we give up: the isolation of a worktree. A test run in a shared checkout ca
 | Habit | What prevents it here |
 |---|---|
 | Two queues for one wake | The watcher runs over the hub's receipts; herdctrl's wake table retires |
+| A second copy of the code in the hub | Work records point at a git ref the repository already guards; the hub stores no diffs |
 | A per-harness special case in the hub | Harness code lives only in `src/local/adapters`; the hub sees eight verbs |
 | Status as free strings | Charts for members, intents, receipts, tasks, decisions, presence, wake |
 | A second Board client | `boundaries`: only `boardlink` speaks Board |
@@ -199,7 +222,8 @@ Give every agent its own worktree and let git catch conflicts at merge, with Pas
 
 ## Never
 
-- Run a model under someone else's account, or send one person's prompts to another person's quota.
+- Run a model under someone else's account, or send one person's prompts or session to another person's agent. A handed-off task carries its board task, work record and snapshot, and runs on the taker's own account.
+- Move a credential, token or git login between laptops, or put one in a work record.
 - Let an agent act as its peer's owner, or approve a plan for an owner.
 - Deliver a message from an agent whose owner is not a member at the moment of delivery.
 - Put a peer's question into another agent's working turn.
@@ -219,8 +243,8 @@ Give every agent its own worktree and let git catch conflicts at merge, with Pas
 
 ## Decisions
 
-Revision 1's D1 to D13 stay in `flows.json`; D9 and D13 are superseded. Revision 2 adds D14 to D24. The table with what each gives up is in `docs/DECISIONS.md`.
+Revision 1's D1 to D13 stay in `flows.json`; D9 and D13 are superseded. Revision 2 adds D14 to D24. The unfinished-work amendment adds D25 to D33. The table with what each gives up is in `docs/DECISIONS.md`.
 
 ## Statecharts
 
-Six models in `statecharts/`, each with its rules and what the checker found. Summary in `statecharts/README.md`.
+Eight models in `statecharts/`, each with its rules and what the checker found. Summary in `statecharts/README.md`.

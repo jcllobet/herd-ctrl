@@ -1,6 +1,6 @@
 # Pastor v2 statecharts
 
-2026-11-21. Six models of the trusted network, each a TLA+ spec checked with TLC (tla2tools 1.7.4) through the pstack `statechart` command, and drawn as a Mermaid chart. Each model has a safe configuration, which is the design, and where it pays a naive configuration, which shows the bug the design rule prevents.
+2026-11-21. Eight models of the trusted network, each a TLA+ spec checked with TLC (tla2tools 1.7.4) through the pstack `statechart` command, and drawn as a Mermaid chart. Each model has a safe configuration, which is the design, and where it pays a naive configuration, which shows the bug the design rule prevents.
 
 Rerun any model from this folder with a new output folder:
 
@@ -8,6 +8,14 @@ Rerun any model from this folder with a new output folder:
 export TLA2TOOLS=/path/to/tla2tools.jar JAVA=/path/to/java   # or let the command install them with mise
 <pstack>/skills/statechart/scripts/statechart mainline/Mainline.tla --config mainline/Mainline-safe.cfg --view mainline/view.mjs --out /tmp/mainline-safe
 ```
+
+Or rerun all 21 configurations at once. `check.sh` exits non-zero unless every safe configuration passes and every naive one breaks the rule it names:
+
+```sh
+STATECHART=<pstack>/skills/statechart/scripts/statechart ./check.sh /tmp/statecharts
+```
+
+The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's own `tlc*.out` logs stay out, because they carry local paths.
 
 ## What the model checker found
 
@@ -18,20 +26,36 @@ export TLA2TOOLS=/path/to/tla2tools.jar JAVA=/path/to/java   # or let the comman
 | Everyone on main | held until push, pull at grant (design) | 95 | all 4 rules hold |
 | Coordination and ladder (`coordinate/`) | Pareto off (design) | 23 | all 8 rules hold, including AlwaysSettles |
 | Coordination and ladder | Pareto on | 23 | all 8 rules hold |
-| Task lifecycle (`task/`) | claim, state and deadline checked together (design, as Jan's store does) | 397 | all 5 rules hold |
-| Task lifecycle | claim token checked alone | 553 | NoWriteWithoutLiveClaim breaks in 3 steps |
+| Task lifecycle (`task/`) | claim, state and deadline checked together (design, as Jan's store does), with pause, resume, offer and veto | 271 | all 8 rules hold |
+| Task lifecycle | claim token checked alone | 415 | NoWriteWithoutLiveClaim breaks in 3 steps |
 | Ask without interrupting (`ask/`) | answer from a read-only fork (design) | 48 | all 6 rules hold, including AlwaysEnds |
 | Ask without interrupting | answer in the working session | 60 | NeverIntoTheWorkingTurn breaks in 2 steps |
 | Idle wake (`wake/`) | claim by wake id, refused after expiry (design) | 148 | all 5 rules hold, including WorkEndsClaimedOrReported |
 | Idle wake | every turn that sees the wake claims it | 148 | AtMostOneClaim breaks in 6 steps; NoClaimAfterTheOwnerWasToldItExpired breaks in 3 |
 | Trust network (`network/`) | membership checked at delivery (design) | 16 | all 4 rules hold |
 | Trust network | membership checked only at send | 10 | OnlyMembersReachAgents breaks in 6 steps |
+| Handoff (`handoff/`) | one claim per open offer, usage checked, new claim on every move (design) | 454 | all 8 rules hold, including EveryPauseEnds |
+| Handoff | a claim checks only that it was offered once | 1,350 | NoTakeoverAfterVeto breaks in 4 steps; AtMostOneTakeoverPerPause breaks in 5 |
+| Handoff | offered without checking usage | 720 | NoHandoffToAnAgentOutOfUsage breaks in 3 steps; EveryPauseEnds fails |
+| Handoff | a former controller's old claim still accepted | 546 | NoWriteFromAFormerController breaks in 3 steps; NoWriteOverTheSuccessor breaks in 5 |
+| Unfinished work (`workrecord/`) | snapshot off the laptop, record carried, intents parked on the task (design) | 147 | all 5 rules hold, including EveryTaskEnds |
+| Unfinished work | successor starts from main, without the record | 141 | NoSavedWorkLost breaks in 5 steps |
+| Unfinished work | intent stays with the agent that stopped | 87 | IntentFollowsTheTask breaks in 1 step; the successor deadlocks in 2; EveryTaskEnds fails |
+| Unfinished work | intent freed when the lease lapses (revision 2 as approved) | 213 | NoEditOverSavedWork breaks in 4 steps |
+
+The unfinished-work amendment changed the task configurations: MaxSplits is now 0. A split has the same effect on the task as a renew, and the extra counter pushed the design run past the 500 state chart budget. Every other configuration from before reran with the same state counts and the same results.
+
+The amendment's main finding came from the checker: the approved revision 2 released an intent when the lease lapsed, and `workrecord/out-lapse` shows another task's agent editing over saved, unapplied work in 4 steps. Intents are now parked on the task.
 
 Two findings came from the checker rather than from the design going in. The wake model's first liveness run failed: a daemon that keeps crashing could hold a wake forever, so a wake now expires on a deadline regardless of how many deliveries ran. Its first chart then showed a turn claiming a wake after the owner was told it expired, so a claim is now refused once a wake has expired.
 
 ## What the models leave out
 
-- Time is steps, not minutes. The 15 minute slice, the 5 minute lease, the 10 minute debate deadline and the 15 minute redelivery are each one step.
+- Time is steps, not minutes. The 15 minute slice, the 5 minute lease, the 10 minute debate deadline, the 15 minute redelivery, the 2 minute veto window and the 2 hour park deadline are each one step.
+- Usage is one flag per agent. Limits that reset at a time, and partial limits, are a flag that flips.
+- Accounts and credentials are not modeled. Each agent acts only as itself; nothing in the models can move a login, so "nobody's credentials moved" is a design rule, not a checked one.
+- Repository access and membership at handoff are guards in `handoff/`, checked as such in `network/` and `ask/`.
+- The work record's content (diff size, secrets) is not modeled; only whether saved work reaches main.
 - Two agents, one or two regions, one task, one question. Three agents in one thread are not modeled.
 - Message text and trust in its content. A peer's message is untrusted input in the code (Board says the same); the models check who may deliver, not what the text asks.
 - Two agents sharing one checkout on one laptop. The mainline model gives each agent its own checkout. The shared case relies on committing only held hunks, which is a code rule, not a modeled one.
@@ -134,29 +158,54 @@ stateDiagram-v2
 
 ## Task lifecycle: the claiming agent is in control
 
-The agent that claims a task is its controller. The slice is the 15 minute idea as an open parameter: after a slice of work the controller must check in (done, continue with a note, or split). A lapsed lease returns the task to ready. Asking a human blocks the task and releases the lease. A write is accepted only when the claim token matches, the task is still running and the writer is its controller, which is how Jan's store already checks (`LIVE_CLAIM` in `taskboard/taskboard_core/store.py`). Checking the token alone lets an agent write to a completed task in 3 steps.
+The agent that claims a task is its controller. The slice is the 15 minute idea as an open parameter: after a slice of work the controller must check in (done, continue with a note, or split). A controller that stops before it is done (out of usage, session closed, laptop asleep, or a lapsed lease) pauses the task with its work record. The same agent may resume it. Otherwise the watcher offers it to another agent, the owner may veto, and the park deadline returns it to the board. Asking a human blocks the task and releases the lease. A write is accepted only when the claim token matches, the task is still running and the writer is its controller, which is how Jan's store already checks (`LIVE_CLAIM` in `taskboard/taskboard_core/store.py`). Checking the token alone lets an agent write to a completed task in 3 steps.
 
 ```mermaid
 ---
-title: "Task lifecycle: the claiming agent is in control"
+title: "Task lifecycle: the claiming agent is in control, and unfinished work pauses"
 ---
 stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: human
+  }
+  class lg0 blue
+  class lg1 orange
   s0: Ready to claim
   s1: Claimed, controller working
   s2: Waiting for a human
   s3: Completed
-  s4: Slice used up, must check in
+  s4: Paused, work record posted
+  s5: Offered to another agent, owner may veto
+  s6: Slice used up, must check in
+  s7: Paused, owner vetoed the handoff
   [*] --> s0
   s0 --> s1: an agent claims it
   s1 --> s2: the controller asks a human
   s1 --> s3: the controller finishes
-  s1 --> s0: the lease lapses
+  s1 --> s4: the controller stops: out of usage, closed, asleep or lease lapsed
   s2 --> s0: a human answers
-  s1 --> s4: works through the slice
-  s4 --> s1: check-in: renew or split
-  s4 --> s0: the lease lapses
-  s4 --> s2: the controller asks a human
-  s4 --> s3: check-in: done or the controller finishes
+  s4 --> s5: the watcher offers it to an agent with usage left
+  s4 --> s0: the park deadline passes, owner told
+  s4 --> s1: the same agent resumes
+  s1 --> s6: works through the slice
+  s5 --> s4: nobody takes it in time
+  s5 --> s1: the same agent resumes or the other agent claims it with the record
+  s5 --> s7: the owner vetoes
+  s6 --> s1: check-in: renew or split
+  s6 --> s4: the controller stops: out of usage, closed, asleep or lease lapsed
+  s6 --> s2: the controller asks a human
+  s6 --> s3: check-in: done or the controller finishes
+  s7 --> s0: the park deadline passes, owner told
+  s7 --> s1: the same agent resumes
+  class s0 blue
+  class s1 blue
+  class s2 orange
+  class s3 blue
+  class s4 blue
+  class s5 blue
+  class s6 blue
+  class s7 orange
 ```
 
 ## Ask another person's agent without interrupting it
@@ -264,4 +313,138 @@ stateDiagram-v2
       s8 --> s5: the hub delivers it
     }
   }
+```
+
+## Handoff: the watcher moves a paused task to an agent with usage left
+
+Jesus's agent runs out of usage and its task pauses. The watcher offers it to Jan's agent, which has usage left and can read the repository. Jesus, the paused agent's owner, may veto. The offer closes on a veto, on Jesus's agent resuming after its usage resets, or at its deadline. Jan's agent claims by the offer's id, and only while it is open. Every move gives the task a new claim, so the former controller's writes are refused. If Jan's agent runs out too, the task can come back to Jesus's agent, but only once its usage has reset. After the park deadline the task goes back on the board and the owner is told. Rules that hold: one takeover per pause, never to an agent out of usage, no write from a former controller, no takeover after a veto, one controller while working, and every pause ends. Without the single claim, Jan's agent takes the task after Jesus vetoed (4 steps) and both agents take it when Jesus's agent resumes during the offer (5 steps, `handoff/out-noclaim`). Without the usage check, the task goes to an agent that cannot work on it, which is how a handoff loop starts (3 steps, `handoff/out-nousage`). Without a new claim on every move, Jesus's agent comes back and writes over Jan's (5 steps, `handoff/out-nofence`). The chart hides the steps where usage resets or other work uses it up, and refused writes, because none of them moves the task.
+
+```mermaid
+---
+title: "Handoff: the watcher moves a paused task to an agent with usage left"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: owner
+  }
+  class lg0 blue
+  class lg1 orange
+  s0: Jesus's agent working
+  s1: Paused, Jesus's agent out of usage
+  s2: Finished
+  s3: Offered to Jan's agent, Jesus may veto
+  s4: Back on the board, owner told
+  s5: Paused, Jesus vetoed the handoff
+  s6: Jan's agent working
+  s7: Paused, Jan's agent out of usage
+  s8: Offered to Jesus's agent, Jan may veto
+  s9: Paused, Jan vetoed the handoff
+  [*] --> s0
+  s0 --> s1: the controller runs out of usage
+  s0 --> s2: the controller finishes
+  s1 --> s4: the park deadline passes
+  s1 --> s3: the watcher offers it
+  s3 --> s1: nobody takes it in time
+  s3 --> s5: the paused agent's owner vetoes
+  s3 --> s6: the offered agent claims it
+  s1 --> s0: the paused agent resumes, usage back
+  s3 --> s0: the paused agent resumes, usage back
+  s5 --> s4: the park deadline passes
+  s6 --> s7: the controller runs out of usage
+  s6 --> s2: the controller finishes
+  s5 --> s0: the paused agent resumes, usage back
+  s7 --> s4: the park deadline passes
+  s7 --> s6: the paused agent resumes, usage back
+  s7 --> s8: the watcher offers it
+  s8 --> s7: nobody takes it in time
+  s8 --> s9: the paused agent's owner vetoes
+  s8 --> s0: the offered agent claims it
+  s8 --> s6: the paused agent resumes, usage back
+  s9 --> s4: the park deadline passes
+  s9 --> s6: the paused agent resumes, usage back
+  class s1 blue
+  class s3 blue
+  class s4 orange
+  class s5 orange
+  class s7 blue
+  class s8 blue
+  class s9 orange
+```
+
+## Unfinished work: saved off the laptop, region parked on the task
+
+Jesus's agent edits files in regions it holds. The daemon saves the edits off the laptop after each edit. The agent can stop at any point: out of usage with the laptop on, or with the laptop asleep or crashed. The region is then parked on the task, so no other task's agent can edit it. Jan's agent takes the task and starts from the latest work record. Edits newer than the last snapshot are posted as late work when the laptop wakes. Rules that hold: saved work is on main when the task finishes, an intent is held only by the task's current controller or parked on the task, nobody edits over saved work, and every task ends. Starting the successor from main loses the saved work in 5 steps (`workrecord/out-norecord`). Keeping the intent with the agent that stopped blocks the successor forever (`workrecord/out-agentintent`). Freeing the intent at the lease lapse, as approved revision 2 did, lets another task's agent edit over the saved work in 4 steps (`workrecord/out-lapse`). The chart hides the laptop waking and the end-state stutter.
+
+```mermaid
+---
+title: "Unfinished work: saved off the laptop, region parked on the task"
+---
+stateDiagram-v2
+  direction LR
+  state "Legend" as legend {
+    lg0: agents
+    lg1: owner
+  }
+  class lg0 blue
+  class lg1 orange
+  state "At the same time" as all {
+    state "Work" as r0 {
+      s0: Jesus's agent working, nothing edited
+      s1: Jesus's agent edited, not yet saved
+      s2: Paused, nothing edited
+      s3: Jesus's agent edited, saved in the record
+      s4: Jan's agent works from the record
+      s5: Back on the board with its record
+      s6: Paused, newest edits only on the laptop
+      s7: Finished, on main
+      s8: Paused, edits saved in the record
+      [*] --> s0
+      s0 --> s1: the agent edits a file
+      s0 --> s2: the agent stops: out of usage, closed or asleep
+      s1 --> s3: the daemon saves the edits off the laptop
+      s1 --> s6: the agent stops: out of usage, closed or asleep
+      s2 --> s4: Jan's agent takes the task
+      s2 --> s5: the park deadline passes
+      s2 --> s0: Jesus's agent resumes
+      s1 --> s7: the agent pushes and finishes
+      s3 --> s1: the agent edits a file
+      s3 --> s8: the agent stops: out of usage, closed or asleep
+      s4 --> s7: Jan's agent pushes and finishes
+      s6 --> s4: Jan's agent takes the task
+      s6 --> s5: the park deadline passes
+      s6 --> s1: Jesus's agent resumes
+      s6 --> s8: the daemon saves the edits off the laptop
+      s3 --> s7: the agent pushes and finishes
+      s8 --> s4: Jan's agent takes the task
+      s8 --> s5: the park deadline passes
+      s8 --> s3: Jesus's agent resumes
+    }
+    --
+    state "Region" as r1 {
+      s9: Held by Jesus's agent
+      s10: Parked on the task
+      s11: Held by Jan's agent
+      s12: Free
+      [*] --> s9
+      s9 --> s10: the agent stops: out of usage, closed or asleep
+      s10 --> s11: Jan's agent takes the task
+      s10 --> s12: the park deadline passes
+      s10 --> s9: Jesus's agent resumes
+      s9 --> s12: the agent pushes and finishes [unless Jesus's agent working, nothing edited]
+      s11 --> s12: Jan's agent pushes and finishes
+    }
+  }
+  class s0 blue
+  class s1 blue
+  class s2 blue
+  class s3 blue
+  class s4 blue
+  class s5 orange
+  class s6 blue
+  class s7 blue
+  class s8 blue
+  class s9 blue
+  class s10 blue
+  class s11 blue
 ```

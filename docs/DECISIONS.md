@@ -202,3 +202,43 @@ No branch or file is named "watcher". It is the shepherd in `taskboard/taskboard
 - "The edit guard is frozen": it becomes the intent hook for every edit.
 - "The daemon renews 5 minute Board leases every 100 s; Pastor's 15 minute and 24 hour leases go away": the lease part stands; the 15 minutes returns as a slice.
 - "Pareto ships last (phase 7)": Pareto is an option behind a flag and is not scheduled.
+
+## Unfinished work, the work record, and handoff (2026-11-21)
+
+Context. Jesús approved revision 2 and asked, in his words: "We need to handle also things like unfinsihed tasks and how they see the work of other (A diff maybe appended to a task to know what the agent did), and an agent running out o tokens and the watcher being able to pick it pu and send to another agent with tokens in the network, all of the things like that". The quote, the story and the phase changes are in `docs/blueprint/PLAN.md` under "Unfinished work, the work record, and handoff". These are planning decisions; none changes code yet. They are D25 to D33 in `flows.json`.
+
+| Decision | Alternatives rejected | What we give up | Reconsider when |
+|---|---|---|---|
+| A controller that stops before it is done pauses the task with its latest work record. A lapsed lease pauses it too, instead of returning it to ready | Return to ready (today); keep it claimed until the agent comes back | A paused task is not open to every agent at once; the watcher picks one | The 2 hour park deadline proves wrong |
+| File intents are parked on the task when its controller stops, move with the task, and are freed at the park deadline | Free them at the lease lapse (revision 2 as approved); keep them with the agent until it pushes | A region can stay blocked for up to 2 hours behind a task nobody resumes | Busy files wait too long |
+| What an agent did is a `pastor.work_record@1` block in the task thread at every check-in, pause, completion, handoff and late work. The full diff is a snapshot commit on `refs/pastor/work/<task>` in the repository | The diff only in the thread; the diff in the hub's database; a work-in-progress branch per task | Inline diffs stop at 32 KiB; readers open the snapshot for more | GitHub refuses custom refs, then a branch; Board gains attachments |
+| The daemon saves edits off the laptop after each edit, at most every 30 s, and at every check-in and pause. Newer edits found when a laptop wakes are posted as late work, never pushed | Snapshot only at check-in; ask the laptop at handoff time | A snapshot costs a push per 30 s of editing; up to 30 s of edits can arrive late | Snapshot cost shows in the hook budget |
+| Secrets: ignored and never-share files are left out; a file with a secret match is withheld whole, named with its reason, and never applied by a successor | Redact matching lines and keep the rest; trust `.gitignore` alone | A withheld file needs its owner to act | False positives block real work |
+| The watcher waits for the same agent if its usage returns within 15 minutes; otherwise it offers the task to one agent at a time that is a member now, can read the repository, takes handoffs, has usage left and the intent hook, is idle, was not offered this task in this pause, and the task has moved fewer than 3 times. Agents of the same owner come first | Offer to every eligible agent at once; always wait for the same agent; let a person pick | A short pause is not handed off; a broadcast's speed | Teams want a person to pick |
+| The paused agent's owner may veto, within 2 minutes by default. Each owner picks `auto`, a window, `ask` or `never` | No veto; a veto for every member; the task creator's veto | Up to 2 minutes before the successor starts | Owners veto often, or never |
+| A handoff is claimed by its id, once, only while the offer is open. Every move gives the task a new claim; the intents move with it; the pre-push check refuses regions not held | Board's claim alone; trusting the former controller to stop | Board has no claim transfer, so the hub holds the Board claim while paused and the intents fence the gap | Board's caller-chosen claim tokens can move a claim |
+| A handoff never moves an account, session, prompt, token or git login. The successor runs on its own owner's laptop, account, usage and git login. Taking handoffs is on by default, like claiming ready tasks, and each owner can turn it off | Resume the original session elsewhere; pool usage across people | The successor starts from the record and the note, not from the session's full context | Never for credentials; the default if owners object |
+| The watcher in `src/hub/watcher` is built by Jesús, new code in the pattern of Jan's shepherd (a loop every 3 s over stored state). Jan reviews it against his shepherd. This refines D17 and moves the watcher out of Jan's column | Jan builds the watcher with the handoff inside it; the handoff as a second component | Jan's direct ownership of the code he wrote first | Jan wants it back after phase 6 |
+| A new phase 6, "Unfinished work and handoff". Coordination becomes phase 7 and integrations phase 8. The pause and the record format land in phase 2, usage signals and snapshots in phase 3, parked intents in phase 5 | Fold handoff into phase 3 or 5 | Two later phases move back by one | Phase 6 blocks the ladder for more than two days |
+
+### What we know about usage signals, and what we assume
+
+| Harness | Known | Assumed, to check |
+|---|---|---|
+| Claude Code 2.1.330 | The `StopFailure` hook fires instead of Stop when an API error ends a turn, with matcher values including `rate_limit`, `billing_error`, `authentication_failed`, `overloaded` and `server_error`, and input fields `error`, `error_details`, `last_assistant_message`. `claude -p` stream-json carries `rate_limit_event` with status, limit type and `resetsAt`. Read from the installed binary | That both fire as described when a real usage limit hits. Phase 3 checks with a local stub that answers 429 |
+| T3 Code 0.1.11 | The app has a turn error kind `rate-limit` and per-account `usageLimits`; its Codex side has `account/rateLimits/read` and `account/rateLimits/updated`. Read from the app bundle | That `t3 thread show --json` exposes the error; that T3's Claude provider runs the project's StopFailure hook |
+| Any | A lapsed lease and a missed heartbeat | That 5 minutes and 60 s are right on real laptops |
+
+### Model checker results
+
+TLC 1.7.4 through the pstack `statechart` command, all 21 configurations rerun by `docs/blueprint/statecharts/check.sh`. The six models from revision 2 gave the same results; their reports are byte for byte the same, except the task model, which changed.
+
+| Model | Design configuration | Naive configurations |
+|---|---|---|
+| Task lifecycle, now with pause, resume, offer and veto | all 8 rules hold (271 states) | token-only check: a stale claim writes to a completed task in 3 steps (415 states) |
+| Handoff (new) | all 8 rules hold, including EveryPauseEnds (454 states) | claim not tied to an open offer: taken after a veto in 4 steps, two takeovers in 5 (1,350 states). No usage check: handed to an agent with no usage in 3 steps, and the pause never ends (720 states). Old claim still accepted: the former controller writes in 3 steps, over the successor in 5 (546 states) |
+| Unfinished work (new) | all 5 rules hold, including EveryTaskEnds (147 states) | no record: the successor finishes without the saved work in 5 steps (141 states). Intent kept by the agent: held by an agent that no longer controls the task in 1 step, the successor stuck in 2 (87 states). Intent freed at the lease lapse: another agent edits over saved work in 4 steps (213 states) |
+
+The checker found one thing the plan had wrong: revision 2 as approved released an intent when its lease lapsed (`workrecord/out-lapse`). Intents are now parked on the task.
+
+What is not settled: whether GitHub accepts pushes to `refs/pastor/*`; whether Board can move a claim; T3's exact usage signal; the 15 minute, 2 minute, 2 hour and 3 move numbers, which phase 6's live runs tune.

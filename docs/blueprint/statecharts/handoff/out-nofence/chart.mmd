@@ -1,0 +1,40 @@
+---
+title: "Handoff: the watcher moves a paused task to an agent with usage left"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: Breaks NoWriteFromAFormerController or NoWriteOverTheSuccessor
+    lg2: Path to the NoWriteFromAFormerController or NoWriteOverTheSuccessor bug
+  }
+  class lg0 blue
+  class lg1 breaks
+  class lg2 bugPath
+  s0: Jesus's agent working
+  s1: Paused, Jesus's agent out of usage
+  s2: Offered to Jan's agent, Jesus may veto
+  s3: Paused, Jesus's agent out of usage, a former controller wrote
+  s4: Jan's agent working
+  s5: Jan's agent working, the former controller wrote over it
+  [*] --> s0
+  s0 --> s1: the controller runs out of usage
+  s1 --> s1: its usage limit resets
+  s1 --> s2: the watcher offers it
+  s1 --> s3: the former controller comes back and writes
+  s2 --> s4: the offered agent claims it
+  s4 --> s5: the former controller comes back and writes over the new one
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 blue
+  class s0 bugPath
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s3 breaks
+  class s3 bugPath
+  class s4 blue
+  class s4 bugPath
+  class s5 blue
+  class s5 breaks
+  class s5 bugPath

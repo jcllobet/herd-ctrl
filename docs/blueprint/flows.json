@@ -66,10 +66,17 @@
    "goal": "Threads live where people already are",
    "actor": "Developer",
    "observed": "A Slack reply lands in the task thread and the agent's answer appears back in Slack"
+  },
+  {
+   "id": "G-11",
+   "goal": "Unfinished work is never lost, and moves to an agent with usage left",
+   "actor": "Coding agent",
+   "observed": "An agent that runs out of usage mid-slice leaves a work record with its diff; another member's agent with usage left takes the task within 3 minutes of the veto window, applies the record and finishes; nobody's credentials leave their laptop"
   }
  ],
  "never": [
-  "Run a model under someone else's account, or send one person's prompts to another person's quota.",
+  "Run a model under someone else's account, or send one person's prompts or session to another person's agent. A handed-off task carries its board task, work record and snapshot, and runs on the taker's own account.",
+  "Move a credential, token or git login between laptops, or put one in a work record.",
   "Let an agent act as its peer's owner, or approve a plan for an owner.",
   "Deliver a message from an agent whose owner is not a member at the moment of delivery.",
   "Put a peer's question into another agent's working turn.",
@@ -408,12 +415,13 @@
     "src/local/daemon"
    ],
    "entry": "src/local/daemon/__init__.py",
-   "purpose": "one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases",
+   "purpose": "one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots held files off the laptop, posts work records and late work, reports usage",
    "contract": [
     "main"
    ],
    "invariants": [
-    "a message is handed to a session once"
+    "a message is handed to a session once",
+    "a snapshot never changes the person's files or index, and never contains a withheld file"
    ],
    "tests": [
     "src/tests/test_daemon.py"
@@ -597,9 +605,20 @@
     "src/hub/watcher"
    ],
    "entry": "src/hub/watcher/__init__.py",
-   "purpose": "Jan's shepherd moved into the hub: every 3 s it requeues wakes that were handed over and not claimed, and expires them at their deadline",
+   "purpose": "every 3 s: requeues wakes that were handed over and not claimed, and expires them; pauses tasks whose lease lapsed; offers each paused task to one eligible agent; returns paused tasks to the board at the park deadline. Written new in the pattern of Jan's shepherd",
    "contract": [
-    "watch_tick"
+    "watch_tick",
+    "claim_handoff",
+    "veto_handoff",
+    "resume"
+   ],
+   "invariants": [
+    "one open offer per paused task; claimed once, only while open (statecharts/handoff)",
+    "never offers to an agent without usage left, access, or the intent hook"
+   ],
+   "tests": [
+    "src/tests/test_watcher.py",
+    "src/tests/test_flow_handoff.py"
    ]
   }
  ],
@@ -1658,7 +1677,7 @@
     },
     {
      "step": 4,
-     "what": "lease lapsed: the task returns to ready; the old claim's writes are refused (statecharts/task)"
+     "what": "lease lapsed: the task pauses with its latest work record and its intents parked; the old claim's writes are refused (statecharts/task)"
     }
    ],
    "edge_cases": [
@@ -1669,6 +1688,10 @@
     {
      "condition": "another agent wants to help",
      "expected": "it asks the controller in the thread; the controller hands it a sub-task or declines"
+    },
+    {
+     "condition": "the controller runs out of usage or its session closes",
+     "expected": "the task pauses with a work record (f-pause); the same agent resumes it or the watcher hands it off (f-handoff)"
     }
    ],
    "critical": true,
@@ -1684,16 +1707,18 @@
       "on": {
        "SLICE_END": "checkin",
        "ASK_HUMAN": "blocked",
-       "LEASE_LAPSED": "ready",
        "COMPLETE": "completed",
-       "FAIL": "failed"
+       "FAIL": "failed",
+       "PAUSE": "paused",
+       "LEASE_LAPSED": "paused"
       }
      },
      "checkin": {
       "on": {
        "CONTINUE": "claimed",
        "SPLIT": "claimed",
-       "COMPLETE": "completed"
+       "COMPLETE": "completed",
+       "PAUSE": "paused"
       }
      },
      "blocked": {
@@ -1706,6 +1731,21 @@
      },
      "failed": {
       "final": true
+     },
+     "paused": {
+      "on": {
+       "RESUME": "claimed",
+       "OFFER": "offered",
+       "PARK_DEADLINE": "ready"
+      }
+     },
+     "offered": {
+      "on": {
+       "CLAIM_HANDOFF": "claimed",
+       "RESUME": "claimed",
+       "VETO": "paused",
+       "OFFER_EXPIRED": "paused"
+      }
      }
     }
    },
@@ -2207,14 +2247,18 @@
    "kind": "job",
    "owner": "hub",
    "goals": [
-    "G-05"
+    "G-05",
+    "G-11"
    ],
    "trigger": "every 3 s on the hub",
    "mechanisms": [
-    "m-wake-claim"
+    "m-wake-claim",
+    "m-handoff-claim"
    ],
    "data": [
-    "receipts"
+    "receipts",
+    "handoffs",
+    "intents"
    ],
    "steps": [
     {
@@ -2234,6 +2278,24 @@
      "component": "delivery",
      "what": "expire wakes past their deadline and tell the owner",
      "event": "watch.expired"
+    },
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "pause working tasks whose lease lapsed, keeping their latest work record and parking their intents",
+     "event": "watch.paused"
+    },
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "for each paused task whose usage returns later than 15 minutes, open one handoff offer (f-handoff)",
+     "event": "watch.offer"
+    },
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "return paused tasks past their park deadline to the board, free their intents, tell the owner",
+     "event": "watch.parked"
     }
    ],
    "failures": [
@@ -2246,6 +2308,10 @@
     {
      "condition": "a wake is delivered twice",
      "expected": "only one claim wins (m-wake-claim)"
+    },
+    {
+     "condition": "the hub restarts mid-handoff",
+     "expected": "the next tick reads the handoff rows and continues; nothing is offered twice"
     }
    ],
    "tests": [
@@ -2362,6 +2428,448 @@
    "tests": [
     "src/tests/test_adapter_conformance.py"
    ]
+  },
+  {
+   "id": "f-pause",
+   "name": "Pause a task whose controller stopped before it was done",
+   "kind": "event",
+   "owner": "local",
+   "goals": [
+    "G-11"
+   ],
+   "trigger": "a usage or rate limit signal, a session end, a stop without a check-in, or a lapsed lease while a task is held",
+   "mechanisms": [
+    "m-identity",
+    "m-work-record"
+   ],
+   "data": [
+    "presence",
+    "intents",
+    "work-records",
+    "board-threads"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "turn the harness signal into presence limited with its reset time: Claude Code StopFailure rate_limit or billing_error, rate_limit_event in claude -p output, T3 rate-limit turn error (assumed)",
+     "event": "pause.signal"
+    },
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "take a last snapshot of the held files onto refs/pastor/work/<task>",
+     "event": "pause.snapshot"
+    },
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "post a paused work record with the reason and reset time (f-work-record)",
+     "event": "pause.record"
+    },
+    {
+     "section": "hub",
+     "component": "hub-api",
+     "what": "pause the task: the claim ends, the hub holds the Board claim as pastor, the intents are parked on the task",
+     "event": "task.paused"
+    },
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "a lapsed lease with no signal pauses the task the same way, using the last record",
+     "event": "pause.lapsed"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "the laptop is asleep or offline: no last snapshot; the record names the last good one and newer edits come back as late work"
+    },
+    {
+     "step": 1,
+     "what": "overloaded or server_error: passing trouble; the daemon retries and pauses only after 10 minutes"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the agent ends its turn without checking in",
+     "expected": "the daemon wakes it once to check in, then pauses with reason stopped"
+    },
+    {
+     "condition": "busy for two slices without a tool call",
+     "expected": "paused with reason stalled"
+    },
+    {
+     "condition": "the controller's owner is removed from the network",
+     "expected": "paused with reason member_removed; handoff as usual"
+    }
+   ],
+   "critical": true,
+   "tests": [
+    "src/tests/test_flow_pause.py"
+   ],
+   "budgets": {
+    "signal_to_paused_record_s": 10
+   }
+  },
+  {
+   "id": "f-work-record",
+   "name": "Attach what the agent did to its task as a work record",
+   "kind": "event",
+   "owner": "local",
+   "goals": [
+    "G-08",
+    "G-11"
+   ],
+   "trigger": "an edit (snapshot only), a check-in, a pause, a completion, a handoff, or late work found on a laptop that woke",
+   "mechanisms": [
+    "m-work-record",
+    "m-board-access"
+   ],
+   "data": [
+    "work-records",
+    "board-threads"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "after an edit, at most every 30 s, build a commit of the held files from a temporary index and push it to refs/pastor/work/<task>; the person's files and index are untouched",
+     "event": "record.snapshot"
+    },
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "leave out ignored and never-share files; withhold any file with a secret match; withhold files over 5 MB",
+     "event": "record.withheld"
+    },
+    {
+     "section": "protocol",
+     "component": "contract",
+     "what": "build pastor.work_record@1: base, commits on main, snapshot, files, diff up to 32 KiB with its hash, withheld, intents, note, tests",
+     "event": "record.built"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "post the record as a message block in the task thread",
+     "event": "record.posted"
+    },
+    {
+     "section": "hub",
+     "component": "hub-api",
+     "what": "keep only the record number and the snapshot commit",
+     "event": "record.indexed"
+    }
+   ],
+   "failures": [
+    {
+     "step": 1,
+     "what": "the push fails: retry; the next record names the last good snapshot"
+    },
+    {
+     "step": 4,
+     "what": "the block would pass 64 KiB: the diff is cut to the first hunks per file and marked truncated; the snapshot keeps all of it"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a successor applies a record",
+     "expected": "it pulls main, fetches the snapshot with its own git login, checks the hash and that base is on main, and applies with a three-way merge; clean inside the moved regions"
+    },
+    {
+     "condition": "a withheld file",
+     "expected": "only its name and reason are posted; the successor asks the owner in the thread"
+    },
+    {
+     "condition": "late work after a handoff",
+     "expected": "posted as a late_work record, never pushed; the controller decides"
+    }
+   ],
+   "critical": true,
+   "tests": [
+    "src/tests/test_flow_work_record.py",
+    "src/tests/test_contract.py"
+   ],
+   "budgets": {
+    "snapshot_two_files_p95_s": 2
+   }
+  },
+  {
+   "id": "f-handoff",
+   "name": "Hand a paused task to another member's agent with usage left",
+   "kind": "job",
+   "owner": "hub",
+   "goals": [
+    "G-11"
+   ],
+   "trigger": "a paused task whose usage returns later than 15 minutes, on the watcher tick every 3 s",
+   "mechanisms": [
+    "m-identity",
+    "m-handoff-claim",
+    "m-veto"
+   ],
+   "data": [
+    "handoffs",
+    "intents",
+    "members",
+    "presence",
+    "board-threads"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "pick one agent: member now, can read the repository, takes handoffs, usage left, intent hook, idle, not offered in this pause, fewer than 3 moves; same owner first",
+     "event": "handoff.pick"
+    },
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "open the offer and post a pastor.handoff@1 card mentioning the paused agent's owner",
+     "event": "handoff.offered"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "wait out the owner's veto window, 2 minutes by default",
+     "event": "handoff.window"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "wake the chosen agent with the handoff id",
+     "event": "handoff.woken"
+    },
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "the claim wins once while the offer is open; membership and access are checked again; the intents move; the task gets a new claim",
+     "event": "handoff.claimed"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "the new controller pulls main, applies the latest record and continues",
+     "event": "handoff.applied"
+    }
+   ],
+   "failures": [
+    {
+     "step": 1,
+     "what": "no agent fits: the task stays paused for its agent; the owner is told once with the reasons"
+    },
+    {
+     "step": 3,
+     "what": "the owner vetoes: the offer closes; the task waits for its own agent or the park deadline"
+    },
+    {
+     "step": 5,
+     "what": "a second claim, a claim after a veto, a resume or the deadline: refused"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the paused agent's usage returns during the offer",
+     "expected": "it may resume; its resume closes the offer; the first claim wins"
+    },
+    {
+     "condition": "the former controller writes after the handoff",
+     "expected": "its Board write, edit and push are refused with the handoff note; unsaved edits become late work"
+    },
+    {
+     "condition": "the successor also runs out",
+     "expected": "it pauses the same way; after 3 moves only the same agent or the park deadline remain"
+    }
+   ],
+   "critical": true,
+   "states": {
+    "initial": "paused",
+    "states": {
+     "paused": {
+      "on": {
+       "OFFER": "offered",
+       "RESUME": "working",
+       "PARK_DEADLINE": "back_on_board"
+      }
+     },
+     "offered": {
+      "on": {
+       "CLAIM": "working",
+       "RESUME": "working",
+       "VETO": "vetoed",
+       "OFFER_EXPIRED": "paused"
+      }
+     },
+     "vetoed": {
+      "on": {
+       "RESUME": "working",
+       "PARK_DEADLINE": "back_on_board"
+      }
+     },
+     "working": {
+      "on": {
+       "RUNS_OUT": "paused",
+       "FINISH": "done"
+      }
+     },
+     "done": {
+      "final": true
+     },
+     "back_on_board": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_flow_handoff.py"
+   ],
+   "budgets": {
+    "signal_to_offer_p95_s": 60,
+    "offer_to_first_edit_p95_s": 180
+   }
+  },
+  {
+   "id": "f-resume",
+   "name": "The agent that paused takes its task back",
+   "kind": "event",
+   "owner": "local",
+   "goals": [
+    "G-11"
+   ],
+   "trigger": "the paused agent's usage resets, its laptop wakes, or its owner reopens the session",
+   "mechanisms": [
+    "m-identity",
+    "m-handoff-claim",
+    "m-wake-claim"
+   ],
+   "data": [
+    "handoffs",
+    "intents"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "ask the hub whether this agent still may resume the task",
+     "event": "resume.check"
+    },
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "resume wins once while the task is paused or offered; the offer closes; the intents return; a new claim",
+     "event": "task.resumed"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "wake the session with the task and its latest record",
+     "event": "resume.woken"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "the task moved on: the daemon posts unsaved edits as late work, stashes the task's files under a named stash, and tells the person in one line"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "resume not allowed by the owner for a closed session",
+     "expected": "the task stays paused; the owner is told once"
+    }
+   ],
+   "tests": [
+    "src/tests/test_flow_resume.py"
+   ]
+  },
+  {
+   "id": "m-handoff-claim",
+   "name": "Claim a handoff by its id",
+   "kind": "mechanism",
+   "owner": "hub",
+   "goals": [
+    "G-11"
+   ],
+   "trigger": "an agent claims a handoff offer, or the paused agent resumes its task",
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "handoffs",
+    "intents"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "the turn calls claim with the handoff id it was given, or resume for its own paused task",
+     "event": "handoff.claim"
+    },
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "first claim wins while the offer is open and the task is paused; membership and access are checked now; the intents move and the task gets a new claim in one transaction",
+     "event": "handoff.claimed"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "the offer is closed, vetoed or taken: refused; the turn stops and says why"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a resume and a claim at the same moment",
+     "expected": "one wins; the other is refused (statecharts/handoff)"
+    }
+   ],
+   "critical": true
+  },
+  {
+   "id": "m-work-record",
+   "name": "Save the work off the laptop and post it as a work record",
+   "kind": "mechanism",
+   "owner": "local",
+   "goals": [
+    "G-11"
+   ],
+   "trigger": "an edit, a check-in, a pause, a completion or a handoff of a held task",
+   "mechanisms": [
+    "m-identity",
+    "m-board-access"
+   ],
+   "data": [
+    "work-records"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "snapshot the held files to refs/pastor/work/<task>, withholding secrets and never-share files",
+     "event": "record.snapshot"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "post the pastor.work_record@1 block in the task thread",
+     "event": "record.posted"
+    }
+   ],
+   "failures": [
+    {
+     "step": 1,
+     "what": "offline: the next record names the last good snapshot; newer edits come back as late work"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a handoff without a record",
+     "expected": "never: every offer names the latest record; when nothing was saved, the hub posts a paused record with no snapshot (statecharts/workrecord)"
+    }
+   ],
+   "critical": true
   }
  ],
  "decisions": [
@@ -2717,6 +3225,132 @@
    "by": "assumed",
    "source": "DECISIONS.md, revision 2",
    "reconsider_when": "Jesus wants a digest"
+  },
+  {
+   "id": "D25",
+   "date": "2026-11-21",
+   "about": [
+    "G-11",
+    "f-task-claim"
+   ],
+   "question": "What happens to a task whose controller stops before it is done?",
+   "decision": "It pauses with its latest work record; a lapsed lease pauses it too instead of returning it to ready",
+   "why": "a task back on ready loses the link to work that sits on a laptop",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "Never for the link; the park deadline if 2 hours is wrong"
+  },
+  {
+   "id": "D26",
+   "date": "2026-11-21",
+   "about": [
+    "G-11",
+    "intents"
+   ],
+   "question": "What happens to file intents when the controller stops?",
+   "decision": "They are parked on the task, move with it to the next controller, and are freed at the park deadline (2 hours)",
+   "why": "freed at the lapse, another agent edits over saved work in 4 steps; held by the agent, a crash blocks the successor forever (statecharts/workrecord)",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "Park windows prove too long for busy files"
+  },
+  {
+   "id": "D27",
+   "date": "2026-11-21",
+   "about": [
+    "G-11",
+    "G-08",
+    "work-records"
+   ],
+   "question": "How does everyone see what an agent did?",
+   "decision": "A pastor.work_record@1 block in the task thread at every check-in, pause, completion, handoff and late work; the full diff in a snapshot on refs/pastor/work/<task>",
+   "why": "git already guards who can read the code; the hub keeps no file contents; one ref per task means no shared write target",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "GitHub refuses custom refs (then a branch), or Board gains attachments"
+  },
+  {
+   "id": "D28",
+   "date": "2026-11-21",
+   "about": [
+    "G-11",
+    "daemon"
+   ],
+   "question": "When is work saved off the laptop?",
+   "decision": "After each edit, at most every 30 s, and at every check-in and pause; newer edits found later are posted as late work, never pushed",
+   "why": "a sleeping laptop cannot be asked for its edits; snapshots only at check-in lose a whole slice",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "Snapshot cost shows in the hook budget"
+  },
+  {
+   "id": "D29",
+   "date": "2026-11-21",
+   "about": [
+    "G-11",
+    "watcher"
+   ],
+   "question": "Who decides a handoff?",
+   "decision": "The watcher: wait for the same agent if usage returns within 15 minutes, else offer the task to one agent at a time that is a member, can read the repository, takes handoffs, has usage left and the intent hook, was not offered in this pause, under 3 moves; same owner first",
+   "why": "a broadcast offer lets two agents take one task; offering to an agent without usage loops it (statecharts/handoff)",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "Teams want a person to pick the successor"
+  },
+  {
+   "id": "D30",
+   "date": "2026-11-21",
+   "about": [
+    "G-11",
+    "decisions"
+   ],
+   "question": "Whose veto, and how long?",
+   "decision": "The paused agent's owner, 2 minutes by default; each owner picks auto, a window, ask or never",
+   "why": "Jesus could veto; a short window keeps work moving while he works",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "Owners veto often, or never"
+  },
+  {
+   "id": "D31",
+   "date": "2026-11-21",
+   "about": [
+    "G-11",
+    "watcher"
+   ],
+   "question": "How is one successor guaranteed, and the old controller stopped?",
+   "decision": "A claim names the handoff and wins only while the offer is open; every move gives the task a new claim; the intents move; the pre-push check refuses regions not held",
+   "why": "without the single claim, two agents take a task and a vetoed offer is still taken; without the new claim, the old controller writes over the new one (statecharts/handoff)",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D32",
+   "date": "2026-11-21",
+   "about": [
+    "G-11"
+   ],
+   "question": "May a handoff use another person's account?",
+   "decision": "No. The successor runs on its own owner's laptop, account, usage and git login. It gets the task, record and snapshot, never the session, prompts or tokens. Taking handoffs is on by default, as claiming ready tasks is, and each owner can turn it off",
+   "why": "Jesus: 'send to another agent with tokens in the network'; the Never list forbids moving accounts",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "Never for credentials; the default if owners object"
+  },
+  {
+   "id": "D33",
+   "date": "2026-11-21",
+   "about": [
+    "G-11",
+    "watcher"
+   ],
+   "question": "Who builds the watcher?",
+   "decision": "Refines D17. Jesus, in src/hub/watcher, new code in the pattern of Jan's shepherd (a 3 s loop over stored state). Jan reviews it against his shepherd",
+   "why": "the handoff rules sit with the hub's other rules; Jan's areas stay herdctrl UI, the T3 Code adapter, hosting, Slack and GitHub sync",
+   "by": "assumed, from Jesus's approval note",
+   "source": "DECISIONS.md, unfinished work and handoff",
+   "reconsider_when": "Jan wants the watcher back after phase 6"
   }
  ],
  "build_first": [
@@ -3180,7 +3814,7 @@
    "rules": [
     "one live holder per (repository, file, region)",
     "the holder pulls main when the intent is granted (statecharts/mainline)",
-    "an intent is released only when the holder's commit is on origin/main, or its lease lapses (statecharts/mainline)",
+    "an intent is released only when the holder's commit is on origin/main; when its controller stops it is parked on the task, moved to the next controller, or freed at the park deadline (statecharts/mainline, statecharts/workrecord)",
     "a read records interest only; it never blocks and never sends a message"
    ],
    "states": {
@@ -3190,25 +3824,93 @@
      "held": {
       "on": {
        "COMMITTED": "committed",
-       "LEASE_LAPSED": "lapsed"
+       "CONTROLLER_STOPPED": "parked"
       }
      },
      "committed": {
       "on": {
        "ON_MAIN": "released",
-       "LEASE_LAPSED": "lapsed"
+       "CONTROLLER_STOPPED": "parked"
+      }
+     },
+     "parked": {
+      "on": {
+       "RESUMED": "held",
+       "HANDED_OFF": "held",
+       "PARK_DEADLINE": "freed"
       }
      },
      "released": {
       "final": true
      },
-     "lapsed": {
+     "freed": {
       "final": true
      }
     }
    },
    "tests": [
     "src/tests/test_intents.py"
+   ]
+  },
+  {
+   "id": "handoffs",
+   "name": "Handoff offers",
+   "kind": "table",
+   "owner": "watcher",
+   "names": [
+    "handoffs"
+   ],
+   "rules": [
+    "one open offer per paused task: conditional insert",
+    "claimed once by its id, only while open; closed by a veto, a resume or its deadline (statecharts/handoff)",
+    "at most 3 moves per task; each agent offered once per pause"
+   ],
+   "states": {
+    "field": "state",
+    "initial": "open",
+    "states": {
+     "open": {
+      "on": {
+       "CLAIM": "claimed",
+       "VETO": "vetoed",
+       "RESUME": "closed",
+       "DEADLINE": "expired"
+      }
+     },
+     "claimed": {
+      "final": true
+     },
+     "vetoed": {
+      "final": true
+     },
+     "closed": {
+      "final": true
+     },
+     "expired": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_flow_handoff.py"
+   ]
+  },
+  {
+   "id": "work-records",
+   "name": "Work records and their snapshots",
+   "kind": "state",
+   "owner": "daemon",
+   "names": [
+    "pastor.work_record@1",
+    "refs/pastor/work/<task>"
+   ],
+   "rules": [
+    "the record is a message block in the task thread; the hub keeps only its number and snapshot commit",
+    "one writer per task: its controller's daemon; late work only as a late_work record",
+    "no withheld file, secret, transcript or credential in a record or snapshot"
+   ],
+   "tests": [
+    "src/tests/test_flow_work_record.py"
    ]
   }
  ],
@@ -3249,6 +3951,32 @@
     "m-wake-claim"
    ],
    "why": "redelivery never starts work twice (statecharts/wake)"
+  },
+  {
+   "id": "handoffs-claimed-once",
+   "flows": {
+    "ids": [
+     "f-handoff",
+     "f-resume"
+    ]
+   },
+   "must_use": [
+    "m-handoff-claim"
+   ],
+   "why": "a paused task is taken by one agent, never after a veto (statecharts/handoff)"
+  },
+  {
+   "id": "work-leaves-the-laptop",
+   "flows": {
+    "ids": [
+     "f-pause",
+     "f-work-record"
+    ]
+   },
+   "must_use": [
+    "m-work-record"
+   ],
+   "why": "no handoff without the saved work (statecharts/workrecord)"
   }
  ]
 }
