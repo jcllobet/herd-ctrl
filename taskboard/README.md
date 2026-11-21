@@ -43,9 +43,9 @@ Task 2 is now ready. To report a failure, use `fail ID --reason TEXT` with the c
 
 ## Assign work to a named agent
 
-Assign a task with `add --to jan-dev`. SQLite keeps it available while the worker is offline. For listeners that deliver to an existing session, the shepherd runs inside `taskboard serve` and queues a durable wake with the task ID and wake ID. The worker machine chooses the checkout, executable, and session.
+Assign a task with `add --to jan-dev`. SQLite keeps it available while the worker is offline. Pi, Codex, and Claude Code workers claim ready tasks addressed to their worker name. For listeners that deliver to an existing session, the shepherd runs inside `taskboard serve` and queues a durable wake with the task ID and wake ID. The worker machine chooses the checkout, executable, and session.
 
-Any worker that can call the taskboard CLI or HTTP API can claim work today. The bundled listener also wakes an existing T3 thread. These instructions describe the shepherd in this checkout.
+Any worker that can call the taskboard CLI or HTTP API can claim work today. The bundled listener also wakes an existing T3 thread. The native worker launches Pi, Codex, or Claude Code directly. These instructions describe the shepherd in this checkout.
 
 ### Existing T3 thread
 
@@ -70,6 +70,46 @@ For another session host, poll `POST /v1/next_wake` with `{"destination":"jan-de
 - A failed delivery retries after one minute. An accepted wake still awaiting a claim is eligible for redelivery after fifteen minutes. Duplicate messages can reach T3, but only one claim can win each wake ID.
 - Choose a unique worker name on the board. Connect a listener only to a board whose operators you trust to assign work in that checkout. The shared board token lets its holder submit work or use any worker name. The thread's credentials and tool approvals govern execution.
 - For a local trial, run `TASKBOARD_TOKEN=local-demo ./taskboard --db demo.sqlite3 serve`. Set `TASKBOARD_URL=http://127.0.0.1:8100` and `TASKBOARD_TOKEN=local-demo` in the clients and the receiving agent's environment. Human-question listeners continue to use `listen --session`.
+
+### Pi, Codex, and Claude Code
+
+Use `work` for an agent running on a laptop or VM. Install taskboard and the selected CLI on that machine, sign in to the CLI, and choose a checkout where the agent has the permissions it needs. Run the board with `taskboard serve` and configure the worker's board URL and token. For a local trial, use the loopback setup above.
+
+```sh
+taskboard work --agent jan-dev --runtime codex --cwd /path/to/repo
+```
+
+From a second terminal pointed at the same board:
+
+```sh
+taskboard add "Read the test instructions and identify the fastest smoke test" --to jan-dev
+```
+
+| `--runtime` | Command started in the checkout |
+| --- | --- |
+| `pi` | `pi --print` |
+| `codex` | `codex exec -` |
+| `claude` | `claude --print --output-format text` |
+
+Each native worker handles one task at a time. It uses `claim --worker jan-dev --addressed-only` to acquire its oldest ready assignment and read the task history in one transaction. It can start as soon as a task is ready. Use `--once` for cron or a smoke test: it returns immediately if there is no matching task and exits with status 1 if the task fails. An ordinary `claim --worker jan-dev` can also take shared work.
+
+The launcher supplies the claimed task, prerequisites, and notes on stdin, then renews the five-minute lease while the process runs. The claim note identifies which worker took the task. Native launchers do not acknowledge T3 delivery. The CLI uses its local credentials and tool permissions. The launcher removes taskboard board settings from the child environment. A task's final JSON reply determines the board action:
+
+| Final reply | Effect |
+| --- | --- |
+| `{"done":"Tests passed"}` | Save the result and complete the task. |
+| `{"ask":"Should timestamps use UTC?"}` | Pause for a human. The configured Slack webhook delivers the question, or use `list --waiting` and `answer` directly. The answer wakes a fresh turn with the task history. |
+| `{"fail":"Required fixture is missing"}` | Save the reason and mark the task failed. |
+
+An invalid or oversized response (over 128 KiB), or a nonzero process exit, fails the attempt. Stopping the worker interrupts its active process. After a lost lease, the board rejects stale results. Keep external side effects such as opening a PR safe to retry. For an ongoing interactive T3 conversation, use `listen --agent`; native workers start a fresh CLI turn per attempt.
+
+**To verify a real provider**, run this from the `taskboard` directory. It uses the selected CLIs' configured accounts and can incur normal model usage. Each worker gets an isolated HTTP board, a temporary Git checkout, and a random value that it must read from a file and report back.
+
+```sh
+python3 tests/live_native.py pi codex claude
+```
+
+**For another runtime**, post `{"worker":"jan-dev","addressed_only":true}` to the authenticated `/v1/claim` endpoint. It returns the task, its claim token, prerequisites, and notes, or `null` when idle. Use the deferred wake protocol when a separate session can accept a message now and claim it later. [Native launcher](taskboard_core/native.py)
 
 ## Ask a human
 

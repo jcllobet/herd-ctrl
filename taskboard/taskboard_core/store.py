@@ -289,9 +289,10 @@ class Board:
                 row["wake"] = dict(wake) if wake else None
             return {**row, **self._history(db, task)}
 
-    def claim(self, worker, lease=300, via="api", wake=None, task=None):
+    def claim(self, worker, lease=300, via="api", wake=None, addressed_only=False, task=None):
         """Atomically claim one eligible task for the named worker.
 
+        addressed_only skips shared tasks and returns the history needed to start work.
         A wake ID restricts the claim to that pending dispatch and its target.
         Supply a task ID to claim only that row, or omit it to take the oldest match.
         lease is the lifetime in seconds. Return None if no task matches, otherwise
@@ -300,6 +301,9 @@ class Board:
         required_text(worker, "worker")
         if task is not None:
             positive_integer(task, "task")
+        if type(addressed_only) is not bool:
+            raise BoardError("invalid_input", "addressed_only must be boolean")
+        target = "t.target = :worker" if addressed_only else "(t.target IS NULL OR t.target = :worker)"
         if wake is not None:
             positive_integer(wake, "wake")
         lifetime = lease_ms(lease)
@@ -308,7 +312,7 @@ class Board:
             row = db.execute(
                 f"""SELECT t.id FROM board_tasks t WHERE {READY}
                     AND (:task IS NULL OR t.id = :task)
-                    AND (t.target IS NULL OR t.target = :worker)
+                    AND {target}
                     AND (:wake IS NULL OR EXISTS (
                         SELECT 1 FROM wakes w WHERE w.id = :wake AND w.task_id = t.id
                         AND w.claimed_ms IS NULL AND t.target = :worker))
@@ -325,7 +329,10 @@ class Board:
             db.execute("UPDATE wakes SET claimed_ms = ? WHERE task_id = ? AND claimed_ms IS NULL",
                        (now, task))
             self._note(db, task, worker, "Claimed task.", "agent", via)
-            return {**self._task(db, task), "claim": token}
+            assignment = self._task(db, task)
+            if addressed_only:
+                assignment.update(self._history(db, task))
+            return {**assignment, "claim": token}
 
     def renew(self, task, claim, lease=300):
         """Renew task by ID using its current claim token and return the updated task.

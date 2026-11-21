@@ -1,12 +1,14 @@
 import argparse
 import json
 import os
+import signal
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .discovery import command_catalog
+from .native import COMMANDS, work
 from .store import ACTOR_TYPES, Board, BoardError
 
 
@@ -52,6 +54,8 @@ def make_parser():
     claim.add_argument("--worker", required=True)
     claim.add_argument("--task", type=int, default=argparse.SUPPRESS, metavar="ID",
                        help="claim only this task if it is eligible")
+    claim.add_argument("--addressed-only", action="store_true", default=argparse.SUPPRESS,
+                       help="claim only tasks assigned to this worker and include their history")
     claim.add_argument("--wake", type=int, default=argparse.SUPPRESS, help="claim only this shepherd wake ID")
     renew = command("renew", "extend a live lease")
     for sub in (claim, renew):
@@ -92,6 +96,11 @@ def make_parser():
     route.add_argument("--agent", help="forward work addressed to this agent")
     route.add_argument("--session", help="session name used by ask --session")
     listener.add_argument("--thread", help="local T3 thread ID (default: T3CODE_THREAD_ID)")
+    worker = command("work", "launch native agents for this worker's addressed tasks")
+    worker.add_argument("--agent", required=True, help="worker name used by add --to")
+    worker.add_argument("--runtime", required=True, choices=tuple(COMMANDS))
+    worker.add_argument("--cwd", default=".", help="checkout used by the native agent")
+    worker.add_argument("--once", action="store_true", help="claim at most one ready task addressed to this worker and exit")
     serve = command("serve", "serve a local database to authenticated HTTP clients")
     serve.add_argument("--bind", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8100)
@@ -227,8 +236,17 @@ def main(argv=None):
             listen(args["session"], args["thread"] or os.environ.get("T3CODE_THREAD_ID"), operation, command,
                    agent=args["agent"])
             return 0
-        value = operation(action, **args)
+        if action == "work":
+            previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+            try:
+                value = work(operation, **args)
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+        else:
+            value = operation(action, **args)
         print(json.dumps(value, ensure_ascii=False) if as_json else human_output(value))
+        if action == "work" and value and value["state"] == "failed":
+            return 1
         return 0
     except (BoardError, sqlite3.Error, OSError, OverflowError) as exc:
         error = exc if isinstance(exc, BoardError) else BoardError("system_error", str(exc))

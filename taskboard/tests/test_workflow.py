@@ -243,6 +243,29 @@ class Workflow(unittest.TestCase):
             finally:
                 server.terminate()
 
+    def test_addressed_claim_skips_shared_and_blocked_work_and_fences_a_queued_wake(self):
+        with self.server():
+            shared = self.cli("add", "Shared prerequisite")["id"]
+            blocked = self.cli("add", "Review", "--to", "jan", "--needs", shared)["id"]
+            first = self.cli("add", "Build", "--to", "jan")["id"]
+            self.cli("add", "Test", "--to", "jan")
+            from unittest.mock import patch
+            with patch.object(sys, "path", [str(ROOT), *sys.path]):
+                from taskboard_core.store import Board
+            board = Board(self.db)
+            board.queue_wakes()
+            wake = board.next_wake("jan")["id"]
+            claim = self.cli("claim", "--worker", "jan", "--addressed-only")
+            self.assertEqual(claim["id"], first)
+            self.assertEqual(claim["notes"], self.cli("show", first)["notes"])
+            self.assertIsNone(self.cli("claim", "--worker", "jan", "--wake", wake))
+            plain = self.cli("claim", "--worker", "jan")
+            self.assertEqual(plain["id"], shared)
+            self.cli("done", shared, "--claim", plain["claim"], "--result", "Ready")
+            review = self.cli("claim", "--worker", "jan", "--addressed-only")
+            self.assertEqual(review["id"], blocked)
+            self.assertEqual(review["needs"][0]["state"], "done")
+
     def test_remote_workers_share_the_local_queue(self):
         with self.server() as url:
             task = self.cli("add", "From remote")["id"]
