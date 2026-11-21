@@ -1,13 +1,15 @@
 import argparse
 import json
 import os
+import signal
 import sqlite3
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .discovery import command_catalog
-from .store import Board, BoardError
+from .native import COMMANDS, work
+from .store import ACTOR_TYPES, Board, BoardError
 
 
 class TaskboardParser(argparse.ArgumentParser):
@@ -42,6 +44,7 @@ def make_parser():
     add = command("add", "create a task")
     add.add_argument("instruction")
     add.add_argument("--needs", type=int, nargs="+", action="extend", default=[], metavar="ID")
+    add.add_argument("--to", dest="target", default=argparse.SUPPRESS, help="reserve this task for a named worker")
     listing = command("list", "list tasks in creation order")
     filters = listing.add_mutually_exclusive_group()
     filters.add_argument("--ready", action="store_true")
@@ -49,6 +52,11 @@ def make_parser():
                          help="show tasks awaiting a human answer")
     claim = command("claim", "claim the oldest ready task")
     claim.add_argument("--worker", required=True)
+    claim.add_argument("--task", type=int, default=argparse.SUPPRESS, metavar="ID",
+                       help="claim only this task if it is eligible")
+    claim.add_argument("--addressed-only", action="store_true", default=argparse.SUPPRESS,
+                       help="claim only tasks assigned to this worker and include their history")
+    claim.add_argument("--wake", type=int, default=argparse.SUPPRESS, help="claim only this shepherd wake ID")
     renew = command("renew", "extend a live lease")
     for sub in (claim, renew):
         sub.add_argument("--lease", type=int, default=300, metavar="SECONDS")
@@ -57,11 +65,11 @@ def make_parser():
     ask.add_argument("--session", help="notify this named AI session (default: board Slack webhook)")
     answer = command("answer", "answer a pending request and return its task to the queue")
     answer.add_argument("request", type=int, metavar="REQUEST_ID", help="request ID from ask or list --waiting")
-    answer.add_argument("--author", default="operator", help="display name for the answer")
+    answer.add_argument("--via", choices=("cli", "t3"), default="cli", help="where the reply was submitted")
     done = command("done", "complete a claimed task")
     fail = command("fail", "record a claimed task failure")
-    for sub in (renew, note, ask, done, fail, command("show", "inspect a task and its notes"),
-                command("reopen", "return a finished task to the queue")):
+    reopen = command("reopen", "return a finished task to the queue")
+    for sub in (renew, note, ask, done, fail, reopen, command("show", "inspect a task and its notes")):
         sub.add_argument("task", type=int, metavar="ID")
     for sub in (renew, note, ask, done, fail):
         sub.set_defaults(requires_claim=sub is not note)
@@ -77,11 +85,22 @@ def make_parser():
             body.add_argument("--" + field)
         body.add_argument(file_flag, dest="input_file", metavar="PATH",
                           help="read UTF-8 text from a local file or use - for stdin")
-    note.add_argument("--author", default="operator", help="display name for an unclaimed note")
+    for sub in (note, answer, reopen):
+        sub.add_argument("--as", dest="actor_type", choices=ACTOR_TYPES, help="required unless using a worker claim")
+        sub.add_argument("--name", "--author", dest="author", help="actor name (required for an unclaimed agent or automation)")
+    for sub in (claim, ask, done, fail, note, reopen):
+        sub.set_defaults(via="cli")
     command("commands", "list commands and their arguments")
-    listener = command("listen", "forward a named session's questions to an existing T3 thread")
-    listener.add_argument("--session", required=True, help="session name used by ask --session")
+    listener = command("listen", "forward work or human questions to an existing T3 thread")
+    route = listener.add_mutually_exclusive_group(required=True)
+    route.add_argument("--agent", help="forward work addressed to this agent")
+    route.add_argument("--session", help="session name used by ask --session")
     listener.add_argument("--thread", help="local T3 thread ID (default: T3CODE_THREAD_ID)")
+    worker = command("work", "launch native agents for this worker's addressed tasks")
+    worker.add_argument("--agent", required=True, help="worker name used by add --to")
+    worker.add_argument("--runtime", required=True, choices=tuple(COMMANDS))
+    worker.add_argument("--cwd", default=".", help="checkout used by the native agent")
+    worker.add_argument("--once", action="store_true", help="claim at most one ready task addressed to this worker and exit")
     serve = command("serve", "serve a local database to authenticated HTTP clients")
     serve.add_argument("--bind", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8100)
@@ -114,6 +133,8 @@ def display(task):
     if task.get("ready") and state == "running":
         state = "ready, previous lease expired"
     line = f"#{task['id']} [{state}] {task['instruction']}"
+    if task.get("target"):
+        line += f"  → {task['target']}"
     if task.get("worker"):
         line += f"  ({task['worker']}, lease until {timestamp(task['deadline_ms'])})"
     if task.get("request"):
@@ -128,6 +149,12 @@ def human_output(value):
     if isinstance(value, list):
         return "\n".join(display(row) for row in value) or "No matching tasks."
     lines = [display(value)]
+    wake = value.get("wake")
+    if wake:
+        for field, label in (("queued_ms", "queued"), ("delivered_ms", "delivered to worker"),
+                             ("claimed_ms", "claimed")):
+            if wake[field] is not None:
+                lines.append(f"Wake {wake['id']} {label}: {timestamp(wake[field])}")
     if value.get("claim"):
         lines.append(f"Claim: {value['claim']}")
     if "ready" in value:
@@ -138,7 +165,9 @@ def human_output(value):
         lines.append(f"Needs {display(dependency)}")
     for note in value.get("notes", []):
         kind = f" [{note['kind']} {note['request_id']}]" if "kind" in note else ""
-        lines.append(f"{timestamp(note['at_ms'])}  {note['author']}{kind}: {note['text']}")
+        actor = note.get("actor_type", "unspecified")
+        via = f" via {note['via']}" if note.get("via") else ""
+        lines.append(f"{timestamp(note['at_ms'])}  {note['author']} ({actor}{via}){kind}: {note['text']}")
     return "\n".join(lines)
 
 
@@ -189,7 +218,8 @@ def main(argv=None):
             with board.connection():
                 pass
             webhook = os.environ.get("TASKBOARD_SLACK_WEBHOOK_URL")
-            with create_server(board, args["bind"], args["port"], token) as server:
+            from .shepherd import running_shepherd
+            with create_server(board, args["bind"], args["port"], token) as server, running_shepherd(board):
                 host, port = server.server_address
                 print(f"http://{host}:{port}", flush=True)
                 if webhook:
@@ -203,10 +233,20 @@ def main(argv=None):
             from .notifications import listen
             command = [sys.executable, str(Path(sys.argv[0]).resolve())]
             command += ["--url", url] if url else ["--db", str(Path(board.db).resolve())]
-            listen(args["session"], args["thread"] or os.environ.get("T3CODE_THREAD_ID"), operation, command)
+            listen(args["session"], args["thread"] or os.environ.get("T3CODE_THREAD_ID"), operation, command,
+                   agent=args["agent"])
             return 0
-        value = operation(action, **args)
+        if action == "work":
+            previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+            try:
+                value = work(operation, **args)
+            finally:
+                signal.signal(signal.SIGTERM, previous)
+        else:
+            value = operation(action, **args)
         print(json.dumps(value, ensure_ascii=False) if as_json else human_output(value))
+        if action == "work" and value and value["state"] == "failed":
+            return 1
         return 0
     except (BoardError, sqlite3.Error, OSError, OverflowError) as exc:
         error = exc if isinstance(exc, BoardError) else BoardError("system_error", str(exc))

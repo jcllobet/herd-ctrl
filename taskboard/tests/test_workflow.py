@@ -59,6 +59,8 @@ class Workflow(unittest.TestCase):
                              None if name == "note" else "TASKBOARD_CLAIM")
         self.assertIn("serve", commands)
         self.assertIn("commands", commands)
+        actor = next(arg for arg in commands["note"]["arguments"] if arg["name"] == "actor_type")
+        self.assertEqual(set(actor["choices"]), {"agent", "human", "automation"})
 
     def test_multiline_inputs_and_recovery_hints(self):
         task = self.cli("add", "Capture diagnostics")["id"]
@@ -79,7 +81,7 @@ class Workflow(unittest.TestCase):
                                capture_output=True, text=True, timeout=10)
         self.assertEqual(human.returncode, 1)
         self.assertIn(stale["hint"], human.stderr)
-        self.cli("reopen", task)
+        self.cli("reopen", task, "--as", "human")
         self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "B")["claim"]
         self.assertEqual(self.cli("done", task, "--result-file", path)["result"], body)
 
@@ -100,6 +102,69 @@ class Workflow(unittest.TestCase):
         detail = self.cli("show", task)
         self.assertEqual(detail["state"], "running")
         self.assertEqual(len(detail["notes"]), 1)
+
+    def test_note_attribution_is_required_and_claims_supply_the_worker(self):
+        task = self.cli("add", "Track the release")["id"]
+        error = self.cli("note", task, "Missing type", "--name", "ci", error="invalid_input")
+        self.assertIn("--as automation --name", error["hint"])
+        self.cli("note", task, "Missing name", "--as", "automation", error="invalid_input")
+        self.cli("note", task, "Missing name", "--as", "agent", error="invalid_input")
+        self.cli("note", task, "Tests passed", "--as", "automation", "--name", "ci")
+        self.cli("note", task, "Reviewed", "--as", "human")
+        self.cli("note", task, "Checked the diff", "--as", "agent", "--name", "reviewer")
+        self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "builder")["claim"]
+        self.cli("note", task, "Wrong actor", "--as", "human", error="invalid_input")
+        self.cli("note", task, "Building")
+        self.cli("fail", task, "--reason", "Retry")
+        self.cli("reopen", task, error="invalid_input")
+        self.assertEqual(self.cli("show", task)["state"], "failed")
+        self.cli("reopen", task, "--as", "human", "--name", "Maya")
+        notes = self.cli("show", task)["notes"]
+        self.assertEqual([(n["actor_type"], n["author"]) for n in notes],
+                         [("automation", "ci"), ("human", "operator"), ("agent", "reviewer"),
+                          ("agent", "builder"), ("agent", "builder"), ("agent", "builder"), ("human", "Maya")])
+        self.assertEqual({n["via"] for n in notes}, {"cli"})
+
+    def test_direct_http_rejects_unspecified_and_preserves_pending_questions(self):
+        with self.server() as url:
+            task = self.cli("add", "Publish the release")["id"]
+            claim = self.cli("claim", "--worker", "publisher")["claim"]
+            request = self.cli("ask", task, "Ship now?", "--claim", claim)["request"]["id"]
+
+            def answer(**fields):
+                body = json.dumps({"request": request, "text": "Yes", **fields}).encode()
+                headers = {"Authorization": "Bearer " + self.env["TASKBOARD_TOKEN"],
+                           "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0"}
+                with urlopen(Request(url + "/v1/answer", data=body, headers=headers), timeout=5) as response:
+                    return json.load(response)
+
+            for fields in ({}, {"actor_type": "unspecified"}, {"actor_type": "invalid"}, {"actor_type": "automation"}):
+                with self.assertRaises(HTTPError) as rejected:
+                    answer(**fields)
+                self.assertEqual(rejected.exception.code, 400)
+                rejected.exception.close()
+            self.assertEqual(self.cli("show", task)["request"]["id"], request)
+            self.assertEqual(answer(actor_type="human", author="Maya")["state"], "open")
+            notes = self.cli("show", task)["notes"]
+            self.assertEqual([(n["actor_type"], n["via"]) for n in notes],
+                             [("agent", "cli"), ("agent", "cli"), ("human", "api")])
+
+    def test_claim_by_id_only_touches_the_requested_ready_task(self):
+        first = self.cli("add", "Earlier work")["id"]
+        blocked = self.cli("add", "Depends on earlier work", "--needs", first)["id"]
+        ready = self.cli("add", "Independent work")["id"]
+
+        def claim(task):
+            return self.cli("claim", "--worker", "writer", "--task", task)
+
+        self.assertIsNone(claim(blocked))
+        self.assertIsNone(claim(999))
+        self.cli("claim", "--worker", "writer", "--task", -1, error="invalid_input")
+        self.assertEqual(claim(ready)["id"], ready)
+        self.assertIsNone(claim(ready))
+        self.assertEqual(self.cli("show", first)["notes"], [])
+        self.assertEqual(self.cli("show", blocked)["notes"], [])
+        self.assertEqual(self.cli("claim", "--worker", "next")["id"], first)
 
     def test_twenty_worker_processes_compete(self):
         task = self.cli("add", "Handle checkout")
@@ -158,7 +223,7 @@ class Workflow(unittest.TestCase):
         self.cli("fail", b, "--claim", y["claim"], "--reason", "test failed")
         self.assertIsNone(self.cli("claim", "--worker", "Z"))
         self.assertEqual([p["state"] for p in self.cli("show", child)["needs"]], ["done", "failed"])
-        self.cli("reopen", b)
+        self.cli("reopen", b, "--as", "human")
         retry = self.cli("claim", "--worker", "Y")
         self.cli("done", b, "--claim", retry["claim"], "--result", "fixed")
         self.assertTrue(self.cli("show", child)["ready"])
@@ -177,6 +242,29 @@ class Workflow(unittest.TestCase):
                 yield url
             finally:
                 server.terminate()
+
+    def test_addressed_claim_skips_shared_and_blocked_work_and_fences_a_queued_wake(self):
+        with self.server():
+            shared = self.cli("add", "Shared prerequisite")["id"]
+            blocked = self.cli("add", "Review", "--to", "jan", "--needs", shared)["id"]
+            first = self.cli("add", "Build", "--to", "jan")["id"]
+            self.cli("add", "Test", "--to", "jan")
+            from unittest.mock import patch
+            with patch.object(sys, "path", [str(ROOT), *sys.path]):
+                from taskboard_core.store import Board
+            board = Board(self.db)
+            board.queue_wakes()
+            wake = board.next_wake("jan")["id"]
+            claim = self.cli("claim", "--worker", "jan", "--addressed-only")
+            self.assertEqual(claim["id"], first)
+            self.assertEqual(claim["notes"], self.cli("show", first)["notes"])
+            self.assertIsNone(self.cli("claim", "--worker", "jan", "--wake", wake))
+            plain = self.cli("claim", "--worker", "jan")
+            self.assertEqual(plain["id"], shared)
+            self.cli("done", shared, "--claim", plain["claim"], "--result", "Ready")
+            review = self.cli("claim", "--worker", "jan", "--addressed-only")
+            self.assertEqual(review["id"], blocked)
+            self.assertEqual(review["needs"][0]["state"], "done")
 
     def test_remote_workers_share_the_local_queue(self):
         with self.server() as url:
@@ -220,14 +308,14 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.cli("list", "--waiting")[0]["request"]["id"], request)
         self.cli("renew", task, "--claim", claim, error="claim_lost")
         self.cli("done", task, "--claim", claim, "--result", "late", error="claim_lost")
-        self.cli("note", task, "Just a note.")
+        self.cli("note", task, "Just a note.", "--as", "human")
         independent = self.cli("claim", "--worker", "leo")
         self.assertEqual(independent["instruction"], "Document columns")
         self.assertIsNone(self.cli("claim", "--worker", "other"))
         blocked = self.cli("show", dependent)
         self.assertFalse(blocked["ready"])
         self.assertEqual(blocked["needs"][0]["state"], "waiting_for_human")
-        self.assertEqual(self.cli("answer", request, "Local date.", "--author", "Maya")["state"], "open")
+        self.assertEqual(self.cli("answer", request, "Local date.", "--as", "human", "--author", "Maya")["state"], "open")
         self.assertEqual(self.cli("list", "--waiting"), [])
         again = self.cli("claim", "--worker", "leo")
         self.assertEqual(again["id"], task)
@@ -238,7 +326,7 @@ class Workflow(unittest.TestCase):
         newer = self.cli("ask", task, "Which locale?", "--claim", again["claim"], "--session", "maya")
         self.cli("answer", request, "Old reply", error="invalid_state")
         self.assertEqual(self.cli("show", task)["request"], newer["request"])
-        self.cli("answer", newer["request"]["id"], "Madrid")
+        self.cli("answer", newer["request"]["id"], "Madrid", "--as", "human")
         final = self.cli("claim", "--worker", "maya")
         self.cli("done", task, "--claim", final["claim"], "--result", "Fixed")
         self.assertTrue(self.cli("show", dependent)["ready"])
@@ -265,9 +353,10 @@ class Workflow(unittest.TestCase):
             states = list(pool.map(lambda _: self.cli("show", 2)["needs"][0]["state"], range(6)))
         self.assertEqual(states, ["running"] * 6)
         self.cli("ask", 1, "Continue?", "--claim", token)
-        self.assertEqual(self.cli("show", 1)["notes"][0]["text"], "Existing note")
+        self.assertEqual(self.cli("show", 1)["notes"][0], {"at_ms": 123, "author": "maya",
+                             "text": "Existing note", "actor_type": "unspecified", "via": None})
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_slack_retries_after_restart(self):
@@ -307,7 +396,100 @@ class Workflow(unittest.TestCase):
             with self.server():
                 self.assertEqual(deliveries.get(timeout=10)[0], body)
                 self.wait_for_delivery(task)
-                self.cli("answer", asked["id"], "Use local dates.")
+                self.cli("answer", asked["id"], "Use local dates.", "--as", "human")
+
+    def test_offline_agent_dispatch_survives_restart_and_resumes_after_answer(self):
+        directory = Path(self.db).parent
+        log = directory / "deliveries"
+        fake = directory / "t3"
+        fake.write_text(f"#!{sys.executable}\nimport json, sys\n"
+                        f"with open({str(log)!r}, 'a') as out:\n"
+                        "    print(json.dumps([sys.argv[1:], sys.stdin.read()]), file=out)\n")
+        fake.chmod(0o755)
+        self.env["PATH"] = str(directory) + os.pathsep + self.env["PATH"]
+
+        def wait_wake(task, field, previous=None):
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                wake = self.cli("show", task)["wake"]
+                if wake and wake["id"] != previous and wake[field] is not None:
+                    return wake["id"]
+                time.sleep(.1)
+            self.fail(f"Task {task} did not reach {field}")
+
+        with self.server():
+            task = self.cli("add", "Read a private task instruction", "--to", "jan-dev")["id"]
+            review = self.cli("add", "Review", "--needs", task, "--to", "reviewer")["id"]
+            self.assertIsNone(self.cli("claim", "--worker", "reviewer", "--task", task))
+            wake = wait_wake(task, "queued_ms")
+            self.assertIsNone(self.cli("show", task)["wake"]["delivered_ms"])
+            self.assertIsNone(self.cli("show", review)["wake"])
+            self.assertIsNone(self.cli("claim", "--worker", "other"))
+        with self.server():
+            listener = subprocess.Popen([CLI, "listen", "--agent", "jan-dev", "--thread", "jan-thread"],
+                                        env=self.env)
+            try:
+                self.assertEqual(wait_wake(task, "delivered_ms"), wake)
+                args, prompt = json.loads(log.read_text().splitlines()[0])
+                self.assertEqual(args, ["thread", "send", "--", "jan-thread", "-"])
+                self.assertNotIn(self.env["TASKBOARD_TOKEN"], prompt)
+                self.assertNotIn("private task instruction", prompt)
+                self.assertIn(f"claim --worker=jan-dev --wake {wake} --json", prompt)
+                self.assertIsNone(self.cli("claim", "--worker", "reviewer", "--wake", wake))
+                with concurrent.futures.ThreadPoolExecutor(2) as workers:
+                    attempts = list(workers.map(lambda _: self.cli("claim", "--worker", "jan-dev", "--wake", wake),
+                                                range(2)))
+                winners = [attempt for attempt in attempts if attempt]
+                self.assertEqual(len(winners), 1)
+                self.assertEqual(winners[0]["id"], task)
+                question = self.cli("ask", task, "Ship?", "--claim", winners[0]["claim"])["request"]
+                self.assertIsNone(self.cli("claim", "--worker", "jan-dev"))
+                self.cli("answer", question["id"], "Yes", "--as", "human")
+                again = wait_wake(task, "delivered_ms", previous=wake)
+                self.assertIsNone(self.cli("claim", "--worker", "jan-dev", "--wake", wake))
+                resumed = self.cli("claim", "--worker", "jan-dev", "--wake", again)
+                self.cli("done", task, "--result", "Shipped", "--claim", resumed["claim"])
+                self.assertEqual(len(log.read_text().splitlines()), 2)
+                self.assertIsNotNone(wait_wake(review, "queued_ms"))
+                self.assertIsNone(self.cli("claim", "--worker", "jan-dev"))
+            finally:
+                listener.terminate()
+                listener.wait(timeout=5)
+
+    def test_wake_retry_and_expired_claim_never_reuse_an_old_dispatch(self):
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from taskboard_core.store import Board, BoardError
+
+        board = Board(self.db)
+        task = board.add("Investigate", target="worker")["id"]
+        with patch("taskboard_core.store.now_ms") as clock:
+            clock.return_value = 1000
+            board.queue_wakes()
+            first = board.next_wake("worker")["id"]
+            self.assertIsNone(board.next_wake("worker"))
+            clock.return_value += 60_000
+            self.assertEqual(board.next_wake("worker")["id"], first)
+            board.ack_wake(first, "worker")
+            clock.return_value += 899_999
+            self.assertIsNone(board.next_wake("worker"))
+            clock.return_value += 1
+            self.assertEqual(board.next_wake("worker")["id"], first)
+            old = board.claim("worker", wake=first, lease=1)["claim"]
+            clock.return_value += 1000
+            board.queue_wakes()
+            second = board.next_wake("worker")["id"]
+            self.assertNotEqual(first, second)
+            board.ack_wake(first, "worker")
+            self.assertIsNone(board.show(task)["wake"]["delivered_ms"])
+            self.assertIsNone(board.claim("worker", wake=first))
+            new = board.claim("worker", wake=second)["claim"]
+            with self.assertRaises(BoardError) as lost:
+                board.done(task, old, "late")
+            self.assertEqual(lost.exception.code, "claim_lost")
+            board.done(task, new, "finished")
+            board.queue_wakes()
+            self.assertIsNone(board.next_wake("worker"))
 
     def test_named_session_receives_question_and_answers(self):
         with self.server() as url:
@@ -338,11 +520,14 @@ class Workflow(unittest.TestCase):
                 args, prompt = json.loads(message.read_text())
                 self.assertEqual(args, ["thread", "send", "--", "target-thread", "-"])
                 self.assertIn(f"show {task} --json", prompt)
-                self.assertIn(f"answer {request['id']} --author maya --file -", prompt)
+                self.assertIn(f"answer {request['id']} --as human --via t3 --name maya --file -", prompt)
                 self.assertNotIn(private_question, prompt)
                 self.assertNotIn(self.env["TASKBOARD_TOKEN"], prompt)
-                reopened = self.cli("answer", request["id"], "--author", "maya", "--file", "-", stdin="Yes.")
+                reopened = self.cli("answer", request["id"], "--as", "human", "--via", "t3",
+                                    "--name", "maya", "--file", "-", stdin="Yes.")
                 self.assertEqual(reopened["state"], "open")
+                reply = self.cli("show", task)["notes"][-1]
+                self.assertEqual((reply["actor_type"], reply["author"], reply["via"]), ("human", "maya", "t3"))
             finally:
                 listener.terminate()
                 listener.wait(timeout=5)

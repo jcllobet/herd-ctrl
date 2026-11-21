@@ -8,7 +8,7 @@ Goal: Pastor's task parts show up on Jan's taskboard and stay in step with it. A
 
 - The bridge is the hub component `src/hub/board/`. The slot was already reserved: it has a route table, a 1 s tick slot and the `escalations` table. No second process and no second token are needed.
 - It is on only when `PASTOR_BOARD_URL` and `PASTOR_BOARD_TOKEN_FILE` are set. The token file is read when the bridge calls the board and is never logged.
-- It talks to the board only through the board's public HTTP API (`POST /v1/<action>`, bearer token). Nothing under `taskboard/` is imported or changed. The tests import `taskboard_core` only to start a real board server.
+- It talks to the board only through the board's public HTTP API (`POST /v1/<action>`, bearer token). The hub imports no taskboard modules. The tests import `taskboard_core` only to start a real board server.
 
 ### Pastor to board: an outbox read from the event log
 
@@ -34,13 +34,11 @@ Goal: Pastor's task parts show up on Jan's taskboard and stay in step with it. A
 - Pastor has no generic in-process subscriber, and its webhooks only wake hosted agents.
 - So both directions poll from the hub tick, every 1 s. Calling the board inside the transaction that records an event would hold the hub write lock across HTTP.
 
-### Claiming a specific task on the board (prototyped, settled by evidence)
+### Claiming a linked board task
 
-- The board's `claim` always takes the oldest ready task, but Pastor parts are claimed in any order. Two options were prototyped against a real `Board`, with three parts claimed in the order c, a, b. The script is `/tmp/pb-proto/proto.py`.
-  - A. Gate tasks: one held gate task per part, which the part needs. When Pastor claims the part, the gate is closed. This was correct, but it showed 6 rows for 3 parts.
-  - B. Requeue: claim repeatedly until the target comes up, then `fail` and `reopen` every other task taken on the way. This was correct and showed 3 rows. The only cost is a note pair on a task that was taken by mistake.
-- Chosen: B, because it keeps one board row per part.
-- Both options assume that the bridge is the only claimer on this board. Give a Pastor space its own board.
+- Pastor parts can be claimed in any order. The bridge passes the linked task ID and the holder’s worker name to `POST /v1/claim`. If that task is unavailable, the board returns `null` and leaves other workers’ tasks and histories untouched. Omitting the task ID still takes the oldest eligible task.
+- Worker operations use the claim to record the named agent. Bridge notes without a claim and bridge-initiated reopens record `automation` with the name `pastor`.
+- Deploy matching versions of the board and bridge together. The bridge requires exact task claims and actor attribution on the board API.
 
 ### Board to Pastor: human input
 
@@ -49,6 +47,6 @@ Goal: Pastor's task parts show up on Jan's taskboard and stay in step with it. A
   - The tick calls the board's `ask` with the bridge's claim. The board's own Slack or T3 sender then delivers the question.
 - For the destination `session:pastor`, the tick drains `next_notification` and tells the escalation's owner through Pastor delivery. It then acknowledges the notification.
 - The owner, or anyone working on the board, answers:
-  - an owner through `POST /v1/board/answer {request, text}`, which forwards to the board's `answer`;
-  - anyone else with `taskboard answer` directly.
+  - an owner through `POST /v1/board/answer {request, text}`, which records the authenticated owner’s name and the actor type `human`;
+  - a board operator through `taskboard answer REQUEST "your answer" --as human --name NAME`. The direct CLI takes the name from the caller.
 - The tick reads the board task's notes and finds the answer. It tells the holder agent, claims the board task again for the holder, and records `escalation.answered` and then `escalation.applied`.

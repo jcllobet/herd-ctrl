@@ -53,11 +53,15 @@ class PartsOnTheBoardTest(BoardBridgeCase):
 
         self.assertEqual(self.desk.claim(JAN, writer)[0], 200)
         self.tick()
+        self.assertEqual(self.board.show(rows[endpoint]["id"])["notes"], [])
         self.assertEqual(self.desk.claim(JESUS, endpoint)[0], 200)
         self.tick()
         rows = self.rows()
         self.assertEqual((rows[writer]["state"], rows[writer]["worker"]), ("running", JAN))
         self.assertEqual((rows[endpoint]["state"], rows[endpoint]["worker"]), ("running", JESUS))
+        notes = self.board.show(rows[endpoint]["id"])["notes"]
+        self.assertEqual([(n["actor_type"], n["author"], n["text"]) for n in notes],
+                         [("agent", JESUS, "Claimed task.")])
         self.assertEqual(len(self.board.list()), 3)
 
         self.assertEqual(self.desk.do(JAN, writer, "step_done", "writer merged")[0], 200)
@@ -74,6 +78,16 @@ class PartsOnTheBoardTest(BoardBridgeCase):
         self.tick()
         row = self.rows()[writer]
         self.assertEqual((row["state"], row["worker"], row["ready"]), ("open", None, True))
+        reopened = self.board.show(row["id"])["notes"][-1]
+        self.assertEqual((reopened["text"], reopened["actor_type"], reopened["author"]),
+                         ("Reopened task.", "automation", "pastor"))
+
+    def test_unclaimed_escalation_is_attributed_to_the_bridge(self):
+        _, (part,) = self.planned([("endpoint", "200", JESUS, [])])
+        self.tick(1800)
+        note = self.board.show(self.rows()[part]["id"])["notes"][-1]
+        self.assertIn("Pastor asked the owners", note["text"])
+        self.assertEqual((note["actor_type"], note["author"]), ("automation", "pastor"))
 
     def test_an_unreachable_board_loses_nothing_and_adds_nothing_twice(self):
         with mock.patch.dict(os.environ, {"PASTOR_BOARD_URL": "http://127.0.0.1:9"}):
@@ -101,7 +115,10 @@ class HumanInputTest(BoardBridgeCase):
         self.assertEqual(status, 200, body)
         self.tick()
         self.assertEqual(self.rows()[writer]["state"], "waiting_for_human")
-        question = [d["value"] for m in self.desk.notices(JAN, "board_question") for d in m["data"]]
+        notices = self.desk.notices(JAN, "board_question")
+        self.assertEqual(len(notices), 1)
+        self.assertIn("--as human --name=jan", notices[0]["framed"])
+        question = [d["value"] for d in notices[0]["data"]]
         self.assertEqual(len(question), 1)
 
         status, body = self.hub.post("/v1/board/answer", {"request": question[0]["request"], "text": "Yes, RFC 4180."},
@@ -113,6 +130,9 @@ class HumanInputTest(BoardBridgeCase):
         self.assertIn("Yes, RFC 4180.", answers[0]["framed"])
         row = self.rows()[writer]
         self.assertEqual((row["state"], row["worker"]), ("running", JAN))
+        notes = self.board.show(row["id"])["notes"]
+        dialogue = [(n["kind"], n["actor_type"], n["author"]) for n in notes if n.get("kind")]
+        self.assertEqual(dialogue, [("question", "agent", JAN), ("answer", "human", "jan")])
         with transaction(self.hub.db, write=False) as tx:
             self.assertEqual(tx.execute("SELECT state FROM escalations").fetchone()["state"], "applied")
 

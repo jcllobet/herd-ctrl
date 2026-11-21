@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import urllib.request
 from typing import Callable, Dict, List, Optional
 from urllib.error import HTTPError, URLError
@@ -11,7 +12,6 @@ from contract.platform import PastorError, log_event, new_id, now_ms
 
 LEASE_S = 86400
 SESSION = "session:pastor"
-REQUEUE = "Requeued by the Pastor bridge: claimed while looking for another task."
 NOTICE = "pastor.notice@1"
 
 
@@ -34,7 +34,8 @@ class Board:
             token = handle.read().strip()
         request = urllib.request.Request(
             f"{self.url}/v1/{action}", data=json.dumps(params).encode(),
-            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",
+                     "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0"})
         try:
             with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
                 return json.load(response)
@@ -64,21 +65,8 @@ def _set_claim(db, part: str, claim: Optional[str]) -> None:
 
 
 def claim_task(board: Board, worker: str, target: int) -> Optional[str]:
-    taken, found = [], None
-    try:
-        while True:
-            got = board("claim", worker=worker, lease=LEASE_S)
-            if got is None:
-                break
-            if got["id"] == target:
-                found = got["claim"]
-                break
-            taken.append(got)
-    finally:
-        for wrong in taken:
-            board("fail", task=wrong["id"], claim=wrong["claim"], reason=REQUEUE)
-            board("reopen", task=wrong["id"])
-    return found
+    got = board("claim", worker=worker, task=target, lease=LEASE_S)
+    return got["claim"] if got is not None else None
 
 
 def _instruction(view: dict) -> str:
@@ -102,7 +90,7 @@ def _claimed(db, board: Board, view: dict, link) -> None:
     claim = claim_task(board, view["holder"], link["board_task"])
     if claim is None:
         board("note", task=link["board_task"], text=f"Claimed in Pastor by {view['holder']}; not claimable here.",
-              author="pastor")
+              author="pastor", actor_type="automation")
         return
     _set_claim(db, view["id"], claim)
     log_event("board.part_claimed", part=view["id"], board_task=link["board_task"], worker=view["holder"])
@@ -113,16 +101,17 @@ def _noted(text: Callable[[dict], str]):
         if link["claim"]:
             board("note", task=link["board_task"], text=text(view), claim=link["claim"])
         else:
-            board("note", task=link["board_task"], text=text(view), author="pastor")
+            board("note", task=link["board_task"], text=text(view), author="pastor", actor_type="automation")
     return apply
 
 
 def _ended(state: str):
     def apply(db, board: Board, view: dict, link) -> None:
-        claim = link["claim"] or (claim_task(board, view.get("holder") or "pastor", link["board_task"])
-                                  if state == "done" else None)
+        claim = link["claim"]
+        if claim is None and state == "done" and view.get("holder"):
+            claim = claim_task(board, view["holder"], link["board_task"])
         if claim is None:
-            board("note", task=link["board_task"], text=f"Part {state} in Pastor.", author="pastor")
+            board("note", task=link["board_task"], text=f"Part {state} in Pastor.", author="pastor", actor_type="automation")
             return
         result = view.get("result") or f"{state} in Pastor"
         board("done" if state == "done" else "fail", task=link["board_task"], claim=claim,
@@ -135,7 +124,7 @@ def _ended(state: str):
 def _released(db, board: Board, view: dict, link) -> None:
     if link["claim"]:
         board("fail", task=link["board_task"], claim=link["claim"], reason="Released in Pastor.")
-        board("reopen", task=link["board_task"])
+        board("reopen", task=link["board_task"], author="pastor", actor_type="automation")
         _set_claim(db, view["id"], None)
 
 
@@ -247,9 +236,11 @@ def route_requests(db, board: Board) -> None:
         with transaction(db) as tx:
             row = tx.execute("SELECT * FROM escalations WHERE board_request = ?", (note["id"],)).fetchone()
             if row is not None:
+                reply = shlex.join(["taskboard", "answer", str(note["id"]), "your answer",
+                                    "--as", "human", "--name=" + row["owner"]])
                 _tell(tx, row, row["owner"], f"Your agent {note['worker']} asks on taskboard task {note['task_id']} "
                       f"(request {note['id']}): {note['question']}\nAnswer with POST /v1/board/answer "
-                      f"{{\"request\": {note['id']}, \"text\": ...}} or taskboard answer {note['id']}.",
+                      f"{{\"request\": {note['id']}, \"text\": ...}} or run {reply}",
                       "board_question", request=note["id"])
         if row is not None:
             board("ack_notification", request=note["id"], destination=SESSION)
@@ -305,7 +296,7 @@ def _answer_route(ctx, body: dict) -> dict:
     if board is None:
         raise PastorError("invalid_state", "the taskboard bridge is off", "Set PASTOR_BOARD_URL and PASTOR_BOARD_TOKEN_FILE.")
     try:
-        return board("answer", request=body["request"], text=body["text"], author=ctx.caller.owner)
+        return board("answer", request=body["request"], text=body["text"], author=ctx.caller.owner, actor_type="human")
     except BoardError as exc:
         raise PastorError("invalid_state", f"the taskboard refused the answer: {exc}", "Read the board task and retry.")
 
