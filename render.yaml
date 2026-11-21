@@ -6,12 +6,20 @@ services:
     plan: 0.5c-512mb
     numInstances: 1
     rootDir: taskboard
-    buildCommand: pip install .
-    startCommand: taskboard --db /var/data/board.sqlite3 serve --bind 0.0.0.0 --port "$PORT"
+    buildCommand: pip install ".[hosted]"
+    startCommand: taskboard --db /var/data/board.sqlite3 serve --repo-auth --bind 0.0.0.0 --port "$PORT"
     disk:
       name: taskboard-data
       mountPath: /var/data
       sizeGB: 1
     envVars:
-      - key: TASKBOARD_TOKEN
+      - key: TASKBOARD_JWT_SECRET
         generateValue: true
+      - key: TASKBOARD_ORIGIN
+        value: https://pastor-taskboard.onrender.com
+      - key: TASKBOARD_LEGACY_REPO_ID
+        value: "1465931076"
+      - key: TASKBOARD_CLIENT_ID
+        sync: false
+      - key: TASKBOARD_CLIENT_SECRET
+        sync: false

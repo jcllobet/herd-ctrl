@@ -1,4 +1,3 @@
-import inspect
 import json
 import secrets
 import sqlite3
@@ -30,8 +29,12 @@ def call_remote(url, token, action, params):
     """
     if urlsplit(url).scheme not in ("http", "https"):
         raise BoardError("invalid_input", "board URL must use http or https")
+    return post_json(f"{url.rstrip('/')}/v1/{action}", token, params)
+
+
+def post_json(url, token, params):
     request = Request(
-        f"{url.rstrip('/')}/v1/{action}", data=json.dumps(params).encode(),
+        url, data=json.dumps(params).encode(),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",
                  "User-Agent": USER_AGENT},
     )
@@ -40,7 +43,8 @@ def call_remote(url, token, action, params):
             return json.load(response)
     except HTTPError as exc:
         try:
-            error = json.load(exc)
+            with exc:
+                error = json.load(exc)
         except (UnicodeError, ValueError):
             error = {}
         if isinstance(error, dict) and "error" in error and "message" in error:
@@ -50,14 +54,26 @@ def call_remote(url, token, action, params):
         raise BoardError("remote_error", str(exc)) from exc
 
 
-def create_server(board, host, port, token):
+def create_server(board, host, port, token=None, *, hosted=None):
     """Bind a threaded HTTP server to host and port for operations on board.
 
-    Requests authenticate with the shared bearer token. Port 0 asks the OS
+    Supply hosted repository authentication or a single-board token. Port 0 asks the OS
     to choose a port. The caller gets the bound server, can read its
     server_address, and owns its serving loop and shutdown.
     """
+    if bool(hosted) == bool(token):
+        raise ValueError("configure exactly one authentication mode")
     expected = f"Bearer {token}".encode()
+
+    def single_board_operation(path, authorization):
+        if not secrets.compare_digest(authorization.encode(), expected):
+            raise BoardError("unauthorized", "invalid board token")
+        action = path.removeprefix("/v1/")
+        if path != f"/v1/{action}" or action not in ACTIONS:
+            raise BoardError("not_found", "unknown operation")
+        return getattr(board, action)
+
+    resolve = hosted.resolve if hosted else single_board_operation
 
     class Handler(BaseHTTPRequestHandler):
         def respond(self, status, payload):
@@ -70,25 +86,17 @@ def create_server(board, host, port, token):
             self.wfile.write(body)
 
         def do_POST(self):
-            if not secrets.compare_digest(self.headers.get("Authorization", "").encode(), expected):
-                self.respond(401, {"error": "unauthorized", "message": "invalid board token"})
-                return
-            action = self.path.removeprefix("/v1/")
-            if self.path != f"/v1/{action}" or action not in ACTIONS:
-                self.respond(404, {"error": "not_found", "message": "unknown operation"})
-                return
             try:
+                operation = resolve(self.path, self.headers.get("Authorization", ""))
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 1024 * 1024:
                     raise ValueError("expected a JSON body up to 1 MiB")
                 params = json.loads(self.rfile.read(size))
                 if not isinstance(params, dict):
                     raise ValueError("expected a JSON object")
-                operation = getattr(board, action)
-                inspect.signature(operation).bind(**params)
                 payload = operation(**params)
             except BoardError as exc:
-                status = {"not_found": 404, "claim_lost": 409, "invalid_state": 409,
+                status = {"unauthorized": 401, "forbidden": 403, "upstream_error": 503, "not_found": 404, "claim_lost": 409, "invalid_state": 409,
                           "schema_version": 500}.get(exc.code, 400)
                 self.respond(status, exc.as_dict())
                 return

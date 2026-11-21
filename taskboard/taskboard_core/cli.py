@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .discovery import command_catalog
 from .native import COMMANDS, work
-from .store import ACTOR_TYPES, Board, BoardError
+from .store import ACTOR_TYPES, DEFAULT_LEASE_SECONDS, Board, BoardError
 
 
 class TaskboardParser(argparse.ArgumentParser):
@@ -43,6 +43,7 @@ def make_parser():
 
     add = command("add", "create a task")
     add.add_argument("instruction")
+    add.add_argument("--key", default=argparse.SUPPRESS, help="stable creation key for retries")
     add.add_argument("--needs", type=int, nargs="+", action="extend", default=[], metavar="ID")
     add.add_argument("--to", dest="target", default=argparse.SUPPRESS, help="reserve this task for a named worker")
     listing = command("list", "list tasks in creation order")
@@ -59,7 +60,7 @@ def make_parser():
     claim.add_argument("--wake", type=int, default=argparse.SUPPRESS, help="claim only this shepherd wake ID")
     renew = command("renew", "extend a live lease")
     for sub in (claim, renew):
-        sub.add_argument("--lease", type=int, default=300, metavar="SECONDS")
+        sub.add_argument("--lease", type=int, default=DEFAULT_LEASE_SECONDS, metavar="SECONDS")
     note = command("note", "append a progress note")
     ask = command("ask", "release a claimed task and request human input")
     ask.add_argument("--session", help="notify this named AI session (default: board Slack webhook)")
@@ -91,6 +92,11 @@ def make_parser():
     for sub in (claim, ask, done, fail, note, reopen):
         sub.set_defaults(via="cli")
     command("commands", "list commands and their arguments")
+    login = command("login", "authorize a repository board through GitHub")
+    login.add_argument("repo", metavar="OWNER/REPO")
+    login.add_argument("--name", default="", help="worker name (omit for a person)")
+    login.add_argument("--as", dest="kind", choices=("human", "agent", "automation", "bridge"))
+    command("logout", "revoke this repository board session")
     listener = command("listen", "forward work or human questions to an existing T3 thread")
     route = listener.add_mutually_exclusive_group(required=True)
     route.add_argument("--agent", help="forward work addressed to this agent")
@@ -102,6 +108,7 @@ def make_parser():
     worker.add_argument("--cwd", default=".", help="checkout used by the native agent")
     worker.add_argument("--once", action="store_true", help="claim at most one ready task addressed to this worker and exit")
     serve = command("serve", "serve a local database to authenticated HTTP clients")
+    serve.add_argument("--repo-auth", action="store_true", help="require repo-scoped GitHub sessions")
     serve.add_argument("--bind", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8100)
     return parser
@@ -191,6 +198,17 @@ def main(argv=None):
             else:
                 parser.print_help()
             return 0
+        from . import session
+        if action == "login":
+            issued = session.login(url or "https://pastor-taskboard.onrender.com", args["repo"], args["name"],
+                                   args["kind"] or ("agent" if args["name"] else "human"))
+            print(json.dumps(issued) if as_json else f"Signed in as {issued['login']} · {issued['url']}")
+            return 0
+        if action == "logout":
+            session.logout()
+            return 0
+        if not url and not db and not os.environ.get("TASKBOARD_DB") and action != "serve" and session.location().is_file():
+            url = session.read()["url"]
         requires_claim = args.pop("requires_claim", False)
         if "claim" in args and args["claim"] is None:
             args["claim"] = os.environ.get("TASKBOARD_CLAIM")
@@ -207,19 +225,33 @@ def main(argv=None):
         def operation(name, **params):
             if url:
                 from .remote import call_remote
-                return call_remote(url, board_token(), name, params)
+                if os.environ.get("TASKBOARD_TOKEN"):
+                    return call_remote(url, board_token(), name, params)
+                endpoint, token = session.credential(url)
+                return call_remote(endpoint, token, name, params)
             return getattr(board, name)(**params)
 
         if action == "serve":
             from .remote import create_server
             if url:
                 raise BoardError("invalid_input", "serve requires a local database; use --db PATH")
-            token = board_token()
-            with board.connection():
-                pass
-            webhook = os.environ.get("TASKBOARD_SLACK_WEBHOOK_URL")
+            hosted = None
+            if args["repo_auth"] or os.environ.get("TASKBOARD_ORIGIN"):
+                try:
+                    from .hosted import RepositoryBoards
+                except ModuleNotFoundError as exc:
+                    if exc.name != "jwt":
+                        raise
+                    raise BoardError("invalid_input", 'install the hosted dependencies with pip install ".[hosted]"') from exc
+                hosted = RepositoryBoards.configured(board.db)
+            token = None if hosted else board_token()
+            tick = hosted.maintain if hosted else board.queue_wakes
+            webhook = None if hosted else os.environ.get("TASKBOARD_SLACK_WEBHOOK_URL")
+            if not hosted:
+                with board.connection():
+                    pass
             from .shepherd import running_shepherd
-            with create_server(board, args["bind"], args["port"], token) as server, running_shepherd(board):
+            with create_server(board, args["bind"], args["port"], token, hosted=hosted) as server, running_shepherd(tick):
                 host, port = server.server_address
                 print(f"http://{host}:{port}", flush=True)
                 if webhook:

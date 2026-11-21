@@ -98,6 +98,35 @@ class PartsOnTheBoardTest(BoardBridgeCase):
         self.tick()
         self.assertEqual(sorted(self.rows()), sorted(parts))
 
+    def test_retry_after_lost_creation_response_reuses_the_board_task(self):
+        from hub import board as bridge
+        with mock.patch.dict(os.environ, {"PASTOR_BOARD_URL": ""}):
+            _, (part,) = self.planned([("endpoint", "200", JESUS, [])])
+        client = bridge.configured()
+        real_post = client._post
+
+        def lose_response(url, token, params):
+            real_post(url, token, params)
+            raise bridge.BoardError("remote_error", "response lost after commit")
+
+        with mock.patch.object(client, "_post", side_effect=lose_response):
+            with self.assertRaises(bridge.BoardError):
+                bridge.push_parts(self.hub.db, client)
+        self.assertEqual(len(self.board.list()), 1)
+        bridge.push_parts(self.hub.db, client)
+        self.assertEqual([r["id"] for r in self.board.list()], [self.rows()[part]["id"]])
+
+    def test_repository_bridge_only_mirrors_its_own_space(self):
+        from hub import board as bridge
+        with mock.patch.dict(os.environ, {"PASTOR_BOARD_URL": ""}):
+            _, (part,) = self.planned([("endpoint", "200", JESUS, [])])
+        client = bridge.configured()
+        with mock.patch.object(client, "space", "github.com/another/private"):
+            bridge.push_parts(self.hub.db, client)
+        self.assertEqual(self.board.list(), [])
+        bridge.push_parts(self.hub.db, client)
+        self.assertEqual(set(self.rows()), {part})
+
     def test_the_bridge_is_off_without_a_board_url(self):
         with mock.patch.dict(os.environ, {"PASTOR_BOARD_URL": ""}):
             self.planned()

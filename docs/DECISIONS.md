@@ -7,14 +7,14 @@ Goal: Pastor's task parts show up on Jan's taskboard and stay in step with it. A
 ### Shape
 
 - The bridge is the hub component `src/hub/board/`. The slot was already reserved: it has a route table, a 1 s tick slot and the `escalations` table. No second process and no second token are needed.
-- It is on only when `PASTOR_BOARD_URL` and `PASTOR_BOARD_TOKEN_FILE` are set. The token file is read when the bridge calls the board and is never logged.
+- It is on only when `PASTOR_BOARD_URL` and `PASTOR_BOARD_TOKEN_FILE` are set. The credential file is read at the start of each sync or answer and is never logged.
 - It talks to the board only through the board's public HTTP API (`POST /v1/<action>`, bearer token). The hub imports no taskboard modules. The tests import `taskboard_core` only to start a real board server.
 
 ### Pastor to board: an outbox read from the event log
 
 - The hub tick reads `task.part_*` events in id order. Event ids are monotonic: `new_id(after=last)`. The bridge keeps its cursor in `board_cursor`.
 - It applies each event to the board, then advances the cursor. If the board is unreachable, the cursor stays where it is and the tick retries.
-- `board_links(part, board_task, claim)` maps each part to its board task. A part with a link is never added again, so a crash between `add` and the cursor write cannot duplicate the task.
+- `board_links(part, board_task, claim)` maps each part to its board task. The board commits the creation key `pastor:<part ID>` and task atomically. Retrying after a lost HTTP response returns the existing task, even if the bridge has not saved its link yet.
 - The event-to-board table:
 
 | Pastor event | Board call |

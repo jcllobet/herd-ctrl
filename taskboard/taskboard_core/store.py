@@ -5,6 +5,9 @@ from contextlib import contextmanager
 from hashlib import sha256
 
 
+DEFAULT_LEASE_SECONDS = 15 * 60
+
+
 class BoardError(Exception):
     def __init__(self, code, message, hint=None):
         super().__init__(message)
@@ -124,6 +127,8 @@ MIGRATIONS = (
      )""",
      "CREATE UNIQUE INDEX pending_wake ON wakes(task_id) WHERE claimed_ms IS NULL",
      "CREATE INDEX wake_history ON wakes(task_id, id)"),
+    ("CREATE TABLE task_keys(key TEXT PRIMARY KEY, task INTEGER UNIQUE NOT NULL REFERENCES tasks(id))",
+     "ALTER TABLE notes ADD COLUMN github_user_id INTEGER"),
 )
 
 READY = """
@@ -137,10 +142,11 @@ LIVE_CLAIM = "id = ? AND state = 'running' AND claim_hash = ? AND deadline_ms > 
 
 
 class Board:
-    def __init__(self, db):
+    def __init__(self, db, principal=None):
         if str(db) in ("", ":memory:"):
             raise BoardError("invalid_input", "taskboard requires a SQLite file path")
         self.db = db
+        self.principal = principal
 
     @contextmanager
     def connection(self):
@@ -185,8 +191,8 @@ class Board:
         required_text(author, "name")
         if via not in ("cli", "api", "t3"):
             raise BoardError("invalid_input", "via must be cli, api, or t3")
-        return db.execute("INSERT INTO notes(task_id, at_ms, author, text, actor_type, via) VALUES (?, ?, ?, ?, ?, ?)",
-                          (task, now_ms(), author, text, actor_type, via)).lastrowid
+        return db.execute("INSERT INTO notes(task_id, at_ms, author, text, actor_type, via, github_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                          (task, now_ms(), author, text, actor_type, via, int(self.principal["sub"]) if self.principal else None)).lastrowid
 
     def _public_task(self, db, row):
         task = dict(row)
@@ -211,14 +217,16 @@ class Board:
             self._task(db, task)
             raise BoardError("claim_lost", f"claim on task {task} is invalid or expired",
                              f"Stop this attempt. Run taskboard show {task} --json on the same board.")
+        if self.principal and self.principal["kind"] != "bridge" and row["worker"] != self.principal["worker"]:
+            raise BoardError("forbidden", "this lease belongs to another worker")
         return row["worker"]
 
-    def add(self, instruction, needs=(), target=None):
+    def add(self, instruction, needs=(), target=None, key=None):
         """Create a task from instruction and return its public fields, including its ID.
 
         needs is a list or tuple of existing prerequisite IDs. Duplicate IDs
         count once. target reserves the task for a named worker on every attempt.
-        An unknown prerequisite leaves the board untouched.
+        A repeated key returns the original task if its creation arguments match.
         """
         required_text(instruction, "instruction")
         if not isinstance(needs, (list, tuple)):
@@ -226,10 +234,23 @@ class Board:
         if target is not None:
             required_text(target, "target worker")
         prerequisites = sorted({positive_integer(value, "prerequisite") for value in needs})
+        if key is not None:
+            required_text(key, "key")
         with self.transaction() as db:
+            if key is not None:
+                found = db.execute("SELECT task FROM task_keys WHERE key = ?", (key,)).fetchone()
+                if found:
+                    original = self._task(db, found["task"])
+                    deps = [r[0] for r in db.execute("SELECT prerequisite_id FROM needs WHERE task_id = ? "
+                                                     "ORDER BY prerequisite_id", (found["task"],))]
+                    if (instruction, target, prerequisites) != (original["instruction"], original["target"], deps):
+                        raise BoardError("invalid_state", "creation key already identifies a different task")
+                    return original
             for prerequisite in prerequisites:
                 self._task(db, prerequisite)
             task = db.execute("INSERT INTO tasks(instruction, target) VALUES (?, ?)", (instruction, target)).lastrowid
+            if key is not None:
+                db.execute("INSERT INTO task_keys VALUES (?, ?)", (key, task))
             db.executemany("INSERT INTO needs VALUES (?, ?)", [(task, p) for p in prerequisites])
             return self._task(db, task)
 
@@ -262,12 +283,14 @@ class Board:
         notes = []
         for note in db.execute(
             """SELECT n.at_ms, n.author, n.text, coalesce(n.actor_type, 'unspecified') AS actor_type,
-                      n.via, q.note_id AS question, a.note_id AS answer
+                      n.via, n.github_user_id, q.note_id AS question, a.note_id AS answer
                FROM notes n LEFT JOIN human_requests q ON q.note_id = n.id
                LEFT JOIN human_requests a ON a.answer_note_id = n.id
                WHERE n.task_id = ? ORDER BY n.id""", (task,),
         ):
             entry = {key: note[key] for key in ("at_ms", "author", "text", "actor_type", "via")}
+            if note["github_user_id"] is not None:
+                entry["github_user_id"] = note["github_user_id"]
             if note["question"] or note["answer"]:
                 entry.update(kind="question" if note["question"] else "answer",
                              request_id=note["question"] or note["answer"])
@@ -289,7 +312,7 @@ class Board:
                 row["wake"] = dict(wake) if wake else None
             return {**row, **self._history(db, task)}
 
-    def claim(self, worker, lease=300, via="api", wake=None, addressed_only=False, task=None):
+    def claim(self, worker, lease=DEFAULT_LEASE_SECONDS, via="api", wake=None, addressed_only=False, task=None):
         """Atomically claim one eligible task for the named worker.
 
         addressed_only skips shared tasks and returns the history needed to start work.
@@ -334,7 +357,7 @@ class Board:
                 assignment.update(self._history(db, task))
             return {**assignment, "claim": token}
 
-    def renew(self, task, claim, lease=300):
+    def renew(self, task, claim, lease=DEFAULT_LEASE_SECONDS):
         """Renew task by ID using its current claim token and return the updated task.
 
         lease is measured in seconds from now. Keep the later of the existing

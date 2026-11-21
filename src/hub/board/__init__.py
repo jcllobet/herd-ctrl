@@ -1,6 +1,9 @@
 import json
 import os
 import shlex
+import time
+from functools import lru_cache
+from urllib.parse import urlsplit
 import urllib.request
 from typing import Callable, Dict, List, Optional
 from urllib.error import HTTPError, URLError
@@ -22,26 +25,46 @@ class BoardError(Exception):
 
     @property
     def unreachable(self) -> bool:
-        return self.code in ("remote_error", "unauthorized", "database_error")
+        return self.code in ("remote_error", "unauthorized", "forbidden", "upstream_error", "database_error")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class Board:
-    def __init__(self, url: str, token_file: str, timeout_s: float = 5.0):
-        self.url, self.token_file, self.timeout_s = url.rstrip("/"), token_file, timeout_s
+    def __init__(self, url: str, credential: str):
+        self.url = url.rstrip("/")
+        self.token, self.refresh_token, self.expires = credential, None, 0
+        self.space = None
+        if "/boards/" in urlsplit(self.url).path:
+            session = json.loads(credential)
+            if session["url"] != self.url:
+                raise BoardError("unauthorized", "bridge session belongs to another board")
+            self.space = "github.com/" + session["repo"].lower()
+            self.token, self.refresh_token = session["access_token"], session["session"]
+            self.expires = float(session["expires"])
 
     def __call__(self, action: str, **params):
-        with open(self.token_file, encoding="utf-8") as handle:
-            token = handle.read().strip()
+        if self.refresh_token and self.expires <= time.time() + 30:
+            origin = self.url.split("/boards/")[0]
+            renewed = self._post(origin + "/auth/refresh", self.refresh_token, {})
+            self.token, self.expires = renewed["access_token"], renewed["expires"]
+        return self._post(f"{self.url}/v1/{action}", self.token, params)
+
+    def _post(self, url, token, params):
         request = urllib.request.Request(
-            f"{self.url}/v1/{action}", data=json.dumps(params).encode(),
+            url, data=json.dumps(params).encode(),
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",
                      "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0"})
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=5) as response:
                 return json.load(response)
         except HTTPError as exc:
             try:
-                body = json.load(exc)
+                with exc:
+                    body = json.load(exc)
             except ValueError:
                 body = {}
             raise BoardError(body.get("error", "remote_error"), body.get("message", f"HTTP {exc.code}")) from None
@@ -51,7 +74,19 @@ class Board:
 
 def configured() -> Optional[Board]:
     url, token_file = os.environ.get("PASTOR_BOARD_URL"), os.environ.get("PASTOR_BOARD_TOKEN_FILE")
-    return Board(url, token_file) if url and token_file else None
+    if not (url and token_file):
+        return None
+    try:
+        with open(token_file, encoding="utf-8") as handle:
+            return _client(url, handle.read().strip())
+    except (OSError, KeyError, AttributeError, TypeError, ValueError) as exc:
+        raise BoardError("unauthorized", "cannot read the configured board credential") from exc
+
+
+@lru_cache(maxsize=1)
+def _client(url, credential):
+    """Reuse a refreshed JWT until the operator changes the board URL or credential file."""
+    return Board(url, credential)
 
 
 def _link(db, part: str):
@@ -80,9 +115,9 @@ def _opened(db, board: Board, view: dict) -> None:
         return
     links = [_link(db, part) for part in view.get("needs", [])]
     needs = [link["board_task"] for link in links if link]
-    added = board("add", instruction=_instruction(view), needs=needs)
+    added = board("add", instruction=_instruction(view), needs=needs, key="pastor:" + view["id"])
     with transaction(db) as tx:
-        tx.execute("INSERT INTO board_links(part, board_task) VALUES (?, ?)", (view["id"], added["id"]))
+        tx.execute("INSERT INTO board_links(part, board_task) VALUES (?, ?) ON CONFLICT(part) DO NOTHING", (view["id"], added["id"]))
     log_event("board.part_added", part=view["id"], board_task=added["id"])
 
 
@@ -142,11 +177,12 @@ SYNC: Dict[str, Callable] = {
 }
 
 
-def _pending_events(db) -> List[dict]:
+def _pending_events(db, space) -> List[dict]:
     with transaction(db, write=False) as tx:
         row = tx.execute("SELECT event FROM board_cursor WHERE id = 1").fetchone()
-        rows = tx.execute("SELECT id, type, data FROM events WHERE id > ? AND type LIKE 'task.part_%' ORDER BY id "
-                          "LIMIT 200", (row["event"] if row else "",)).fetchall()
+        rows = tx.execute("SELECT id, type, data FROM events WHERE id > ? AND type LIKE 'task.part_%' "
+                          "AND (? IS NULL OR space = ? COLLATE NOCASE) ORDER BY id "
+                          "LIMIT 200", (row["event"] if row else "", space, space)).fetchall()
     return [{"id": r["id"], "type": r["type"], "data": json.loads(r["data"])} for r in rows]
 
 
@@ -157,7 +193,7 @@ def _advance(db, event: str) -> None:
 
 
 def push_parts(db, board: Board) -> None:
-    for event in _pending_events(db):
+    for event in _pending_events(db, board.space):
         view = event["data"]
         try:
             if event["type"] == "task.part_opened":
@@ -207,14 +243,15 @@ def _tell(tx, row, to: str, text: str, notice: str, **fields) -> None:
     delivery.notify(tx, thread=thread, to=[to], text=text, data=data)
 
 
-def _escalations(db, sql: str) -> list:
+def _escalations(db, space, sql: str) -> list:
     with transaction(db, write=False) as tx:
         return tx.execute("SELECT e.*, l.board_task AS linked, l.claim FROM escalations e JOIN board_links l "
-                          f"ON l.part = e.part WHERE {sql} ORDER BY e.asked_ms").fetchall()
+                          f"ON l.part = e.part WHERE {sql} AND (? IS NULL OR e.space = ? COLLATE NOCASE) "
+                          "ORDER BY e.asked_ms", (space, space)).fetchall()
 
 
 def send_questions(db, board: Board) -> None:
-    for row in _escalations(db, "e.state = 'asked' AND e.board_request IS NULL"):
+    for row in _escalations(db, board.space, "e.state = 'asked' AND e.board_request IS NULL"):
         if not row["claim"]:
             continue
         session = None if row["destination"] == "slack" else row["destination"].split(":", 1)[1]
@@ -234,7 +271,8 @@ def route_requests(db, board: Board) -> None:
         if note is None:
             return
         with transaction(db) as tx:
-            row = tx.execute("SELECT * FROM escalations WHERE board_request = ?", (note["id"],)).fetchone()
+            row = tx.execute("SELECT * FROM escalations WHERE board_request = ? AND (? IS NULL OR space = ? COLLATE NOCASE)",
+                             (note["id"], board.space, board.space)).fetchone()
             if row is not None:
                 reply = shlex.join(["taskboard", "answer", str(note["id"]), "your answer",
                                     "--as", "human", "--name=" + row["owner"]])
@@ -247,7 +285,7 @@ def route_requests(db, board: Board) -> None:
 
 
 def collect_answers(db, board: Board) -> None:
-    for row in _escalations(db, "e.state = 'asked' AND e.board_request IS NOT NULL"):
+    for row in _escalations(db, board.space, "e.state = 'asked' AND e.board_request IS NOT NULL"):
         notes = board("show", task=row["board_task"])["notes"]
         answer = next((n for n in notes if n.get("kind") == "answer" and n.get("request_id") == row["board_request"]),
                       None)
@@ -269,10 +307,10 @@ def collect_answers(db, board: Board) -> None:
 
 
 def sync(db, board: Optional[Board] = None) -> None:
-    board = board or configured()
-    if board is None:
-        return
     try:
+        board = board or configured()
+        if board is None:
+            return
         push_parts(db, board)
         send_questions(db, board)
         route_requests(db, board)
@@ -288,14 +326,16 @@ def _ask_route(ctx, body: dict) -> dict:
 
 def _answer_route(ctx, body: dict) -> dict:
     with transaction(ctx.db, write=False) as tx:
-        row = tx.execute("SELECT owner FROM escalations WHERE board_request = ?", (body["request"],)).fetchone()
+        row = tx.execute("SELECT owner, space FROM escalations WHERE board_request = ?", (body["request"],)).fetchone()
     if row is None or row["owner"] != ctx.caller.owner:
         raise PastorError("not_found", f"no board request {body['request']} for {ctx.caller.owner}",
                           "Answer the request id from your board_question notice.")
-    board = configured()
-    if board is None:
-        raise PastorError("invalid_state", "the taskboard bridge is off", "Set PASTOR_BOARD_URL and PASTOR_BOARD_TOKEN_FILE.")
     try:
+        board = configured()
+        if board is None:
+            raise PastorError("invalid_state", "the taskboard bridge is off", "Set PASTOR_BOARD_URL and PASTOR_BOARD_TOKEN_FILE.")
+        if board.space and row["space"].lower() != board.space:
+            raise PastorError("not_found", "request belongs to another space", "Use the board for this repository.")
         return board("answer", request=body["request"], text=body["text"], author=ctx.caller.owner, actor_type="human")
     except BoardError as exc:
         raise PastorError("invalid_state", f"the taskboard refused the answer: {exc}", "Read the board task and retry.")
