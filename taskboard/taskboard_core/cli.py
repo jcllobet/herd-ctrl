@@ -43,26 +43,35 @@ def make_parser():
     add.add_argument("instruction")
     add.add_argument("--needs", type=int, nargs="+", action="extend", default=[], metavar="ID")
     listing = command("list", "list tasks in creation order")
-    listing.add_argument("--ready", action="store_true")
+    filters = listing.add_mutually_exclusive_group()
+    filters.add_argument("--ready", action="store_true")
+    filters.add_argument("--waiting", action="store_true", default=argparse.SUPPRESS,
+                         help="show tasks awaiting a human answer")
     claim = command("claim", "claim the oldest ready task")
     claim.add_argument("--worker", required=True)
     renew = command("renew", "extend a live lease")
     for sub in (claim, renew):
         sub.add_argument("--lease", type=int, default=300, metavar="SECONDS")
     note = command("note", "append a progress note")
+    ask = command("ask", "release a claimed task and request human input")
+    ask.add_argument("--session", help="notify this named AI session (default: board Slack webhook)")
+    answer = command("answer", "answer a pending request and return its task to the queue")
+    answer.add_argument("request", type=int, metavar="REQUEST_ID", help="request ID from ask or list --waiting")
+    answer.add_argument("--author", default="operator", help="display name for the answer")
     done = command("done", "complete a claimed task")
     fail = command("fail", "record a claimed task failure")
-    for sub in (renew, note, done, fail, command("show", "inspect a task and its notes"),
+    for sub in (renew, note, ask, done, fail, command("show", "inspect a task and its notes"),
                 command("reopen", "return a finished task to the queue")):
         sub.add_argument("task", type=int, metavar="ID")
-    for sub in (renew, note, done, fail):
+    for sub in (renew, note, ask, done, fail):
         sub.set_defaults(requires_claim=sub is not note)
         sub.add_argument("--claim", help="worker claim token (default: TASKBOARD_CLAIM)")
-    for sub, field, file_flag in ((note, "text", "--file"), (done, "result", "--result-file"),
+    for sub, field, file_flag in ((note, "text", "--file"), (ask, "question", "--file"),
+                                  (answer, "text", "--file"), (done, "result", "--result-file"),
                                   (fail, "reason", "--reason-file")):
         sub.set_defaults(body_field=field)
         body = sub.add_mutually_exclusive_group(required=True)
-        if sub is note:
+        if sub in (note, ask, answer):
             body.add_argument(field, nargs="?")
         else:
             body.add_argument("--" + field)
@@ -70,6 +79,9 @@ def make_parser():
                           help="read UTF-8 text from a local file or use - for stdin")
     note.add_argument("--author", default="operator", help="display name for an unclaimed note")
     command("commands", "list commands and their arguments")
+    listener = command("listen", "forward a named session's questions to an existing T3 thread")
+    listener.add_argument("--session", required=True, help="session name used by ask --session")
+    listener.add_argument("--thread", help="local T3 thread ID (default: T3CODE_THREAD_ID)")
     serve = command("serve", "serve a local database to authenticated HTTP clients")
     serve.add_argument("--bind", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8100)
@@ -104,6 +116,9 @@ def display(task):
     line = f"#{task['id']} [{state}] {task['instruction']}"
     if task.get("worker"):
         line += f"  ({task['worker']}, lease until {timestamp(task['deadline_ms'])})"
+    if task.get("request"):
+        request = task["request"]
+        line += f"\n  Request {request['id']} from {request['worker']} via {request['destination']}: {request['question']}"
     return line
 
 
@@ -122,7 +137,8 @@ def human_output(value):
     for dependency in value.get("needs", []):
         lines.append(f"Needs {display(dependency)}")
     for note in value.get("notes", []):
-        lines.append(f"{timestamp(note['at_ms'])}  {note['author']}: {note['text']}")
+        kind = f" [{note['kind']} {note['request_id']}]" if "kind" in note else ""
+        lines.append(f"{timestamp(note['at_ms'])}  {note['author']}{kind}: {note['text']}")
     return "\n".join(lines)
 
 
@@ -158,6 +174,13 @@ def main(argv=None):
             if path is not None:
                 args[field] = read_input(path)
         board = Board(db or os.environ.get("TASKBOARD_DB") or ".taskboard.sqlite3")
+
+        def operation(name, **params):
+            if url:
+                from .remote import call_remote
+                return call_remote(url, board_token(), name, params)
+            return getattr(board, name)(**params)
+
         if action == "serve":
             from .remote import create_server
             if url:
@@ -165,16 +188,24 @@ def main(argv=None):
             token = board_token()
             with board.connection():
                 pass
+            webhook = os.environ.get("TASKBOARD_SLACK_WEBHOOK_URL")
             with create_server(board, args["bind"], args["port"], token) as server:
                 host, port = server.server_address
                 print(f"http://{host}:{port}", flush=True)
-                server.serve_forever()
+                if webhook:
+                    from .notifications import serve_with_slack
+                    serve_with_slack(server, webhook, operation)
+                else:
+                    server.serve_forever()
             return 0
-        if url:
-            from .remote import call_remote
-            value = call_remote(url, board_token(), action, args)
-        else:
-            value = getattr(board, action)(**args)
+
+        if action == "listen":
+            from .notifications import listen
+            command = [sys.executable, str(Path(sys.argv[0]).resolve())]
+            command += ["--url", url] if url else ["--db", str(Path(board.db).resolve())]
+            listen(args["session"], args["thread"] or os.environ.get("T3CODE_THREAD_ID"), operation, command)
+            return 0
+        value = operation(action, **args)
         print(json.dumps(value, ensure_ascii=False) if as_json else human_output(value))
         return 0
     except (BoardError, sqlite3.Error, OSError, OverflowError) as exc:

@@ -1,13 +1,19 @@
 import concurrent.futures
+import hashlib
 import json
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from queue import Queue
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+from threading import Thread
 import unittest
+from contextlib import closing, contextmanager
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -159,14 +165,21 @@ class Workflow(unittest.TestCase):
         self.cli("claim", "--worker", "Z")
         self.cli("reopen", a, error="invalid_state")
 
+    @contextmanager
+    def server(self):
+        self.env.setdefault("TASKBOARD_TOKEN", secrets.token_urlsafe())
+        with subprocess.Popen([sys.executable, CLI, "--db", self.db, "serve", "--port", "0"], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as server:
+            try:
+                url = server.stdout.readline().strip()
+                self.assertTrue(url.startswith("http://127.0.0.1:"))
+                self.env["TASKBOARD_URL"] = url
+                yield url
+            finally:
+                server.terminate()
+
     def test_remote_workers_share_the_local_queue(self):
-        self.env["TASKBOARD_TOKEN"] = secrets.token_urlsafe(32)
-        server = subprocess.Popen([sys.executable, CLI, "serve", "--port", "0"], env=self.env,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        try:
-            url = server.stdout.readline().strip()
-            self.assertTrue(url.startswith("http://127.0.0.1:"))
-            self.env["TASKBOARD_URL"] = url
+        with self.server() as url:
             task = self.cli("add", "From remote")["id"]
             lease = self.cli("--db", self.db, "claim", "--worker", "local", "--lease", 5)
             renewed = self.cli("renew", task, "--claim", lease["claim"], "--lease", 60)
@@ -192,10 +205,155 @@ class Workflow(unittest.TestCase):
             rejected.exception.close()
             self.env["TASKBOARD_TOKEN"] = "incorrect"
             self.cli("list", error="unauthorized")
-        finally:
-            server.terminate()
-            server.wait(timeout=5)
-            server.stdout.close()
+
+    def test_wait_answer_fencing_and_dependency_readiness(self):
+        task = self.cli("add", "Fix export date")["id"]
+        dependent = self.cli("add", "Verify the fix", "--needs", task)["id"]
+        self.cli("add", "Document columns")
+        claim = self.cli("claim", "--worker", "maya")["claim"]
+        self.cli("ask", task, "Too early?", "--claim", "wrong", error="claim_lost")
+        waiting = self.cli("ask", task, "--claim", claim, "--file", "-", stdin="Local date or UTC?")
+        request = waiting["request"]["id"]
+        self.assertEqual(waiting["state"], "waiting_for_human")
+        self.assertIsNone(waiting["worker"])
+        self.assertIsNone(waiting["deadline_ms"])
+        self.assertEqual(self.cli("list", "--waiting")[0]["request"]["id"], request)
+        self.cli("renew", task, "--claim", claim, error="claim_lost")
+        self.cli("done", task, "--claim", claim, "--result", "late", error="claim_lost")
+        self.cli("note", task, "Just a note.")
+        independent = self.cli("claim", "--worker", "leo")
+        self.assertEqual(independent["instruction"], "Document columns")
+        self.assertIsNone(self.cli("claim", "--worker", "other"))
+        blocked = self.cli("show", dependent)
+        self.assertFalse(blocked["ready"])
+        self.assertEqual(blocked["needs"][0]["state"], "waiting_for_human")
+        self.assertEqual(self.cli("answer", request, "Local date.", "--author", "Maya")["state"], "open")
+        self.assertEqual(self.cli("list", "--waiting"), [])
+        again = self.cli("claim", "--worker", "leo")
+        self.assertEqual(again["id"], task)
+        self.assertNotEqual(claim, again["claim"])
+        detail = self.cli("show", task)
+        dialogue = [(n["kind"], n["author"], n["text"]) for n in detail["notes"] if n.get("request_id") == request]
+        self.assertEqual(dialogue, [("question", "maya", "Local date or UTC?"), ("answer", "Maya", "Local date.")])
+        newer = self.cli("ask", task, "Which locale?", "--claim", again["claim"], "--session", "maya")
+        self.cli("answer", request, "Old reply", error="invalid_state")
+        self.assertEqual(self.cli("show", task)["request"], newer["request"])
+        self.cli("answer", newer["request"]["id"], "Madrid")
+        final = self.cli("claim", "--worker", "maya")
+        self.cli("done", task, "--claim", final["claim"], "--result", "Fixed")
+        self.assertTrue(self.cli("show", dependent)["ready"])
+
+    def test_live_version_one_database_migrates_once(self):
+        token = secrets.token_urlsafe()
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.executescript("""
+                CREATE TABLE tasks(id INTEGER PRIMARY KEY, instruction TEXT NOT NULL,
+                  state TEXT DEFAULT 'open' CHECK(state IN ('open','running','done','failed')),
+                  worker TEXT, claim_hash TEXT, deadline_ms INTEGER, result TEXT);
+                CREATE TABLE needs(task_id INTEGER REFERENCES tasks(id), prerequisite_id INTEGER REFERENCES tasks(id),
+                  PRIMARY KEY(task_id, prerequisite_id));
+                CREATE TABLE notes(id INTEGER PRIMARY KEY, task_id INTEGER REFERENCES tasks(id),
+                  at_ms INTEGER, author TEXT, text TEXT);
+                PRAGMA user_version=1;
+            """)
+            db.execute("INSERT INTO tasks VALUES (1,'Fix','running','maya',?,?,NULL)",
+                       (hashlib.sha256(token.encode()).hexdigest(), int(time.time() * 1000) + 60000))
+            db.execute("INSERT INTO tasks(id,instruction) VALUES(2,'Verify')")
+            db.execute("INSERT INTO needs VALUES(2,1)")
+            db.execute("INSERT INTO notes VALUES(11,1,123,'maya','Existing note')")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            states = list(pool.map(lambda _: self.cli("show", 2)["needs"][0]["state"], range(6)))
+        self.assertEqual(states, ["running"] * 6)
+        self.cli("ask", 1, "Continue?", "--claim", token)
+        self.assertEqual(self.cli("show", 1)["notes"][0]["text"], "Existing note")
+        with closing(sqlite3.connect(self.db)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_slack_retries_after_restart(self):
+        deliveries = Queue()
+
+        class Webhook(BaseHTTPRequestHandler):
+            status = 503
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                deliveries.put((body, self.headers.get("Authorization"), self.headers["User-Agent"]))
+                self.send_response(self.status)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Webhook) as endpoint:
+            thread = Thread(target=endpoint.serve_forever, daemon=True)
+            thread.start()
+            self.addCleanup(endpoint.shutdown)
+            self.env["TASKBOARD_SLACK_WEBHOOK_URL"] = f"http://127.0.0.1:{endpoint.server_port}/hook"
+            with self.server():
+                task = self.cli("add", "Fix export")["id"]
+                first = self.cli("claim", "--worker", "maya")
+                asked = self.cli("ask", task, "Local or UTC?", "--claim", first["claim"])["request"]
+                body, auth, agent = deliveries.get(timeout=10)
+                self.assertIn("Local or UTC?", body["text"])
+                self.assertIn(f"answer {asked['id']}", body["text"])
+                self.assertIsNone(auth)
+                self.assertEqual(agent, "OpenAI File Downloader, XaiImageApiFetch/1.0")
+                self.assertNotIn(first["claim"], json.dumps(body))
+            with closing(sqlite3.connect(self.db)) as db, db:
+                self.assertIsNone(db.execute("SELECT notified_ms FROM human_requests").fetchone()[0])
+                db.execute("UPDATE human_requests SET next_notify_ms = 0")
+            Webhook.status = 200
+            with self.server():
+                self.assertEqual(deliveries.get(timeout=10)[0], body)
+                self.wait_for_delivery(task)
+                self.cli("answer", asked["id"], "Use local dates.")
+
+    def test_named_session_receives_question_and_answers(self):
+        with self.server() as url:
+            task = self.cli("add", "Fix export")["id"]
+            client = self.cli("claim", "--worker", "maya")
+            private_question = "Send UTC in the filename?"
+            request = self.cli("ask", task, private_question, "--claim", client["claim"],
+                               "--session", "maya")["request"]
+            self.assertEqual(request["destination"], "session:maya")
+            for destination in ("slack", "session:leo"):
+                poll = Request(url + "/v1/next_notification",
+                               data=json.dumps({"destination": destination}).encode(), headers={
+                                   "Authorization": "Bearer " + self.env["TASKBOARD_TOKEN"],
+                                   "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0",
+                               })
+                with urlopen(poll, timeout=5) as response:
+                    self.assertIsNone(json.load(response))
+            fake = Path(self.db).parent / "t3"
+            message = fake.with_name("message")
+            fake.write_text(f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
+                            f"Path({str(message)!r}).write_text(json.dumps([sys.argv[1:], sys.stdin.read()]))\n")
+            fake.chmod(0o755)
+            self.env["PATH"] = str(fake.parent) + os.pathsep + self.env["PATH"]
+            self.env["T3CODE_THREAD_ID"] = "target-thread"
+            listener = subprocess.Popen([sys.executable, CLI, "listen", "--session", "maya"], env=self.env)
+            try:
+                self.wait_for_delivery(task)
+                args, prompt = json.loads(message.read_text())
+                self.assertEqual(args, ["thread", "send", "--", "target-thread", "-"])
+                self.assertIn(f"show {task} --json", prompt)
+                self.assertIn(f"answer {request['id']} --author maya --file -", prompt)
+                self.assertNotIn(private_question, prompt)
+                self.assertNotIn(self.env["TASKBOARD_TOKEN"], prompt)
+                reopened = self.cli("answer", request["id"], "--author", "maya", "--file", "-", stdin="Yes.")
+                self.assertEqual(reopened["state"], "open")
+            finally:
+                listener.terminate()
+                listener.wait(timeout=5)
+
+    def wait_for_delivery(self, task):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if self.cli("show", task)["request"]["notified_ms"] is not None:
+                return
+            time.sleep(.05)
+        self.fail("notification was not acknowledged")
 
 
 if __name__ == "__main__":
