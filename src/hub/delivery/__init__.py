@@ -1,11 +1,11 @@
 import json
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from pastor.hub import registry, threads
-from pastor.hub.db import transaction
-from pastor.hub.delivery import receipts as chart
-from pastor.hub.events import append
-from pastor.platform import PastorError, new_id, now_ms
+from hub import registry, threads
+from hub.db import transaction
+from hub.delivery import receipts as chart
+from hub.events import append
+from contract.platform import PastorError, new_id, now_ms
 
 HUB = "hub"
 HUB_CARD = {"agent": HUB, "owner": HUB, "name": "Pastor hub"}

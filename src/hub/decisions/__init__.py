@@ -3,13 +3,13 @@ import math
 import os
 from typing import Callable, Dict, Mapping, NamedTuple, Optional, Tuple
 
-from pastor.contract import ACTS_BY_MODE, Decision, DecisionRecord, Envelope, Thread, parse
-from pastor.hub import delivery, registry, threads
-from pastor.hub.db import transaction
-from pastor.hub.decisions import engine, rules
-from pastor.hub.decisions.rules import Act, DecisionState, Facts
-from pastor.hub.events import append
-from pastor.platform import PastorError, new_id, now_ms
+from contract import ACTS_BY_MODE, Decision, DecisionRecord, Envelope, Thread, parse
+from hub import delivery, registry, threads
+from hub.db import transaction
+from hub.decisions import engine, rules
+from hub.decisions.rules import Act, DecisionState, Facts
+from hub.events import append
+from contract.platform import PastorError, new_id, now_ms
 
 DECISION_ACTS = frozenset(act for acts in ACTS_BY_MODE.values() for act in acts) | {"step_done"}
 DECISION_CHOICES = ("decide", "veto", "reopen", "mode")

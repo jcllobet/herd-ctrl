@@ -1,7 +1,7 @@
 import re
 import unittest
 
-from pastor.platform import PastorError, fake_clock, load_config, new_id, now_ms
+from contract.platform import PastorError, fake_clock, load_config, new_id, now_ms
 
 ULID = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 

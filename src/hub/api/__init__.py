@@ -6,11 +6,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Tuple
 from urllib.parse import parse_qs, urlsplit
 
-from pastor.contract import SCHEMAS, parse
-from pastor.hub import (board, conflicts, decisions, delivery, events, mcp, registry, reports, tasks, threads,
+from contract import SCHEMAS, parse
+from hub import (board, conflicts, decisions, delivery, events, mcp, registry, reports, tasks, threads,
                         webhooks)
-from pastor.hub.db import transaction
-from pastor.platform import PastorError, log_event
+from hub.db import transaction
+from contract.platform import PastorError, log_event
 
 ROLES = frozenset({"owner", "agent", "hosted", "frontend"})
 MAX_BODY = 1024 * 1024
@@ -49,7 +49,7 @@ def _route(entry: dict, owner: str) -> Route:
     if not route.roles or not route.roles <= ROLES:
         raise ValueError(f"{where}: roles must be a non-empty subset of {sorted(ROLES)}")
     if route.schema is not None and route.schema not in SCHEMAS:
-        raise ValueError(f"{where}: schema {route.schema} is not in pastor/contract/schemas")
+        raise ValueError(f"{where}: schema {route.schema} is not in contract/schemas")
     if not route.raw and (route.method == "POST") != (route.schema is not None):
         raise ValueError(f"{where}: a JSON POST route names the schema of its body, and a GET route names none")
     if not callable(route.handler):
@@ -163,7 +163,7 @@ class _Handler(BaseHTTPRequestHandler):
         route = self.server.routes.get((self.command, path))
         if route is None:
             raise PastorError("not_found", f"no route {self.command} {path}",
-                              "See the Hub HTTP API table in pastor/contract/CONTRACT.md.")
+                              "See the Hub HTTP API table in contract/CONTRACT.md.")
         if caller.role not in route.roles:
             raise PastorError("forbidden", f"a {caller.role} token cannot call {self.command} {path}",
                               f"This route takes a token with role {', '.join(sorted(route.roles))}.")

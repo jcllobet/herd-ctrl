@@ -1,10 +1,10 @@
 import json
 import unittest
 
-from pastor.hub.db import transaction
-from pastor.hub.registry import (agents_in, authenticate, card_of, live_sessions, normalize_space, presence,
+from hub.db import transaction
+from hub.registry import (agents_in, authenticate, card_of, live_sessions, normalize_space, presence,
                                  presence_of, record_signal, register_agent)
-from pastor.platform import PastorError, fake_clock
+from contract.platform import PastorError, fake_clock
 from tests.support import LiveHub
 
 SIGNAL_FOR = {"SESSION_START": "session_start", "PROMPT": "prompt", "TOOL_START": "tool_start", "TOOL_END": "tool_end",

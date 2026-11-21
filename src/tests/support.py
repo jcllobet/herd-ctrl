@@ -6,9 +6,9 @@ import urllib.request
 from typing import Any, Dict, Optional, Tuple
 from urllib.error import HTTPError
 
-from pastor.hub.api import create_server
-from pastor.hub.db import open_db, transaction
-from pastor.hub.registry import register_agent
+from hub.api import create_server
+from hub.db import open_db, transaction
+from hub.registry import register_agent
 
 
 class LiveHub:

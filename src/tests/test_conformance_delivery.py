@@ -7,9 +7,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from pastor.hub import delivery, registry
-from pastor.hub.db import open_db, transaction
-from pastor.platform import PastorError, fake_clock, new_id
+from hub import delivery, registry
+from hub.db import open_db, transaction
+from contract.platform import PastorError, fake_clock, new_id
 from tests.models import checker
 from tests.models import delivery as model
 

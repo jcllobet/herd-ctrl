@@ -1,6 +1,6 @@
 # Pastor contract, version 1
 
-This contract is frozen at the end of build phase 0. The hub, the daemons, the adapters, and Jan's frontend all build against it. Changing it means a new schema version (`envelope@2`) and a decision in DECISIONS.md. Every type below is a JSON Schema in `schemas/<name>@1.schema.json` next to this file, with valid and invalid examples in `fixtures/<name>@1.json`. `pastor.contract.parse(name, value)` checks a value against its schema and raises `invalid_input` naming the first bad field, such as `$.to[0].kind`.
+This contract is frozen at the end of build phase 0. The hub, the daemons, the adapters, and Jan's frontend all build against it. Changing it means a new schema version (`envelope@2`) and a decision in DECISIONS.md. Every type below is a JSON Schema in `schemas/<name>@1.schema.json` next to this file, with valid and invalid examples in `fixtures/<name>@1.json`. `contract.parse(name, value)` checks a value against its schema and raises `invalid_input` naming the first bad field, such as `$.to[0].kind`.
 
 | Schema | What it is |
 |---|---|
@@ -74,7 +74,7 @@ All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as i
 
 - `mode` is `peers`, `debate`, `first_come`, or `pareto`.
 - `phase` is `open`, `context`, `resolving`, `escalated`, `agreed`, `vetoed`, `closed`, or `timed_out`. These are the decision statechart's states.
-- The acts allowed per mode are in `ACTS_BY_MODE` in `src/pastor/contract`, taken from the checked model `conv.py`. The hub rejects any other act with `409 act_not_allowed`.
+- The acts allowed per mode are in `ACTS_BY_MODE` in `src/contract`, taken from the checked model `conv.py`. The hub rejects any other act with `409 act_not_allowed`.
 
 | mode | acts |
 |---|---|
@@ -218,4 +218,4 @@ A repeat says `(repeat of m_01JDA0)` on its first line.
 
 ## Mock event feed
 
-`mock-events.jsonl`, next to this file, holds one event per line, covering all four demo beats. Every line parses as `event@1`. `python3 -I src/pastor/contract/serve_mock.py --port 8790` serves it as `GET /v1/events` with the real SSE framing and a 0.5 s gap between events, so the frontend can be built before the hub exists.
+`mock-events.jsonl`, next to this file, holds one event per line, covering all four demo beats. Every line parses as `event@1`. `python3 -I src/contract/serve_mock.py --port 8790` serves it as `GET /v1/events` with the real SSE framing and a 0.5 s gap between events, so the frontend can be built before the hub exists.

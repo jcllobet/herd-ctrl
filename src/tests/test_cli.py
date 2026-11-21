@@ -4,14 +4,14 @@ import json
 import unittest
 from unittest import mock
 
-from pastor import cli
-from pastor.platform import PastorError
+import pastor
+from contract.platform import PastorError
 
 
 def run(argv):
     err = io.StringIO()
     with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-        code = cli.main(argv)
+        code = pastor.main(argv)
     return code, json.loads(err.getvalue()) if err.getvalue() else None
 
 
@@ -26,7 +26,7 @@ class CliTest(unittest.TestCase):
         def later(argv):
             raise NotImplementedError("daemon.run_daemon is built in lane L6")
 
-        with mock.patch.dict(cli.COMMANDS, {"later": later}):
+        with mock.patch.dict(pastor.COMMANDS, {"later": later}):
             code, error = run(["later"])
         self.assertEqual((code, error["error"], error["hint"]), (2, "not_built", "daemon.run_daemon is built in lane L6"))
 
@@ -34,7 +34,7 @@ class CliTest(unittest.TestCase):
         def fails(argv):
             raise PastorError("not_found", "no hub", "Start pastor serve.")
 
-        with mock.patch.dict(cli.COMMANDS, {"fails": fails}):
+        with mock.patch.dict(pastor.COMMANDS, {"fails": fails}):
             self.assertEqual(run(["fails"]), (1, {"error": "not_found", "message": "no hub", "hint": "Start pastor serve."}))
 
     def test_install_needs_a_known_target(self):
@@ -45,9 +45,9 @@ class CliTest(unittest.TestCase):
 
     def test_send_and_status_go_to_the_daemon(self):
         seen = []
-        with mock.patch("pastor.local.daemon.run_daemon", lambda argv: seen.append(argv) or 0):
-            self.assertEqual(cli.main(["send", "--to", "jan", "--text", "hi"]), 0)
-            self.assertEqual(cli.main(["status"]), 0)
+        with mock.patch("local.daemon.run_daemon", lambda argv: seen.append(argv) or 0):
+            self.assertEqual(pastor.main(["send", "--to", "jan", "--text", "hi"]), 0)
+            self.assertEqual(pastor.main(["status"]), 0)
         self.assertEqual(seen, [["send", "--to", "jan", "--text", "hi"], ["status"]])
 
 

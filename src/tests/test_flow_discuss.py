@@ -1,6 +1,6 @@
 import unittest
 
-from pastor.contract import parse
+from contract import parse
 from tests.test_decisions import JAN, JESUS, SPACE, HubCase
 
 

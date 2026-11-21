@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
-from pastor.platform import PastorError
+from contract.platform import PastorError
 
 ANNOTATIONS = frozenset({"$schema", "$id", "title", "description"})
 KEYWORDS = ANNOTATIONS | {"type", "enum", "required", "properties", "additionalProperties", "items", "minItems",
@@ -94,5 +94,5 @@ def parse(name: str, value: Any) -> Any:
         _validate(SCHEMAS[name], value, "$")
     except _Invalid as exc:
         raise PastorError("invalid_input", str(exc),
-                          f"Send a body that matches {name}, in pastor/contract/schemas/{name}.schema.json.") from None
+                          f"Send a body that matches {name}, in contract/schemas/{name}.schema.json.") from None
     return value

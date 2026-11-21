@@ -1,8 +1,8 @@
 from typing import Dict, FrozenSet, Mapping, NamedTuple, Optional, Tuple
 
-from pastor.contract import ACTS_BY_MODE
-from pastor.hub.decisions import engine
-from pastor.platform import PastorError
+from contract import ACTS_BY_MODE
+from hub.decisions import engine
+from contract.platform import PastorError
 
 
 def _states(*names: str) -> Tuple[str, ...]:

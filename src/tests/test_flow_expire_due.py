@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from pastor.hub import decisions, delivery, tasks
+from hub import decisions, delivery, tasks
 from tests.support import LiveHub
 
 STEPS = ["delivery.expire_due", "tasks.expire_leases", "decisions.tick"]

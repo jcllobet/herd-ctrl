@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from pastor.platform import PastorError, load_config
+from contract.platform import PastorError, load_config
 
 
 def serve(argv: List[str]) -> int:
@@ -18,8 +18,8 @@ def serve(argv: List[str]) -> int:
                         help="write an owner and a frontend token for each of PASTOR_OWNERS to FILE, "
                              "keeping the tokens already there")
     args = parser.parse_args(argv)
-    from pastor.hub.api import create_server
-    from pastor.hub.db import open_db
+    from hub.api import create_server
+    from hub.db import open_db
 
     db = open_db(args.db)
     if args.bootstrap_owner_tokens:
@@ -40,8 +40,8 @@ def serve(argv: List[str]) -> int:
 
 
 def _bootstrap_tokens(db, path: Path, owners: Tuple[str, ...]) -> None:
-    from pastor.hub.db import transaction
-    from pastor.hub.registry import register_agent
+    from hub.db import transaction
+    from hub.registry import register_agent
 
     try:
         kept = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -65,7 +65,7 @@ def _bootstrap_tokens(db, path: Path, owners: Tuple[str, ...]) -> None:
 
 
 def daemon(argv: List[str]) -> int:
-    from pastor.local.daemon import run_daemon
+    from local.daemon import run_daemon
 
     return run_daemon(argv)
 
@@ -79,13 +79,13 @@ def status(argv: List[str]) -> int:
 
 
 def mcp(argv: List[str]) -> int:
-    from pastor.local.mcp import serve_stdio
+    from local.mcp import serve_stdio
 
     return serve_stdio(argv)
 
 
 def install(argv: List[str]) -> int:
-    from pastor.local.install import install_claude, install_codex
+    from local.install import install_claude, install_codex
 
     targets = {"claude": install_claude, "codex": install_codex}
     if not argv or argv[0] not in targets:
@@ -95,7 +95,7 @@ def install(argv: List[str]) -> int:
 
 
 def codex(argv: List[str]) -> int:
-    from pastor.local.codex import launch_codex
+    from local.codex import launch_codex
 
     return launch_codex(argv)
 
@@ -129,3 +129,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     except KeyboardInterrupt:
         return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

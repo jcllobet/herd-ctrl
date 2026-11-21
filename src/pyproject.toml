@@ -10,11 +10,14 @@ requires-python = ">=3.9"
 dependencies = []
 
 [project.scripts]
-pastor = "pastor.cli:main"
+pastor = "pastor:main"
+
+[tool.setuptools]
+py-modules = ["pastor"]
 
 [tool.setuptools.packages.find]
-include = ["pastor*"]
+include = ["hub*", "local*", "contract*"]
 
 [tool.setuptools.package-data]
-"pastor.contract" = ["CONTRACT.md", "mock-events.jsonl", "schemas/*.json", "fixtures/*.json"]
-"pastor.hub.db" = ["migrations/*.sql"]
+"contract" = ["CONTRACT.md", "mock-events.jsonl", "schemas/*.json", "fixtures/*.json"]
+"hub.db" = ["migrations/*.sql"]

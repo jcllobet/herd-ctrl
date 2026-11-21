@@ -4,11 +4,11 @@ import re
 import secrets
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from pastor.contract import AgentCard
-from pastor.hub.db import transaction
-from pastor.hub.events import append
-from pastor.hub.registry import presence
-from pastor.platform import PastorError, log_event, now_ms
+from contract import AgentCard
+from hub.db import transaction
+from hub.events import append
+from hub.registry import presence
+from contract.platform import PastorError, log_event, now_ms
 
 
 class Caller(NamedTuple):
