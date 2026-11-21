@@ -39,7 +39,10 @@ class GitHubApp:
         return "https://github.com/login/oauth/authorize?" + query
 
     def repositories(self, token):
-        """Return the user and every repository they may use through this App, as {id, name}.
+        """Return the user and every repository they may use through this App, as {id, name, pushed}.
+
+        pushed is GitHub's ISO 8601 UTC time of the latest push to any branch, or None for an
+        empty repository.
 
         This applies membership()'s rule to all installations at once: the App is installed
         on the repository, and the user can read it as a private repository or collaborates
@@ -54,11 +57,12 @@ class GitHubApp:
             for repository in self.pages(path, "repositories", token):
                 if repository["owner"]["id"] != installation["account"]["id"]:
                     continue
-                (found if repository["private"] else public)[repository["id"]] = repository["full_name"]
+                (found if repository["private"] else public)[repository["id"]] = (repository["full_name"], repository.get("pushed_at"))
         if public:
             mine = {r["id"] for r in self.pages("/user/repos", None, token)}
             found.update({rid: name for rid, name in public.items() if rid in mine})
-        return user, [{"id": rid, "name": name} for rid, name in sorted(found.items(), key=lambda item: item[1].lower())]
+        return user, [{"id": rid, "name": name, "pushed": pushed}
+                      for rid, (name, pushed) in sorted(found.items(), key=lambda item: item[1][0].lower())]
 
     def exchange(self, **fields):
         result = github("https://github.com/login/oauth/access_token", form={

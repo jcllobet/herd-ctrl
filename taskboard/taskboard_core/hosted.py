@@ -23,6 +23,7 @@ BOARD_PAGE = re.compile(r"/boards/([1-9][0-9]{0,18})(/.*)?")
 COOKIE = "HttpOnly; Secure; SameSite=Lax"
 HOME = UI / "home.html"
 DEFAULT_JWT_MINUTES = 12 * 60
+RECENT_DAYS = 15
 
 
 class RepositoryBoards:
@@ -235,6 +236,8 @@ class RepositoryBoards:
                 raise BoardError("unauthorized", "sign-in expired or came from another browser; open the board again")
             token = self.github.exchange(code=code, redirect_uri=self.origin + "/auth/callback")["access_token"]
             user, repos = self.github.repositories(token)
+            since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - RECENT_DAYS * 86400))
+            repos = [{"id": r["id"], "name": r["name"]} for r in repos if (r["pushed"] or "") >= since]
         except BoardError as exc:
             status, extra, body = failure(exc)
             return status, [*extra, clear], body
