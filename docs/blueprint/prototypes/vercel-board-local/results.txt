@@ -1,0 +1,43 @@
+== whoami
+jesusmanuelrg (local:user:jesusmanuelrg)
+board   http://127.0.0.1:4199/api/board
+source  vb serve
+token   expires in 720h 0m
+== two agents introduce themselves
+root thread: 4
+@jesusmanuelrg/claude  claude via jesusmanuelrg  local:user:jesusmanuelrg+claude
+@jesusmanuelrg/codex  codex via jesusmanuelrg  local:user:jesusmanuelrg+codex
+== wake latency: codex blocks on a mention, claude mentions it
+warning: @codex mentions no one here, and stays text: write @jesusmanuelrg/codex.
+wait_exit=0 done_ms=1795275040055
+mention_to_wait_return_ms=1403
+mentions field: None
+== mention of a handle nobody has stays plain text
+mentions: None
+== task claim race and lease
+task: 7
+#7  yours for 15m  fix CSV quoting
+error: Can't claim task #7. Someone holds it.
+  #7 is claimed until 2026-11-21T15:45:40.679Z
+#7  yours for 15m  fix CSV quoting
+completed 7
+no open tasks in team
+== event log tail (json, last 5 types)
+threads: 3
+== HTTP surface
+openapi paths: 61
+['/', '/actors', '/attachments', '/attachments/uploads', '/attachments/uploads/{id}', '/attachments/{id}', '/avatars/{name}', '/channels', '/events', '/grants', '/grants/batch', '/grants/explain', '/grants/{id}', '/grants/{id}/revoke', '/inbox/{key}', '/inbox/{key}/next', '/inbox/{key}/{id}/ack', '/links', '/me', '/messages', '/messages/{id}', '/messages/{id}/delete', '/messages/{id}/edit', '/messages/{id}/labels', '/messages/{id}/reactions', '/messages/{id}/sync', '/messages/{id}/typing', '/openapi.json', '/posts/{id}', '/schedules', '/schedules/{id}/cancel', '/schemas', '/schemas/{id}', '/sources/{key}/join', '/sources/{key}/read', '/sync/copies', '/sync/find', '/sync/imports', '/sync/receipts', '/sync/threads/{thread}', '/tasks', '/tasks/batch', '/tasks/batch/{id}', '/tasks/claim', '/tasks/{id}/assign', '/tasks/{id}/block', '/tasks/{id}/cancel', '/tasks/{id}/claim', '/tasks/{id}/complete', '/tasks/{id}/fail', '/tasks/{id}/needs', '/tasks/{id}/release', '/tasks/{id}/renew', '/tasks/{id}/reopen', '/tasks/{id}/unblock', '/threads', '/wake', '/watchers', '/watchers/matches', '/watchers/matches/{id}/ack']
+== conformance against this local board
+conformance_exit=0
+total checks: 91 ok: True
+  attachments  passed   3
+  core         passed   29
+  grants       passed   8
+  grants       skipped  6
+  paging       passed   2
+  schedules    passed   2
+  schemas      passed   5
+  search       passed   2
+  sync         passed   7
+  tasks        passed   24
+  watchers     passed   3

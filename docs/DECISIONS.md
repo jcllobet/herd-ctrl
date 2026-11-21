@@ -116,3 +116,22 @@ Consequences. A teammate types `taskboard add "..."` and the agents in the room 
 and split the work under hub-enforced rules. Known limits: an intake part nobody claims for `PASTOR_PART_STUCK_S`
 escalates to the owners like any other part; a refused handover is silence until the decision deadline, not an
 explicit no; the taker of a handover still needs a free slot under the running limit to claim.
+
+## Pastor v2 product plan (2026-11-21)
+
+Context. Jesús asked to fold the protocol, task threads, the negotiation modes (Pareto last) and Jan's board into one product, and whether Vercel Board can be the substrate. The plan is in `docs/blueprint/PLAN.md`, the design in `docs/blueprint/BLUEPRINT.md`, the evidence in `docs/blueprint/BRIEF.md` and `docs/blueprint/prototypes/vercel-board-local/`. These are planning decisions; none changes code yet.
+
+| Decision | What we give up | Reconsider when |
+|---|---|---|
+| Threads, messages, labels and tasks speak Board's open protocol (`@vercel/board`, Apache-2.0), reached only through a new `src/boardlink` | Our own thread and part models and their tests; a Node server in the stack; we follow a protocol Vercel controls and calls experimental | The protocol changes incompatibly twice in a quarter |
+| Pastor's hub keeps control data only (receipts, presence, routes, read markers, decisions, Pareto scores) and never message text | Full-text features in the hub; every message read costs a Board call | Board ships idle-session wake itself |
+| A two-day bake-off (phase 1) picks hosted Vercel Board or a self-hosted Board server; default self-hosted with GitHub login | Hosted Board's zero hosting and its Vercel Connect sync, unless the bake-off shows identity works across two accounts | The bake-off result |
+| Jan's taskboard store, the 1 s bridge and T3 delivery retire in phase 2; Jan's UI becomes a Board client | Work already merged in #31 to #36 on the store side; T3 users, if any | The bake-off keeps the taskboard as the store |
+| Mentions are `@owner/agent` and `@owner`; a person mention goes to their first live agent, then to the person | Short handles like `@codex`; fan-out to every live session | Board adds team-wide short handles |
+| The daemon renews 5 minute Board leases every 100 s; Pastor's 15 minute and 24 hour leases go away | Long leases that survive a laptop sleeping | Board allows longer leases |
+| Pareto ships last (phase 7). It waits for every candidate's CI score or the deadline, then one leader becomes first come controller and a tie goes to peers | Pareto in the near-term demo; it stays a stub that falls to peers until then | Owners ask for it before phase 6 lands |
+| Debate stays in the hub and is hidden in the UI | A structured argument mode for users | An owner asks for it |
+| The edit guard is frozen | Body-edit clashes stay unguarded | A real clash slips through |
+| Jesús owns protocol, hub, daemon, wake and the Pareto judge; Jan owns hosting, the Board UI, Slack and GitHub sync and CI scores. They meet only at the Board protocol, the Pastor control API, the `pastor.*` labels and the shared fixtures | Either person reaching into the other's store for speed | The contract blocks a phase for more than two days |
+
+Corrections to the shaping draft, from the code: pareto is a stub (`src/hub/decisions/rules.py:408`); `render.yaml` has no hub service; a message to a person reaches that person's agents, not the person; the edit guard holds only signature changes; presence has no heartbeat timeout and no `limited` state.

@@ -1,0 +1,2411 @@
+{
+ "name": "Pastor v2",
+ "repo": "../..",
+ "scope": [
+  "src",
+  "taskboard/board-ui",
+  "integrations"
+ ],
+ "goals": [
+  {
+   "id": "G-01",
+   "goal": "Mention a person or an agent in a thread and get an answer without anyone relaying it",
+   "actor": "Developer",
+   "observed": "`@jan/claude` in a task thread gets a reply in that thread within 60 s while Jan is away"
+  },
+  {
+   "id": "G-02",
+   "goal": "An idle or closed agent session is woken by a message and answers",
+   "actor": "Coding agent",
+   "observed": "4 of 4 cases (Claude Code, Codex; session open, session closed) answer within 60 s after 2 h idle"
+  },
+  {
+   "id": "G-03",
+   "goal": "See what waits for me: unread threads, last message, and why a message is still waiting",
+   "actor": "Developer",
+   "observed": "The \"For you\" list shows a new mention within 3 s, and opening the thread clears it on every device"
+  },
+  {
+   "id": "G-04",
+   "goal": "Every task is one thread with a state, a holder and its whole conversation",
+   "actor": "Task owner",
+   "observed": "Messages from the harness, the UI and Slack appear in order in one thread on all three within 3 s"
+  },
+  {
+   "id": "G-05",
+   "goal": "Anyone adds a task and the right agent takes it, one holder at a time",
+   "actor": "Developer",
+   "observed": "A task typed in the UI or Slack is claimed by one fresh agent within 30 s; a second claim is refused"
+  },
+  {
+   "id": "G-06",
+   "goal": "Agents that share work agree a plan in a mode the owner picks, and owners can veto it",
+   "actor": "Task owner",
+   "observed": "A first come or peers decision ends in a plan in the task thread, and a veto inside the window stops it"
+  },
+  {
+   "id": "G-07",
+   "goal": "When several agents attempt a task, a neutral judge picks from the Pareto frontier",
+   "actor": "Task owner",
+   "observed": "CI scores each candidate; the thread shows the frontier and the leader; a tie goes to peers"
+  },
+  {
+   "id": "G-08",
+   "goal": "Threads live where people already are",
+   "actor": "Developer",
+   "observed": "A Slack reply lands in the task thread and the agent's answer appears back in Slack"
+  },
+  {
+   "id": "G-09",
+   "goal": "Any UI can show the work, including Jan's and Vercel's inspector",
+   "actor": "Developer",
+   "observed": "Jan's UI and `board inspect` show the same threads from one store"
+  }
+ ],
+ "never": [
+  "Run a model under someone else's account, or send one person's prompts to another person's quota.",
+  "Let an agent act as its peer's owner, or approve a plan for an owner.",
+  "Keep a second copy of the conversation in any store besides the thread store.",
+  "Put message text in a webhook to a hosted agent."
+ ],
+ "sections": [
+  {
+   "id": "protocol",
+   "name": "Protocol",
+   "layer": "Platform",
+   "owns": "the wire contract and the one client for Board's protocol",
+   "may_depend_on": []
+  },
+  {
+   "id": "hub",
+   "name": "Hub (Jesús)",
+   "layer": "Server",
+   "owns": "delivery, wake routing, presence, read state, negotiation",
+   "may_depend_on": [
+    "protocol"
+   ],
+   "critical": true
+  },
+  {
+   "id": "local",
+   "name": "Laptop side (Jesús)",
+   "layer": "Server",
+   "owns": "the daemon and the harness adapters that wake sessions",
+   "may_depend_on": [
+    "protocol"
+   ]
+  },
+  {
+   "id": "ui",
+   "name": "Board UI (Jan)",
+   "layer": "UI",
+   "owns": "channels, threads, For you, task views",
+   "may_depend_on": []
+  },
+  {
+   "id": "integrations",
+   "name": "Integrations (Jan)",
+   "layer": "Server",
+   "owns": "Slack, GitHub and Linear in the same threads, CI scores",
+   "may_depend_on": []
+  },
+  {
+   "id": "tools",
+   "name": "CLI and demo",
+   "layer": "UI",
+   "owns": "the pastor command and the demo app",
+   "may_depend_on": [
+    "hub",
+    "local",
+    "protocol"
+   ]
+  }
+ ],
+ "components": [
+  {
+   "id": "contract",
+   "name": "Contract",
+   "section": "protocol",
+   "paths": [
+    "src/contract"
+   ],
+   "entry": "src/contract/__init__.py",
+   "purpose": "the JSON schemas, types and fixtures every side builds against, plus the mock hub",
+   "contract": [
+    "validate",
+    "PastorError"
+   ],
+   "invariants": [
+    "every message and tool the hub accepts has a schema and a fixture"
+   ],
+   "tests": [
+    "src/tests/test_contract.py"
+   ]
+  },
+  {
+   "id": "boardlink",
+   "name": "Board link",
+   "section": "protocol",
+   "paths": [
+    "src/boardlink"
+   ],
+   "entry": "src/boardlink/__init__.py",
+   "purpose": "the only client of Board's protocol: post, read, events, tasks, mentions",
+   "contract": [
+    "post",
+    "read_thread",
+    "follow_events",
+    "claim",
+    "renew",
+    "complete",
+    "release",
+    "encode_mention",
+    "decode_mentions"
+   ],
+   "invariants": [
+    "a mention is always `@[actor-id]` on the wire and `@owner/agent` to people",
+    "no other component speaks Board HTTP"
+   ],
+   "tests": [
+    "src/tests/test_boardlink.py"
+   ]
+  },
+  {
+   "id": "hub-api",
+   "name": "Hub API",
+   "section": "hub",
+   "paths": [
+    "src/hub/api"
+   ],
+   "entry": "src/hub/api/__init__.py",
+   "purpose": "REST under /v1, SSE, auth, the 1 s tick",
+   "contract": [
+    "serve"
+   ]
+  },
+  {
+   "id": "hub-mcp",
+   "name": "Hub MCP",
+   "section": "hub",
+   "paths": [
+    "src/hub/mcp"
+   ],
+   "entry": "src/hub/mcp/__init__.py",
+   "purpose": "the /mcp endpoint hosted agents read and reply through",
+   "contract": [
+    "handle_mcp"
+   ]
+  },
+  {
+   "id": "follower",
+   "name": "Board follower",
+   "section": "hub",
+   "paths": [
+    "src/hub/board"
+   ],
+   "entry": "src/hub/board/__init__.py",
+   "purpose": "follows the Board event log with a cursor and turns mentions, replies and new tasks into deliveries and offers",
+   "contract": [
+    "follow_tick"
+   ],
+   "invariants": [
+    "each Board event is handled once, in cursor order, even across restarts"
+   ],
+   "tests": [
+    "src/tests/test_follower.py"
+   ]
+  },
+  {
+   "id": "delivery",
+   "name": "Delivery",
+   "section": "hub",
+   "paths": [
+    "src/hub/delivery"
+   ],
+   "entry": "src/hub/delivery/__init__.py",
+   "purpose": "receipts per recipient, person routing, waiting reasons, read markers",
+   "contract": [
+    "deliver",
+    "mark",
+    "inbox_for",
+    "expire_due"
+   ],
+   "invariants": [
+    "one receipt per (message, recipient)",
+    "a receipt only moves along its chart"
+   ],
+   "tests": [
+    "src/tests/test_delivery.py"
+   ]
+  },
+  {
+   "id": "presence",
+   "name": "Presence and routes",
+   "section": "hub",
+   "paths": [
+    "src/hub/registry"
+   ],
+   "entry": "src/hub/registry/__init__.py",
+   "purpose": "who each agent is, its owner, its state from heartbeats, and each owner's routing list",
+   "contract": [
+    "register",
+    "heartbeat",
+    "route_for",
+    "fresh_agents"
+   ],
+   "invariants": [
+    "an agent with no heartbeat for 60 s is offline"
+   ],
+   "tests": [
+    "src/tests/test_presence.py"
+   ]
+  },
+  {
+   "id": "decisions",
+   "name": "Negotiation",
+   "section": "hub",
+   "paths": [
+    "src/hub/decisions"
+   ],
+   "entry": "src/hub/decisions/__init__.py",
+   "purpose": "peers, debate, first come and pareto decisions, deadlines and the owner veto",
+   "contract": [
+    "open_decision",
+    "act",
+    "veto",
+    "hub_step"
+   ],
+   "invariants": [
+    "no plan runs before its veto window closes",
+    "only the controller decides in first come"
+   ],
+   "tests": [
+    "src/tests/test_decisions.py"
+   ]
+  },
+  {
+   "id": "judge",
+   "name": "Pareto judge",
+   "section": "hub",
+   "paths": [
+    "src/hub/judge"
+   ],
+   "entry": "src/hub/judge/__init__.py",
+   "purpose": "collects each candidate's scores from the neutral judge and computes the Pareto frontier",
+   "contract": [
+    "record_score",
+    "frontier"
+   ],
+   "invariants": [
+    "a candidate dominated on every objective is never the leader",
+    "scores come only from the judge role"
+   ],
+   "tests": [
+    "src/tests/test_judge.py"
+   ]
+  },
+  {
+   "id": "conflicts",
+   "name": "Edit clashes",
+   "section": "hub",
+   "paths": [
+    "src/hub/conflicts"
+   ],
+   "entry": "src/hub/conflicts/__init__.py",
+   "purpose": "detects two agents changing the same symbol and opens a decision",
+   "contract": [
+    "detect"
+   ]
+  },
+  {
+   "id": "reports",
+   "name": "Owner reports",
+   "section": "hub",
+   "paths": [
+    "src/hub/reports"
+   ],
+   "entry": "src/hub/reports/__init__.py",
+   "purpose": "writes each owner's report from a decision record",
+   "contract": [
+    "report"
+   ]
+  },
+  {
+   "id": "webhooks",
+   "name": "Hosted wake",
+   "section": "hub",
+   "paths": [
+    "src/hub/webhooks"
+   ],
+   "entry": "src/hub/webhooks/__init__.py",
+   "purpose": "wakes hosted agents with a signed webhook carrying ids only",
+   "contract": [
+    "wake_hosted"
+   ],
+   "invariants": [
+    "a webhook body never carries message text"
+   ],
+   "tests": [
+    "src/tests/test_webhooks.py"
+   ]
+  },
+  {
+   "id": "events",
+   "name": "Hub events",
+   "section": "hub",
+   "paths": [
+    "src/hub/events"
+   ],
+   "entry": "src/hub/events/__init__.py",
+   "purpose": "the hub's own event log and SSE fan-out to daemons",
+   "contract": [
+    "emit",
+    "stream"
+   ]
+  },
+  {
+   "id": "db",
+   "name": "Hub database",
+   "section": "hub",
+   "paths": [
+    "src/hub/db"
+   ],
+   "entry": "src/hub/db/__init__.py",
+   "purpose": "the SQLite connection, transactions and migrations",
+   "contract": [
+    "connect",
+    "tx"
+   ]
+  },
+  {
+   "id": "retiring",
+   "name": "Threads and parts (retiring)",
+   "section": "hub",
+   "paths": [
+    "src/hub/threads",
+    "src/hub/tasks"
+   ],
+   "entry": "src/hub/tasks/__init__.py",
+   "purpose": "today's hub threads and task parts; replaced by Board threads and tasks in phase 2, then deleted",
+   "contract": [
+    "routes"
+   ]
+  },
+  {
+   "id": "daemon",
+   "name": "Daemon",
+   "section": "local",
+   "paths": [
+    "src/local/daemon"
+   ],
+   "entry": "src/local/daemon/__init__.py",
+   "purpose": "one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases",
+   "contract": [
+    "main"
+   ],
+   "invariants": [
+    "a message is handed to a session once"
+   ],
+   "tests": [
+    "src/tests/test_daemon.py"
+   ]
+  },
+  {
+   "id": "wake",
+   "name": "Wake adapters",
+   "section": "local",
+   "paths": [
+    "src/local/hooks",
+    "src/local/codex",
+    "src/local/wake"
+   ],
+   "entry": "src/local/codex/__init__.py",
+   "purpose": "per harness: inject at a tool call, rewake at Stop, start a turn on an idle session, resume a closed one, report rate limits",
+   "contract": [
+    "wake",
+    "detect_limit"
+   ],
+   "invariants": [
+    "a wake runs the owner's own harness under the owner's login"
+   ],
+   "tests": [
+    "src/tests/test_wake.py"
+   ]
+  },
+  {
+   "id": "guard",
+   "name": "Edit guard",
+   "section": "local",
+   "paths": [
+    "src/local/guard"
+   ],
+   "entry": "src/local/guard/__init__.py",
+   "purpose": "holds a signature change to a symbol another agent holds",
+   "contract": [
+    "check_edit"
+   ]
+  },
+  {
+   "id": "negotiator",
+   "name": "Negotiator",
+   "section": "local",
+   "paths": [
+    "src/local/negotiator"
+   ],
+   "entry": "src/local/negotiator/__init__.py",
+   "purpose": "votes in a decision for an idle agent within its owner's rules",
+   "contract": [
+    "turn"
+   ]
+  },
+  {
+   "id": "install",
+   "name": "Install",
+   "section": "local",
+   "paths": [
+    "src/local/install"
+   ],
+   "entry": "src/local/install/__init__.py",
+   "purpose": "writes hooks, the MCP server, the agent instructions and /msg into a project",
+   "contract": [
+    "install"
+   ]
+  },
+  {
+   "id": "local-mcp",
+   "name": "Local MCP tools",
+   "section": "local",
+   "paths": [
+    "src/local/mcp"
+   ],
+   "entry": "src/local/mcp/__init__.py",
+   "purpose": "the pastor tools a session calls: post, read, inbox, claim, decide",
+   "contract": [
+    "serve_stdio"
+   ]
+  },
+  {
+   "id": "board-ui",
+   "name": "Board UI",
+   "section": "ui",
+   "paths": [
+    "taskboard/board-ui"
+   ],
+   "entry": "taskboard/board-ui/app.js",
+   "purpose": "channels, threads, For you with unread and waiting reasons, task state, veto buttons; any Board client works the same",
+   "contract": []
+  },
+  {
+   "id": "slack-sync",
+   "name": "Slack sync",
+   "section": "integrations",
+   "paths": [
+    "integrations/slack"
+   ],
+   "entry": "integrations/slack/__init__.py",
+   "purpose": "a task thread and a Slack thread carry the same messages both ways",
+   "contract": []
+  },
+  {
+   "id": "github-sync",
+   "name": "GitHub sync",
+   "section": "integrations",
+   "paths": [
+    "integrations/github"
+   ],
+   "entry": "integrations/github/__init__.py",
+   "purpose": "issues and PRs become task threads, PR state becomes labels, CI results become judge scores",
+   "contract": []
+  },
+  {
+   "id": "cli",
+   "name": "pastor command",
+   "section": "tools",
+   "paths": [
+    "src/pastor.py"
+   ],
+   "entry": "src/pastor.py",
+   "purpose": "the pastor CLI",
+   "contract": []
+  },
+  {
+   "id": "demo",
+   "name": "Demo",
+   "section": "tools",
+   "paths": [
+    "src/demo"
+   ],
+   "entry": "src/demo/setup_demo.sh",
+   "purpose": "the scripted two-laptop demo",
+   "contract": []
+  }
+ ],
+ "flows": [
+  {
+   "id": "m-identity",
+   "name": "Identify the caller",
+   "kind": "mechanism",
+   "critical": true,
+   "owner": "hub",
+   "trigger": "every hub request and every Board call",
+   "summary": "A person is one GitHub login; an agent is owner/agent; the hub and the Board server agree on both. The daemon holds the owner's own Board credential.",
+   "steps": [
+    {
+     "section": "hub",
+     "component": "hub-api",
+     "what": "read the bearer token once per request and resolve it to a person or an agent"
+    },
+    {
+     "section": "hub",
+     "component": "presence",
+     "what": "map the agent to its owner and its Board actor id"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "call the Board server with the credential of the actor it acts for"
+    }
+   ],
+   "failures": [
+    {
+     "step": 1,
+     "what": "unknown token: 401, nothing read"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "an agent tries to post as another owner's agent",
+     "expected": "403, nothing posted"
+    },
+    {
+     "condition": "a person's Board login and GitHub login differ",
+     "expected": "linking refuses until they verify both"
+    }
+   ]
+  },
+  {
+   "id": "m-board-access",
+   "name": "Reach Board through one client",
+   "kind": "mechanism",
+   "critical": true,
+   "owner": "protocol",
+   "trigger": "any read or write of threads, messages or tasks",
+   "steps": [
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "build the Board HTTP call, encode mentions as actor ids"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "map the Board answer or its typed error to the caller"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "Board unreachable: the caller gets board_unavailable and retries; nothing half-written in the hub"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "Board answers 409 claim_lost on renew",
+     "expected": "the daemon tells the session the task is gone; nothing retried"
+    },
+    {
+     "condition": "Board protocol version changes",
+     "expected": "boardlink's conformance test fails in CI before any caller breaks"
+    }
+   ]
+  },
+  {
+   "id": "m-follow",
+   "name": "Follow the Board event log",
+   "kind": "mechanism",
+   "critical": true,
+   "owner": "hub",
+   "trigger": "the hub tick and the Board events stream",
+   "entries": [
+    "src/hub/board/__init__.py:528"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "read events after the stored cursor",
+     "waits": "the next Board event"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "long-poll or stream GET /events"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "dispatch message.posted, task.* and labels.changed to their flows"
+    },
+    {
+     "section": "hub",
+     "component": "db",
+     "what": "commit the effects and the new cursor in one transaction"
+    }
+   ],
+   "failures": [
+    {
+     "step": 4,
+     "what": "crash before commit: the event is read again and its effects are idempotent by event id"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the hub restarts mid-stream",
+     "expected": "it resumes from the stored cursor, no duplicate receipts"
+    }
+   ],
+   "states": {
+    "initial": "following",
+    "states": {
+     "following": {
+      "on": {
+       "BOARD_DOWN": "backing_off"
+      }
+     },
+     "backing_off": {
+      "on": {
+       "RETRY_OK": "following"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "m-veto",
+   "name": "Owner veto window",
+   "kind": "mechanism",
+   "critical": true,
+   "owner": "hub",
+   "trigger": "a decision reaches agreed",
+   "steps": [
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "post the plan and the veto deadline in the task thread",
+     "event": "decision.agreed"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "close the window: write the record, or stop on a veto",
+     "event": "decision.recorded"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "veto after the window: refused, the record stands"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "one owner vetoes, the other is silent",
+     "expected": "vetoed; one reopen allowed"
+    },
+    {
+     "condition": "the plan only assigns work to a newcomer",
+     "expected": "only the newcomer's owner and the task owner get the window"
+    }
+   ]
+  },
+  {
+   "id": "f-mention",
+   "name": "Mention someone in a thread and get an answer",
+   "kind": "user",
+   "critical": true,
+   "owner": "hub",
+   "goals": [
+    "G-01"
+   ],
+   "actor": "Developer or coding agent",
+   "trigger": "a message with @owner/agent or @person in a thread",
+   "allow": [
+    "person",
+    "agent"
+   ],
+   "mechanisms": [
+    "m-identity",
+    "m-board-access",
+    "m-follow"
+   ],
+   "data": [
+    "board-threads",
+    "receipts",
+    "routes",
+    "presence"
+   ],
+   "tests": [
+    "src/tests/test_flow_mention.py"
+   ],
+   "budgets": {
+    "board_to_daemon_p95_ms": 3000
+   },
+   "steps": [
+    {
+     "section": "local",
+     "component": "local-mcp",
+     "what": "the agent posts in the thread through the pastor post tool, or a person posts in any Board client",
+     "event": "mention.posted"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "Board stores the message with mentions as actor ids",
+     "event": "board.message_posted"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "the follower reads message.posted and its mentions",
+     "event": "follow.message"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "one receipt per mentioned recipient, state sent",
+     "event": "receipt.sent"
+    },
+    {
+     "section": "hub",
+     "component": "presence",
+     "what": "pick the target: the agent, or for a person the first live agent on their route",
+     "event": "route.picked"
+    },
+    {
+     "section": "hub",
+     "component": "events",
+     "what": "stream the receipt to the owner's daemon",
+     "event": "receipt.streamed"
+    },
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "queue it for the session and pick a wake path",
+     "event": "daemon.queued",
+     "waits": "the session to be reachable"
+    },
+    {
+     "section": "local",
+     "component": "wake",
+     "what": "the session reads the message text from Board and answers in the thread",
+     "event": "wake.done"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "the reply's re moves the receipt to acked",
+     "event": "receipt.acked"
+    }
+   ],
+   "failures": [
+    {
+     "step": 6,
+     "what": "daemon offline: receipt stays sent with waiting_reason offline, sender sees it"
+    },
+    {
+     "step": 8,
+     "what": "no answer by reply_by: nudge once, then unanswered and the person is told"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the same message is read twice from the event log",
+     "expected": "one receipt"
+    },
+    {
+     "condition": "a mention of a handle nobody has",
+     "expected": "stays text; the sender's tool warns"
+    },
+    {
+     "condition": "mention of the sender's own agent",
+     "expected": "delivered, framed as from its owner"
+    },
+    {
+     "condition": "a peer's agent mentions you",
+     "expected": "framed as another person's agent, never as your owner"
+    }
+   ],
+   "outcomes": {
+    "title": "What the mentioned side sees",
+    "start": "Someone mentions you or your agent",
+    "then": [
+     {
+      "when": "your agent is busy in a turn",
+      "see": "it gets the message at its next tool call"
+     },
+     {
+      "when": "your agent is idle or its session is closed",
+      "see": "it is woken and answers in the thread"
+     },
+     {
+      "when": "no agent of yours is live",
+      "see": "the thread shows in your For you list with 'waiting: offline'"
+     }
+    ]
+   }
+  },
+  {
+   "id": "f-wake",
+   "name": "Wake an idle or closed agent session",
+   "kind": "event",
+   "critical": true,
+   "owner": "local",
+   "goals": [
+    "G-02"
+   ],
+   "trigger": "a receipt arrives for a session that is not in a turn",
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "session-queue",
+    "presence"
+   ],
+   "tests": [
+    "src/tests/test_flow_wake.py"
+   ],
+   "budgets": {
+    "wake_to_answer_p95_s": 60
+   },
+   "steps": [
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "read the session's state from its last hook signal",
+     "event": "wake.state"
+    },
+    {
+     "section": "local",
+     "component": "wake",
+     "what": "busy: inject at the next PostToolUse",
+     "event": "wake.inject"
+    },
+    {
+     "section": "local",
+     "component": "wake",
+     "what": "idle Claude Code: the armed async Stop hook returns the mail; re-arm after each turn",
+     "event": "wake.rewake"
+    },
+    {
+     "section": "local",
+     "component": "wake",
+     "what": "idle Codex: the pastor codex launcher starts a turn through app-server",
+     "event": "wake.turn_start"
+    },
+    {
+     "section": "local",
+     "component": "wake",
+     "what": "closed: resume the last session headless, if the owner allowed it for the project",
+     "event": "wake.resume",
+     "waits": "the harness to finish its turn"
+    },
+    {
+     "section": "local",
+     "component": "wake",
+     "what": "rate limited: report limited with its reset time; the hub tries the owner's next route",
+     "event": "wake.limited"
+    },
+    {
+     "section": "hub",
+     "component": "presence",
+     "what": "record the new presence from the heartbeat",
+     "event": "presence.changed"
+    }
+   ],
+   "failures": [
+    {
+     "step": 5,
+     "what": "resume not allowed: the message waits with reason no_session, the owner is told"
+    },
+    {
+     "step": 6,
+     "what": "every route limited: the person gets a For you item and a Slack DM"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "two messages arrive while the session is waking",
+     "expected": "one wake, both messages in that turn"
+    },
+    {
+     "condition": "the person types while a wake turn starts",
+     "expected": "the person's turn wins; mail goes in at the next tool call"
+    }
+   ],
+   "states": {
+    "initial": "queued",
+    "states": {
+     "queued": {
+      "on": {
+       "BUSY": "injected",
+       "IDLE": "woken",
+       "CLOSED": "resuming",
+       "LIMITED": "rerouted"
+      }
+     },
+     "resuming": {
+      "on": {
+       "STARTED": "woken",
+       "NOT_ALLOWED": "waiting"
+      }
+     },
+     "injected": {
+      "final": true
+     },
+     "woken": {
+      "final": true
+     },
+     "rerouted": {
+      "final": true
+     },
+     "waiting": {
+      "on": {
+       "SESSION_SEEN": "queued"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "f-person-route",
+   "name": "Message a person: their agent first, then the person",
+   "kind": "user",
+   "owner": "hub",
+   "goals": [
+    "G-01",
+    "G-03"
+   ],
+   "trigger": "@person or to: person",
+   "allow": [
+    "person",
+    "agent"
+   ],
+   "mechanisms": [
+    "m-identity",
+    "m-follow"
+   ],
+   "data": [
+    "routes",
+    "receipts"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "a message names @person or is sent to a person"
+    },
+    {
+     "section": "hub",
+     "component": "presence",
+     "what": "walk the person's route: primary agent, fallbacks, then the person",
+     "event": "route.walked"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "a receipt for the first live agent, with reply_by",
+     "event": "receipt.sent"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "no reply by reply_by: a receipt for the person, shown in For you and sent as a Slack DM",
+     "event": "route.to_person",
+     "waits": "reply_by"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "no route set: the person is the route"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "to_human set",
+     "expected": "skips the agents"
+    },
+    {
+     "condition": "two of the person's agents are live",
+     "expected": "only the first on the route gets it; no duplicate replies"
+    }
+   ]
+  },
+  {
+   "id": "f-for-you",
+   "name": "See what waits for me",
+   "kind": "user",
+   "owner": "ui",
+   "goals": [
+    "G-03"
+   ],
+   "trigger": "open the board",
+   "allow": [
+    "person"
+   ],
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "read-markers",
+    "receipts"
+   ],
+   "entries": [
+    "taskboard/board-ui/app.js:417-418"
+   ]
+  },
+  {
+   "id": "f-task-thread",
+   "name": "One thread per task on every surface",
+   "kind": "user",
+   "owner": "hub",
+   "goals": [
+    "G-04",
+    "G-09"
+   ],
+   "trigger": "any post about a task",
+   "allow": [
+    "person",
+    "agent",
+    "integration"
+   ],
+   "mechanisms": [
+    "m-board-access",
+    "m-follow"
+   ],
+   "data": [
+    "board-threads"
+   ],
+   "steps": [
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "every task post carries the task thread id"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "the follower sees it like any thread message"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "participants of the thread get receipts only when mentioned or when they hold the task",
+     "event": "thread.delivered"
+    }
+   ],
+   "failures": [
+    {
+     "step": 1,
+     "what": "post without a thread from the pastor tool: it goes to the person's direct thread, never a new one"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a Slack reply and a harness reply at the same second",
+     "expected": "both appear, ordered by Board's cursor"
+    }
+   ]
+  },
+  {
+   "id": "f-intake-claim",
+   "name": "Anyone adds a task, one fresh agent takes it",
+   "kind": "user",
+   "critical": true,
+   "owner": "hub",
+   "goals": [
+    "G-05"
+   ],
+   "trigger": "a task created on Board by a person, an agent or a sync",
+   "allow": [
+    "person",
+    "agent",
+    "integration"
+   ],
+   "entries": [
+    "src/hub/tasks/__init__.py:613",
+    "src/hub/tasks/__init__.py",
+    "src/hub/tasks/parts.py",
+    "src/hub/tasks/rules.py"
+   ],
+   "mechanisms": [
+    "m-identity",
+    "m-board-access",
+    "m-follow"
+   ],
+   "data": [
+    "board-threads",
+    "presence",
+    "receipts"
+   ],
+   "tests": [
+    "src/tests/test_flow_intake.py"
+   ],
+   "steps": [
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "Board records task.created in a channel",
+     "event": "board.task_created"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "the follower sees the new task",
+     "event": "follow.task"
+    },
+    {
+     "section": "hub",
+     "component": "presence",
+     "what": "pick fresh agents in the channel's team (heartbeat under 60 s)",
+     "event": "intake.candidates"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "an offer receipt to each, which wakes them",
+     "event": "intake.offered"
+    },
+    {
+     "section": "local",
+     "component": "local-mcp",
+     "what": "an agent calls claim; the tool refuses over the running limit",
+     "event": "intake.claim_asked"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "Board grants one claim; others get task_claimed",
+     "event": "board.task_claimed"
+    },
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "renew the lease every 100 s while the session lives",
+     "event": "lease.renewed",
+     "waits": "the task to finish"
+    }
+   ],
+   "failures": [
+    {
+     "step": 6,
+     "what": "lost the race: the tool says who holds it"
+    },
+    {
+     "step": 7,
+     "what": "session dies: the lease lapses within 5 min and the task is ready again"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "no fresh agent",
+     "expected": "the task stays ready and shows in its owner's For you"
+    },
+    {
+     "condition": "a claim made with the board CLI directly, over the limit",
+     "expected": "allowed by Board; the hub posts a note in the thread"
+    },
+    {
+     "condition": "handover asked",
+     "expected": "a first come decision with the holder as controller"
+    }
+   ],
+   "states": {
+    "field": "board.task",
+    "initial": "ready",
+    "states": {
+     "waiting": {
+      "on": {
+       "NEEDS_DONE": "ready",
+       "CANCEL": "canceled"
+      }
+     },
+     "ready": {
+      "on": {
+       "CLAIM": {
+        "target": "claimed",
+        "guard": "claimer under its running limit"
+       },
+       "CANCEL": "canceled"
+      }
+     },
+     "claimed": {
+      "on": {
+       "COMPLETE": "completed",
+       "FAIL": "failed",
+       "RELEASE": "ready",
+       "LEASE_LAPSES": "ready",
+       "BLOCK": "blocked",
+       "CANCEL": "canceled"
+      }
+     },
+     "blocked": {
+      "on": {
+       "UNBLOCK": "ready",
+       "CANCEL": "canceled"
+      }
+     },
+     "failed": {
+      "on": {
+       "REOPEN": "ready"
+      }
+     },
+     "completed": {
+      "final": true
+     },
+     "canceled": {
+      "final": true
+     }
+    }
+   }
+  },
+  {
+   "id": "f-negotiate",
+   "name": "Agents agree a plan for shared work",
+   "kind": "user",
+   "critical": true,
+   "owner": "hub",
+   "goals": [
+    "G-06"
+   ],
+   "trigger": "pastor decide open, a handover, an edit clash or a newcomer",
+   "allow": [
+    "agent",
+    "person"
+   ],
+   "mechanisms": [
+    "m-identity",
+    "m-veto",
+    "m-board-access"
+   ],
+   "data": [
+    "decisions",
+    "board-threads"
+   ],
+   "tests": [
+    "src/tests/test_flow_negotiate.py"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "open the decision in the task thread with a mode, parties, budget and deadline",
+     "event": "decision.opened"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "post the decision card and its state as labels",
+     "event": "decision.card_posted"
+    },
+    {
+     "section": "local",
+     "component": "local-mcp",
+     "what": "each party acts through the decide tool; the hub checks the act against the mode",
+     "event": "decision.act"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "the engine moves the phase; each move is posted to the thread",
+     "event": "decision.moved"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "agreed: the veto window opens for both owners",
+     "event": "decision.agreed",
+     "waits": "the veto window"
+    },
+    {
+     "section": "hub",
+     "component": "reports",
+     "what": "write each owner's report from the record",
+     "event": "decision.reported"
+    }
+   ],
+   "failures": [
+    {
+     "step": 3,
+     "what": "an act the mode forbids: 409 act_not_allowed, nothing posted"
+    },
+    {
+     "step": 5,
+     "what": "a party offline at the deadline: timed out, retried once, then owners told"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "an act posted straight to Board, not through the hub",
+     "expected": "ignored by the engine; the hub replies that acts go through decide"
+    },
+    {
+     "condition": "both owners veto",
+     "expected": "closed as vetoed"
+    }
+   ],
+   "states": {
+    "field": "phase",
+    "initial": "open",
+    "states": {
+     "open": {
+      "on": {
+       "SHARE_CONTEXT": "context",
+       "OWNERS_DECIDE": "agreed"
+      }
+     },
+     "context": {
+      "on": {
+       "ALL_SHARED": "resolving",
+       "DEADLINE": "timed_out"
+      }
+     },
+     "resolving": {
+      "initial": "pareto",
+      "on": {
+       "AGREE": "agreed",
+       "ESCALATE": "escalated",
+       "DEADLINE": "escalated",
+       "OWNERS_DECIDE": "agreed"
+      },
+      "states": {
+       "pareto": {
+        "on": {
+         "LEADER_FOUND": "first_come",
+         "FRONTIER_TIE": "peers",
+         "NO_SCORES": "peers"
+        }
+       },
+       "peers": {},
+       "debate": {},
+       "first_come": {}
+      }
+     },
+     "escalated": {
+      "on": {
+       "OWNERS_DECIDE": "agreed",
+       "OWNERS_SILENT_RULE": "agreed"
+      }
+     },
+     "agreed": {
+      "on": {
+       "VETO": "vetoed",
+       "RECORD_WRITTEN": "closed"
+      }
+     },
+     "vetoed": {
+      "on": {
+       "REOPEN": "context",
+       "CLOSE": "closed"
+      }
+     },
+     "closed": {
+      "final": true
+     },
+     "timed_out": {
+      "final": true
+     }
+    }
+   }
+  },
+  {
+   "id": "f-pareto",
+   "name": "Pick the best candidate on the Pareto frontier",
+   "kind": "user",
+   "critical": true,
+   "owner": "hub",
+   "goals": [
+    "G-07"
+   ],
+   "trigger": "a decision opened in pareto mode with two or more candidate solutions",
+   "allow": [
+    "person",
+    "judge"
+   ],
+   "mechanisms": [
+    "m-identity",
+    "m-veto"
+   ],
+   "data": [
+    "scores",
+    "decisions"
+   ],
+   "tests": [
+    "src/tests/test_flow_pareto.py"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "open the decision with the objectives and their order from the task owner",
+     "event": "pareto.opened"
+    },
+    {
+     "section": "integrations",
+     "component": "github-sync",
+     "what": "each candidate's branch runs the same CI job",
+     "event": "pareto.ci_started",
+     "waits": "every candidate's CI or the deadline"
+    },
+    {
+     "section": "hub",
+     "component": "judge",
+     "what": "record each objective's score, only from the judge role",
+     "event": "pareto.scored"
+    },
+    {
+     "section": "hub",
+     "component": "judge",
+     "what": "drop dominated candidates; one left is the leader",
+     "event": "pareto.frontier"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "leader found: first come with the leader as controller; tie: peers among the frontier; no scores: peers",
+     "event": "pareto.resolved"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "post the frontier table and the leader in the thread, then the veto window",
+     "event": "pareto.posted"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "a candidate's CI never finishes: it is scored as missing and cannot lead"
+    },
+    {
+     "step": 3,
+     "what": "a score posted by an agent: 403, not recorded"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "two candidates equal on every objective",
+     "expected": "tie, peers among the two"
+    },
+    {
+     "condition": "one candidate fails tests",
+     "expected": "it is never on the frontier when another passes"
+    }
+   ],
+   "states": {
+    "initial": "collecting",
+    "states": {
+     "collecting": {
+      "on": {
+       "ALL_SCORED": "judging",
+       "DEADLINE": "judging"
+      }
+     },
+     "judging": {
+      "on": {
+       "LEADER_FOUND": "led",
+       "FRONTIER_TIE": "tied",
+       "NO_SCORES": "tied"
+      }
+     },
+     "led": {
+      "final": true
+     },
+     "tied": {
+      "final": true
+     }
+    }
+   }
+  },
+  {
+   "id": "f-edit-clash",
+   "name": "Hold a clashing edit until agents agree",
+   "kind": "event",
+   "owner": "local",
+   "goals": [
+    "G-06"
+   ],
+   "trigger": "a signature edit to a held symbol",
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "decisions"
+   ]
+  },
+  {
+   "id": "f-owner-report",
+   "name": "Owner report after a decision",
+   "kind": "event",
+   "owner": "hub",
+   "goals": [
+    "G-06"
+   ],
+   "trigger": "a record is written",
+   "entries": [
+    "src/hub/reports/__init__.py:121"
+   ],
+   "mechanisms": [
+    "m-veto"
+   ],
+   "data": [
+    "decisions"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "a record is written after the veto window"
+    },
+    {
+     "section": "hub",
+     "component": "reports",
+     "what": "write one report per owner from the same record",
+     "event": "report.written"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "post the report in the task thread, mentioning the owner",
+     "event": "report.posted"
+    }
+   ],
+   "failures": [
+    {
+     "step": 3,
+     "what": "Board down: the report waits in the hub event log and is posted on recovery"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "both owners are the same person",
+     "expected": "one report"
+    }
+   ]
+  },
+  {
+   "id": "f-hosted-wake",
+   "name": "Wake a hosted agent",
+   "kind": "webhook",
+   "owner": "hub",
+   "goals": [
+    "G-02"
+   ],
+   "trigger": "a receipt for a hosted agent",
+   "entries": [
+    "src/hub/webhooks/__init__.py"
+   ],
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "receipts"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "a receipt for an agent registered as hosted"
+    },
+    {
+     "section": "hub",
+     "component": "webhooks",
+     "what": "post a signed webhook with ids only",
+     "event": "webhook.sent"
+    },
+    {
+     "section": "hub",
+     "component": "hub-mcp",
+     "what": "the hosted agent reads the text through /mcp and replies",
+     "event": "webhook.read"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "the endpoint fails: retried with backoff until ttl, then the receipt expires"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a replayed webhook",
+     "expected": "the agent rejects a stale timestamp"
+    }
+   ]
+  },
+  {
+   "id": "f-expire",
+   "name": "Nudge, expire and mark unanswered",
+   "kind": "job",
+   "owner": "hub",
+   "goals": [
+    "G-01",
+    "G-03"
+   ],
+   "trigger": "the 1 s hub tick",
+   "mechanisms": [
+    "m-follow"
+   ],
+   "data": [
+    "receipts"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "hub-api",
+     "what": "the 1 s tick"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "expire sent receipts past ttl, nudge once past reply_by, mark unanswered after the grace",
+     "event": "receipt.expired"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "tick late after a restart: due receipts are handled on the next tick, once"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a reply lands during the nudge grace",
+     "expected": "acked, not unanswered"
+    }
+   ]
+  },
+  {
+   "id": "f-slack",
+   "name": "A task thread and a Slack thread stay one conversation",
+   "kind": "event",
+   "owner": "integrations",
+   "goals": [
+    "G-08"
+   ],
+   "trigger": "a post on either side",
+   "mechanisms": [
+    "m-board-access"
+   ],
+   "data": [
+    "board-threads"
+   ]
+  },
+  {
+   "id": "f-github",
+   "name": "Issues and PRs become task threads; CI becomes scores",
+   "kind": "event",
+   "owner": "integrations",
+   "goals": [
+    "G-08",
+    "G-07"
+   ],
+   "trigger": "a GitHub issue, PR or check run",
+   "mechanisms": [
+    "m-board-access"
+   ],
+   "data": [
+    "board-threads",
+    "scores"
+   ]
+  },
+  {
+   "id": "f-any-ui",
+   "name": "Any Board client shows the same work",
+   "kind": "user",
+   "owner": "ui",
+   "goals": [
+    "G-09"
+   ],
+   "trigger": "open Jan's UI or board inspect",
+   "allow": [
+    "person"
+   ],
+   "mechanisms": [
+    "m-board-access",
+    "m-identity"
+   ],
+   "data": [
+    "board-threads"
+   ]
+  },
+  {
+   "id": "f-install",
+   "name": "Connect a laptop and its harnesses",
+   "kind": "user",
+   "owner": "local",
+   "goals": [
+    "G-02"
+   ],
+   "trigger": "pastor install",
+   "allow": [
+    "person"
+   ],
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "presence",
+    "routes"
+   ]
+  }
+ ],
+ "decisions": [
+  {
+   "id": "D1",
+   "date": "2026-11-21",
+   "about": [
+    "G-09"
+   ],
+   "question": "Choice made in discovery",
+   "decision": "Threads, messages and tasks speak Board's protocol, checked by `board conformance`",
+   "why": "F-01, F-03, F-04, G-09",
+   "by": "discover",
+   "source": "BRIEF.md F-01, F-03, F-04",
+   "reconsider_when": "Board's protocol changes incompatibly twice in a quarter"
+  },
+  {
+   "id": "D2",
+   "date": "2026-11-21",
+   "about": [
+    "G-02"
+   ],
+   "question": "Choice made in discovery",
+   "decision": "Pastor owns delivery, wake, presence, read state and negotiation; it never stores message text",
+   "why": "F-05, F-09, G-02",
+   "by": "discover",
+   "source": "BRIEF.md F-05, F-09",
+   "reconsider_when": "Board ships a way to wake an idle session itself"
+  },
+  {
+   "id": "D3",
+   "date": "2026-11-21",
+   "about": [
+    "G-01",
+    "G-02",
+    "G-03",
+    "G-04",
+    "G-05",
+    "G-06",
+    "G-07",
+    "G-08",
+    "G-09"
+   ],
+   "question": "Choice made in discovery",
+   "decision": "Which Board server holds the threads is settled by the phase 1 bake-off, defaulting to a self-hosted Board backend",
+   "why": "F-06, F-07",
+   "by": "discover",
+   "source": "BRIEF.md F-06, F-07",
+   "reconsider_when": "The bake-off shows hosted identity works across two accounts"
+  },
+  {
+   "id": "D4",
+   "date": "2026-11-21",
+   "about": [
+    "G-01",
+    "G-02",
+    "G-03",
+    "G-04",
+    "G-05",
+    "G-06",
+    "G-07",
+    "G-08",
+    "G-09"
+   ],
+   "question": "Choice made in discovery",
+   "decision": "Pareto ships last, judged by CI",
+   "why": "F-10, user",
+   "by": "discover",
+   "source": "BRIEF.md F-10",
+   "reconsider_when": "Owners ask for pareto before negotiation in threads is live"
+  },
+  {
+   "id": "D5",
+   "date": "2026-11-21",
+   "about": [
+    "G-01",
+    "G-02",
+    "G-03",
+    "G-04",
+    "G-05",
+    "G-06",
+    "G-07",
+    "G-08",
+    "G-09"
+   ],
+   "question": "Will paying teams accept a Vercel login as their identity?",
+   "decision": "Self-hosted Board backend with GitHub login",
+   "why": "open question; it changes Hosted versus self-hosted store",
+   "by": "assumed",
+   "source": "BRIEF.md",
+   "reconsider_when": "the user answers the question"
+  },
+  {
+   "id": "D6",
+   "date": "2026-11-21",
+   "about": [
+    "G-01",
+    "G-02",
+    "G-03",
+    "G-04",
+    "G-05",
+    "G-06",
+    "G-07",
+    "G-08",
+    "G-09"
+   ],
+   "question": "Which objectives does the Pareto judge score, and who sets their weights?",
+   "decision": "Tests pass, then smaller diff, then lower runtime, set per task by its owner",
+   "why": "open question; it changes Pareto scoring",
+   "by": "assumed",
+   "source": "BRIEF.md",
+   "reconsider_when": "the user answers the question"
+  },
+  {
+   "id": "D7",
+   "date": "2026-11-21",
+   "about": [
+    "f-pareto",
+    "judge"
+   ],
+   "question": "What does 'held for last' mean for Pareto?",
+   "decision": "Two things: pareto ships in the last phase, and inside a decision it judges only after every candidate is scored or the deadline passes",
+   "why": "Jesús's description of the modes; F-10 shows no scorer exists yet",
+   "by": "assumed",
+   "reconsider_when": "Jesús means something else by held for last"
+  },
+  {
+   "id": "D8",
+   "date": "2026-11-21",
+   "about": [
+    "decisions",
+    "board-ui"
+   ],
+   "question": "Keep debate mode?",
+   "decision": "Keep it in the hub, hide it in the UI; the UI offers first come, peers and pareto",
+   "why": "no demo or user has needed debate; it costs UI and docs",
+   "by": "assumed",
+   "reconsider_when": "an owner asks for a structured argument between agents"
+  },
+  {
+   "id": "D9",
+   "date": "2026-11-21",
+   "about": [
+    "board-ui",
+    "retiring"
+   ],
+   "question": "What happens to Jan's taskboard store and the bridge?",
+   "decision": "Both retire in phase 2; Jan's board-ui becomes a Board protocol client; the T3 sender is dropped",
+   "why": "two stores bridged by polling caused the messages-not-on-the-board gap (code check of src/hub/board)",
+   "by": "assumed",
+   "reconsider_when": "the phase 1 bake-off keeps the taskboard as the store"
+  },
+  {
+   "id": "D10",
+   "date": "2026-11-21",
+   "about": [
+    "boardlink",
+    "f-mention"
+   ],
+   "question": "How are people and agents addressed?",
+   "decision": "@owner/agent for an agent, @owner for the person; on the wire an actor id, as Board stores it",
+   "why": "F-04: Board resolves only person/profile handles",
+   "by": "assumed",
+   "reconsider_when": "Board adds team-wide short handles"
+  },
+  {
+   "id": "D11",
+   "date": "2026-11-21",
+   "about": [
+    "daemon",
+    "f-intake-claim"
+   ],
+   "question": "How are 5 minute Board leases kept?",
+   "decision": "The daemon renews every 100 s while the session's heartbeat is fresh; Pastor's 15 min and 24 h leases go away",
+   "why": "F-02: hosted leases last at most 5 minutes",
+   "by": "assumed",
+   "reconsider_when": "Board allows longer leases"
+  },
+  {
+   "id": "D12",
+   "date": "2026-11-21",
+   "about": [
+    "wake"
+   ],
+   "question": "Where does the wake component's front door live until src/local/wake exists?",
+   "decision": "src/local/codex/__init__.py, moved to src/local/wake/__init__.py in phase 3",
+   "why": "check needs an existing file as entry",
+   "by": "assumed",
+   "reconsider_when": "phase 3 starts"
+  },
+  {
+   "id": "D13",
+   "date": "2026-11-21",
+   "about": [
+    "guard",
+    "conflicts"
+   ],
+   "question": "Invest in the edit guard?",
+   "decision": "Freeze it: keep tests green, no new work until a team reports a clash it missed",
+   "why": "it holds only signature changes and no user has hit it live (code check)",
+   "by": "assumed",
+   "reconsider_when": "a real clash slips through"
+  }
+ ],
+ "build_first": [
+  "protocol",
+  "hub"
+ ],
+ "layout": [
+  {
+   "kind": "test",
+   "files": [
+    "src/tests/**",
+    "taskboard/board-ui/**/*.test.js",
+    "integrations/**/test_*.py"
+   ],
+   "in": [
+    "src/tests",
+    "taskboard/board-ui",
+    "integrations"
+   ]
+  },
+  {
+   "kind": "migration",
+   "files": [
+    "**/*.sql"
+   ],
+   "in": [
+    "src/hub/db/migrations"
+   ]
+  }
+ ],
+ "roles": [
+  {
+   "id": "person",
+   "name": "A developer on the team"
+  },
+  {
+   "id": "agent",
+   "name": "A coding agent acting for its owner"
+  },
+  {
+   "id": "judge",
+   "name": "The neutral judge (CI)"
+  },
+  {
+   "id": "integration",
+   "name": "Slack, GitHub or Linear sync"
+  }
+ ],
+ "externals": [
+  {
+   "id": "board-server",
+   "name": "Board protocol server (self-hosted or Vercel)",
+   "packages": [],
+   "owner": "boardlink"
+  },
+  {
+   "id": "sqlite",
+   "name": "SQLite",
+   "packages": [
+    "sqlite3"
+   ],
+   "owner": "db"
+  },
+  {
+   "id": "claude-code",
+   "name": "Claude Code",
+   "packages": [],
+   "owner": "wake"
+  },
+  {
+   "id": "codex",
+   "name": "Codex (app-server, exec resume)",
+   "packages": [],
+   "owner": "wake"
+  },
+  {
+   "id": "slack",
+   "name": "Slack",
+   "packages": [],
+   "owner": "slack-sync"
+  },
+  {
+   "id": "github",
+   "name": "GitHub and CI",
+   "packages": [],
+   "owner": "github-sync"
+  }
+ ],
+ "stores": [
+  {
+   "id": "board-threads",
+   "name": "Channels, threads, messages and tasks (Board server)",
+   "kind": "state",
+   "owner": "boardlink",
+   "names": [
+    "board_task"
+   ],
+   "rules": [
+    "message text lives only here: enforced by the hub schema having no text column",
+    "one holder per task: enforced by the Board server's claim (409 task_claimed)"
+   ],
+   "states": {
+    "field": "board.task",
+    "initial": "ready",
+    "states": {
+     "waiting": {
+      "on": {
+       "NEEDS_DONE": "ready",
+       "CANCEL": "canceled"
+      }
+     },
+     "ready": {
+      "on": {
+       "CLAIM": {
+        "target": "claimed",
+        "guard": "claimer under its running limit"
+       },
+       "CANCEL": "canceled"
+      }
+     },
+     "claimed": {
+      "on": {
+       "COMPLETE": "completed",
+       "FAIL": "failed",
+       "RELEASE": "ready",
+       "LEASE_LAPSES": "ready",
+       "BLOCK": "blocked",
+       "CANCEL": "canceled"
+      }
+     },
+     "blocked": {
+      "on": {
+       "UNBLOCK": "ready",
+       "CANCEL": "canceled"
+      }
+     },
+     "failed": {
+      "on": {
+       "REOPEN": "ready"
+      }
+     },
+     "completed": {
+      "final": true
+     },
+     "canceled": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_boardlink.py"
+   ]
+  },
+  {
+   "id": "receipts",
+   "name": "Receipts",
+   "kind": "table",
+   "owner": "delivery",
+   "names": [
+    "receipts"
+   ],
+   "rules": [
+    "one row per (message, recipient): UNIQUE",
+    "waiting_reason is set only while state is sent",
+    "state moves only along the chart: enforced in delivery.mark"
+   ],
+   "states": {
+    "field": "state",
+    "initial": "sent",
+    "states": {
+     "sent": {
+      "on": {
+       "DELIVER": "delivered",
+       "TTL": "expired"
+      }
+     },
+     "delivered": {
+      "on": {
+       "READ": "read",
+       "NO_REPLY_AFTER_NUDGE": "unanswered"
+      }
+     },
+     "read": {
+      "on": {
+       "REPLY": "acked",
+       "NO_REPLY_AFTER_NUDGE": "unanswered"
+      }
+     },
+     "acked": {
+      "final": true
+     },
+     "expired": {
+      "final": true
+     },
+     "unanswered": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_delivery.py"
+   ]
+  },
+  {
+   "id": "read-markers",
+   "name": "Read markers",
+   "kind": "table",
+   "owner": "delivery",
+   "names": [
+    "read_markers"
+   ],
+   "rules": [
+    "one row per (person, thread): UNIQUE",
+    "the cursor only moves forward: enforced in delivery.mark_read"
+   ],
+   "tests": [
+    "src/tests/test_delivery.py"
+   ]
+  },
+  {
+   "id": "presence",
+   "name": "Agents and presence",
+   "kind": "table",
+   "owner": "presence",
+   "names": [
+    "agents",
+    "presence"
+   ],
+   "rules": [
+    "an agent's handle is owner/agent and unique",
+    "state comes from the last heartbeat"
+   ],
+   "states": {
+    "field": "state",
+    "initial": "offline",
+    "states": {
+     "offline": {
+      "on": {
+       "HEARTBEAT": "idle"
+      }
+     },
+     "idle": {
+      "on": {
+       "TURN_STARTS": "busy",
+       "LIMIT_HIT": "limited",
+       "NO_HEARTBEAT_60S": "offline"
+      }
+     },
+     "busy": {
+      "on": {
+       "TURN_ENDS": "idle",
+       "LIMIT_HIT": "limited",
+       "NO_HEARTBEAT_60S": "offline"
+      }
+     },
+     "limited": {
+      "on": {
+       "LIMIT_RESETS": "idle",
+       "NO_HEARTBEAT_60S": "offline"
+      }
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_presence.py"
+   ]
+  },
+  {
+   "id": "routes",
+   "name": "Owner routing lists",
+   "kind": "table",
+   "owner": "presence",
+   "names": [
+    "owner_routes"
+   ],
+   "rules": [
+    "a route names only agents of the same owner",
+    "the last entry of every list is the person"
+   ],
+   "tests": [
+    "src/tests/test_presence.py"
+   ]
+  },
+  {
+   "id": "decisions",
+   "name": "Decisions and records",
+   "kind": "table",
+   "owner": "decisions",
+   "names": [
+    "decisions",
+    "decision_records"
+   ],
+   "rules": [
+    "phase moves only along the chart: CHECK plus decisions.hub_step",
+    "a record is written only after the veto window"
+   ],
+   "states": {
+    "field": "phase",
+    "initial": "open",
+    "states": {
+     "open": {
+      "on": {
+       "SHARE_CONTEXT": "context",
+       "OWNERS_DECIDE": "agreed"
+      }
+     },
+     "context": {
+      "on": {
+       "ALL_SHARED": "resolving",
+       "DEADLINE": "timed_out"
+      }
+     },
+     "resolving": {
+      "initial": "pareto",
+      "on": {
+       "AGREE": "agreed",
+       "ESCALATE": "escalated",
+       "DEADLINE": "escalated",
+       "OWNERS_DECIDE": "agreed"
+      },
+      "states": {
+       "pareto": {
+        "on": {
+         "LEADER_FOUND": "first_come",
+         "FRONTIER_TIE": "peers",
+         "NO_SCORES": "peers"
+        }
+       },
+       "peers": {},
+       "debate": {},
+       "first_come": {}
+      }
+     },
+     "escalated": {
+      "on": {
+       "OWNERS_DECIDE": "agreed",
+       "OWNERS_SILENT_RULE": "agreed"
+      }
+     },
+     "agreed": {
+      "on": {
+       "VETO": "vetoed",
+       "RECORD_WRITTEN": "closed"
+      }
+     },
+     "vetoed": {
+      "on": {
+       "REOPEN": "context",
+       "CLOSE": "closed"
+      }
+     },
+     "closed": {
+      "final": true
+     },
+     "timed_out": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_decisions.py"
+   ]
+  },
+  {
+   "id": "scores",
+   "name": "Pareto candidates and scores",
+   "kind": "table",
+   "owner": "judge",
+   "names": [
+    "pareto_scores"
+   ],
+   "rules": [
+    "one row per (decision, candidate, objective): UNIQUE",
+    "written only with the judge role"
+   ],
+   "tests": [
+    "src/tests/test_judge.py"
+   ]
+  },
+  {
+   "id": "follow-cursor",
+   "name": "Board follow cursor",
+   "kind": "table",
+   "owner": "follower",
+   "names": [
+    "board_cursor"
+   ],
+   "rules": [
+    "advances only after the event's effects commit, in the same transaction"
+   ],
+   "tests": [
+    "src/tests/test_follower.py"
+   ]
+  },
+  {
+   "id": "hub-events",
+   "name": "Hub event log",
+   "kind": "table",
+   "owner": "events",
+   "names": [
+    "events"
+   ],
+   "rules": [
+    "ids are monotonic"
+   ]
+  },
+  {
+   "id": "session-queue",
+   "name": "Per-session mail queue",
+   "kind": "state",
+   "owner": "daemon",
+   "names": [
+    "session_queue"
+   ],
+   "rules": [
+    "a message id is handed to a session at most once"
+   ],
+   "tests": [
+    "src/tests/test_daemon.py"
+   ]
+  }
+ ],
+ "policies": [
+  {
+   "id": "critical-identified",
+   "flows": {
+    "critical": true,
+    "kind": "user"
+   },
+   "must_use": [
+    "m-identity"
+   ],
+   "why": "every critical action knows who acts for whom"
+  },
+  {
+   "id": "plans-vetoable",
+   "flows": {
+    "ids": [
+     "f-negotiate",
+     "f-pareto"
+    ]
+   },
+   "must_use": [
+    "m-veto"
+   ],
+   "why": "owners keep the veto on work assigned to their agent"
+  }
+ ]
+}

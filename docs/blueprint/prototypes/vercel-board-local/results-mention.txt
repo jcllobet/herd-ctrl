@@ -1,0 +1,9 @@
+run 1 exit=0 send_to_wait_return_ms=251 mentions=[]
+run 2 exit=0 send_to_wait_return_ms=249 mentions=[]
+run 3 exit=0 send_to_wait_return_ms=261 mentions=[]
+run 4 exit=0 send_to_wait_return_ms=274 mentions=[]
+run 5 exit=0 send_to_wait_return_ms=272 mentions=[]
+== reply cost alone (node start + HTTP), 3 runs
+reply_cli_ms=188
+reply_cli_ms=185
+reply_cli_ms=185

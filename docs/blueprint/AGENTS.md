@@ -1,0 +1,51 @@
+# Pastor: instructions for agents
+
+The design is in `docs/blueprint/`: `flows.json` is the map, `flows.html` shows it, `BLUEPRINT.md` explains it, `PLAN.md` gives the phases and who builds what. `tools/flows/` is a copy of the flows scripts once approved; update it by copying again.
+
+## Before you change a file
+
+Run `python3 -I tools/flows/flows.py brief docs/blueprint/flows.json <file>`. It shows the component, its front door, its rules, the flows through it, and the decisions already taken. Follow those decisions and cite their id.
+
+## Where code goes
+
+| To add | Put it in | Copy |
+|---|---|---|
+| A call to the Board server | `src/boardlink` | none yet: the first one sets the pattern |
+| A reaction to a Board event | `src/hub/board` (follower) | `src/hub/board/__init__.py` |
+| A receipt, routing or read rule | `src/hub/delivery` | `src/hub/delivery/receipts.py` |
+| A decision mode or rule | `src/hub/decisions` | `src/hub/decisions/rules.py` |
+| A wake path for a harness | `src/local/wake` | `src/local/hooks/rewake.sh` |
+| A schema for a message or tool | `src/contract/schemas` with a fixture | `src/contract/fixtures` |
+| A test | `src/tests` | `src/tests/test_flow_hosted.py` |
+
+A change that fits no row is a design change: record it with `flows.py decide` before the code.
+
+A test exists only for behavior a user or caller can observe, and the map names it: an edge case, a failure, an outcome, or a chart walk.
+
+## The one way
+
+| Concern | Mechanism | Held by |
+|---|---|---|
+| Who is calling | m-identity in `src/hub/api` | policy critical-identified in `conform` |
+| Board threads, messages, tasks | `src/boardlink` only | `boundaries`: no other component calls the Board server |
+| Reacting to Board | the follower's cursor | `src/tests/test_follower.py` replay test |
+| Owner veto | m-veto in `src/hub/decisions` | policy plans-vetoable in `conform` |
+| Data access | `src/hub/db` | `boundaries`: only `db` imports `sqlite3` |
+| Errors | `PastorError` from `src/contract` | contract tests |
+
+## Checks
+
+`python3 -I tools/flows/flows.py gate docs/blueprint/flows.json` runs them all, and the pre-push hook and CI run the same command.
+
+- `check`: a file in no component or two, a goal with no flow, a flow with phases and no chart, a critical flow still a stub.
+- `boundaries`: an import the map forbids between areas, past a component's entry, or of a package outside its owner.
+- `conform`: a write outside a store's owner, a status set outside its chart, a file outside its layout place, a test the map does not name, contract drift.
+- `python3 -m unittest discover -s src/tests` and `board conformance` against the team's Board server.
+
+When one fails, fix the code, or change the map with `flows.py decide`. Do not push with `--no-verify`.
+
+## The map
+
+Change it only through its commands: `decide`, `learn`, `built`, `contract`. When you build a step, record its function with `flows.py built <map> <flow> <step> <file#symbol>`. Picking up work: run `flows.py status` and do its first step.
+
+When the user corrects you, add a guard that fails on the mistake, prove it fires, and record it with `flows.py learn`.
