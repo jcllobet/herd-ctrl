@@ -15,3 +15,19 @@ services:
     envVars:
       - key: TASKBOARD_TOKEN
         generateValue: true
+  - type: web
+    name: pastor-hub
+    runtime: python
+    region: frankfurt
+    plan: 0.5c-512mb
+    numInstances: 1
+    rootDir: src
+    buildCommand: pip install .
+    startCommand: python3 main.py serve --db /var/data/pastor.sqlite3 --bind 0.0.0.0 --port "$PORT" --bootstrap-owner-tokens /var/data/owner-tokens.json
+    disk:
+      name: pastor-hub-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PASTOR_OWNERS
+        value: jesus,jan

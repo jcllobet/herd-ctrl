@@ -7,4 +7,6 @@
 - [Connect a worker to the shared Render board](taskboard/README.md#connect-to-the-shared-render-board)
 - [Manage the Render deployment](taskboard/README.md#manage-the-render-deployment)
 
+[Pastor](src/README.md) · messages, shared tasks, and conflict settling between two people's Codex and Claude Code agents
+
 The local Vercel Board research workspace is in `taskboard/research/vercels-board/`.
