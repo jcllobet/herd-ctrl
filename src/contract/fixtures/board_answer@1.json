@@ -1,0 +1,17 @@
+{
+  "valid": [
+    {
+      "request": 7,
+      "text": "Use en-GB."
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.request",
+      "value": {
+        "request": 0,
+        "text": "Use en-GB."
+      }
+    }
+  ]
+}
