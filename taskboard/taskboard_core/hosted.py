@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -14,15 +15,17 @@ import jwt
 from .github import GitHubApp
 from .remote import ACTIONS
 from .store import Board, BoardError, positive_integer
+from .web import FILES, board_api, redirect, reply, static
 
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
+BOARD_PAGE = re.compile(r"/boards/([1-9][0-9]{0,18})(/.*)?")
 DEFAULT_JWT_MINUTES = 12 * 60
 
 
 class RepositoryBoards:
     def __init__(self, database, origin, key, github, legacy_repo=None, bridges=None, slack=None,
-                 jwt_minutes=DEFAULT_JWT_MINUTES):
+                 jwt_minutes=DEFAULT_JWT_MINUTES, viewer=None):
         self.database = Path(database).resolve()
         self.directory = self.database.parent / (self.database.name + ".repos")
         self.directory.mkdir(mode=0o700, exist_ok=True)
@@ -34,6 +37,9 @@ class RepositoryBoards:
         self.jwt_seconds = 60 * positive_integer(jwt_minutes, "TASKBOARD_JWT_TTL_MINUTES")
         self.key, self.github = key, github
         self.legacy_repo, self.bridges, self.slack = legacy_repo, bridges or {}, slack or {}
+        if viewer is not None and (":" not in viewer or not viewer.split(":", 1)[1]):
+            raise ValueError("TASKBOARD_VIEWER must be USER:PASSWORD")
+        self.viewer = "Basic " + base64.b64encode(viewer.encode()).decode() if viewer else None
         with self.sessions() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS sessions(
                 hash TEXT PRIMARY KEY, uid INTEGER NOT NULL, repo TEXT NOT NULL, rid INTEGER NOT NULL,
@@ -48,7 +54,8 @@ class RepositoryBoards:
             return cls(database, env["TASKBOARD_ORIGIN"], env["TASKBOARD_JWT_SECRET"], app,
                        int(env.get("TASKBOARD_LEGACY_REPO_ID", 0)), json.loads(env.get("TASKBOARD_BRIDGES", "{}")),
                        json.loads(env.get("TASKBOARD_REPO_WEBHOOKS", "{}")),
-                       jwt_minutes=int(env.get("TASKBOARD_JWT_TTL_MINUTES", DEFAULT_JWT_MINUTES)))
+                       jwt_minutes=int(env.get("TASKBOARD_JWT_TTL_MINUTES", DEFAULT_JWT_MINUTES)),
+                       viewer=env.get("TASKBOARD_VIEWER") or None)
         except (KeyError, ValueError) as exc:
             raise BoardError("invalid_input", "invalid hosted configuration; check the repository board settings") from exc
 
@@ -149,6 +156,36 @@ class RepositoryBoards:
             raise BoardError("not_found", "unknown repository board operation")
         rid = int(match[1])
         return partial(self.operation, rid, self.authorize(rid, token), match[2])
+
+    def web(self, method, path, query, headers, read_body):
+        """Serve the read-only browser viewer behind the shared TASKBOARD_VIEWER password.
+
+        Return None for API and auth paths, or for every path when no viewer password is set.
+        Only boards that already exist are shown, so a viewer request never creates a database.
+        """
+        if self.viewer is None:
+            return None
+        if path == "/" and method == "GET":
+            return redirect(f"/boards/{self.legacy_repo}/") if self.legacy_repo else None
+        match = BOARD_PAGE.fullmatch(path)
+        if not match or (match[2] or "").startswith("/v1/"):
+            return None
+        if not secrets.compare_digest(headers.get("Authorization", "").encode(), self.viewer.encode()):
+            return reply(401, {"error": "unauthorized", "message": "sign in to view the board"},
+                         [("WWW-Authenticate", 'Basic realm="taskboard", charset="UTF-8"')])
+        rid = int(match[1])
+        board = self.board(rid)
+        if rid != self.legacy_repo and not Path(board.db).is_file():
+            return reply(404, {"error": "not_found", "message": f"no board for repository {rid}"})
+        if match[2] is None:
+            return redirect(f"/boards/{rid}/")
+        rest = match[2][1:]
+        if method == "GET" and rest in FILES:
+            return static(rest)
+        if method != "GET":
+            return reply(405, {"error": "read_only", "message": "the hosted viewer is read-only; use the taskboard CLI"})
+        about = {"name": f"repo {rid}", "at": self.origin.removeprefix("https://"), "readonly": True}
+        return board_api(rest, method, headers, read_body, lambda name, **params: getattr(board, name)(**params), about)
 
     def operation(self, rid, principal, action, /, **params):
         if principal["kind"] != "bridge":

@@ -297,6 +297,20 @@ class Board:
             notes.append(entry)
         return {"needs": needs, "notes": notes}
 
+    def snapshot(self):
+        """Return every task in ID order with prerequisite IDs and notes, read in one transaction.
+
+        This is list() plus each task's history, for viewers that render the whole board.
+        """
+        with self.transaction(write=False) as db:
+            rows = db.execute(f"SELECT t.*, ({READY}) AS ready FROM board_tasks t ORDER BY id", {"now": now_ms()})
+            tasks = []
+            for row in rows.fetchall():
+                history = self._history(db, row["id"])
+                tasks.append({**self._public_task(db, row), "ready": bool(row["ready"]),
+                              "needs": [need["id"] for need in history["needs"]], "notes": history["notes"]})
+            return tasks
+
     def show(self, task):
         """Return one snapshot for task by ID, including readiness, prerequisites
         with their current states, and notes in insertion order.

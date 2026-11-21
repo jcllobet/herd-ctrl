@@ -6,7 +6,7 @@ services:
     plan: 0.5c-512mb
     numInstances: 1
     rootDir: taskboard
-    buildCommand: pip install ".[hosted]"
+    buildCommand: pip install -e ".[hosted]"
     startCommand: taskboard --db /var/data/board.sqlite3 serve --repo-auth --bind 0.0.0.0 --port "$PORT"
     disk:
       name: taskboard-data
@@ -22,4 +22,6 @@ services:
       - key: TASKBOARD_CLIENT_ID
         sync: false
       - key: TASKBOARD_CLIENT_SECRET
+        sync: false
+      - key: TASKBOARD_VIEWER
         sync: false
