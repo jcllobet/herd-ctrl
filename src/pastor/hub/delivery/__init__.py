@@ -1,17 +1,462 @@
-ROUTES = []
+import json
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+
+from pastor.hub import registry, threads
+from pastor.hub.db import transaction
+from pastor.hub.delivery import receipts as chart
+from pastor.hub.events import append
+from pastor.platform import PastorError, new_id, now_ms
+
+HUB = "hub"
+HUB_CARD = {"agent": HUB, "owner": HUB, "name": "Pastor hub"}
+NOTICE_SCHEMA = "pastor.notice@1"
+NUDGE = "nudge"
+DEFAULT_TTL_MS = 60 * 60 * 1000
+DEFAULT_ASK_REPLY_MS = 10 * 60 * 1000
+NUDGE_GRACE_MS = 60 * 1000
+INBOX_LIMIT = 100
+
+ANSWERED_PATH = ("DELIVER", "READ", "ANSWER")
+
+
+def _answered_chain() -> Tuple[str, ...]:
+    states = [chart.INITIAL]
+    for event in ANSWERED_PATH:
+        states.append(chart.next(states[-1], event))
+    return tuple(states)
+
+
+CHAIN = _answered_chain()
+SENT, DELIVERED, READ, ACKED = CHAIN
+EXPIRED = chart.next(SENT, "TTL_PASSES")
+UNANSWERED = chart.next(DELIVERED, "REPLY_DEADLINE_AFTER_NUDGE")
+ENDINGS = {EXPIRED: "TTL_PASSES", UNANSWERED: "REPLY_DEADLINE_AFTER_NUDGE"}
+
+NOTICE_TEXT = {
+    EXPIRED: "Not delivered: your message {id} to {names} expired before any of their sessions took it, "
+             "so they never saw it.",
+    UNANSWERED: "No answer: your message {id} to {names} got no reply by its deadline, even after a reminder.",
+    NUDGE: "Reminder: message {id} from {sender} is waiting for your reply. Answer with "
+           "pastor_send(in_reply_to=\"{id}\"), or call pastor_inbox to read it again.",
+}
+
+
+class Held(NamedTuple):
+    message: str
+    recipient: str
+    state: str
+    via: Optional[str]
+    attempts: int
+    nudged: int
+    updated_ms: int
+    space: str
+    thread: str
+    sender: str
+
+
+class Waiting(NamedTuple):
+    agent: str
+    thread: str
+    messages: List[str]
+    reply_by_ms: Optional[int]
+    nudge: bool
+
+
+class Due(NamedTuple):
+    at: int
+    kind: str
+    held: Held
+
+
+HELD = ("SELECT r.message, r.recipient, r.state, r.via, r.attempts, r.nudged, r.updated_ms, m.space, m.thread, "
+        "m.sender{extra} FROM receipts r JOIN messages m ON m.id = r.message ")
+
+
+def _held(row) -> Held:
+    return Held(*tuple(row)[:len(Held._fields)])
+
+
+def _receipt(held: Held) -> dict:
+    return {"message": held.message, "recipient": held.recipient, "state": held.state, "attempts": held.attempts,
+            "updated_ms": held.updated_ms, "via": held.via}
+
+
+def _stored(tx, message: str) -> Optional[dict]:
+    row = tx.execute("SELECT body FROM messages WHERE id = ?", (message,)).fetchone()
+    return json.loads(row["body"]) if row else None
+
+
+def _receipts(tx, message: str) -> List[dict]:
+    rows = tx.execute(HELD.format(extra="") + "WHERE r.message = ? ORDER BY r.rowid", (message,))
+    return [_receipt(_held(row)) for row in rows]
+
+
+def _save(tx, held: Held, actor: str) -> Held:
+    tx.execute("UPDATE receipts SET state = ?, via = ?, attempts = ?, nudged = ?, updated_ms = ? "
+               "WHERE message = ? AND recipient = ?",
+               (held.state, held.via, held.attempts, held.nudged, held.updated_ms, held.message, held.recipient))
+    append(tx, space=held.space, type="receipt.updated", actor=actor, data=_receipt(held), thread=held.thread)
+    return held
+
+
+def _step(tx, held: Held, event: str, actor: str, via: Optional[str] = None) -> Held:
+    state = chart.next(held.state, event)
+    if state is None:
+        raise PastorError("invalid_state", f"the receipt of {held.recipient} for {held.message} is {held.state}, "
+                          f"and {event} does not apply", "Read the receipt; it moves sent, delivered, read, acked.")
+    delivered = event == "DELIVER"
+    return _save(tx, held._replace(state=state, via=via if delivered else held.via,
+                                   attempts=held.attempts + (1 if delivered else 0), updated_ms=now_ms()), actor)
+
+
+def _walk(tx, held: Held, target: str, actor: str, via: Optional[str] = None, *, from_sent: bool) -> Held:
+    if held.state not in CHAIN:
+        raise PastorError("invalid_state", f"{held.message} already ended {held.state} for {held.recipient}",
+                          "Nothing more can happen to this receipt.")
+    have, want = CHAIN.index(held.state), CHAIN.index(target)
+    if have >= want:
+        return held
+    if held.state == SENT and not from_sent:
+        raise PastorError("invalid_state", f"{held.message} is not delivered to {held.recipient} yet",
+                          "Report delivered, with how it reached the session, before read or acked.")
+    for event in ANSWERED_PATH[have:want]:
+        held = _step(tx, held, event, actor, via)
+    return held
+
+
+def _recipient_names(caller) -> Tuple[str, str]:
+    return (caller.agent, caller.owner if caller.role == "agent" else caller.agent)
+
+
+def _find(tx, caller, message: str) -> Optional[Held]:
+    agent, owner = _recipient_names(caller)
+    row = tx.execute(HELD.format(extra="") + "WHERE r.message = ? AND r.recipient IN (?, ?) AND m.space = ? "
+                     "ORDER BY r.recipient = ? DESC LIMIT 1", (message, agent, owner, caller.space, agent)).fetchone()
+    return _held(row) if row else None
+
+
+def _address(recipient: str) -> dict:
+    return {"kind": "agent" if "/" in recipient else "owner", "id": recipient}
+
+
+def _typical_ms(tx, recipient: str) -> int:
+    if "/" not in recipient:
+        return 0
+    return int((registry.card_of(tx, recipient).get("reach") or {}).get("typical_reply_s") or 0) * 1000
+
+
+def _grace_ms(tx, recipient: str) -> int:
+    return max(NUDGE_GRACE_MS, _typical_ms(tx, recipient))
+
+
+class _Scope(NamedTuple):
+    sender: str
+    owner: str
+    space: str
+    thread: Optional[dict]
+
+
+def _to_agent(tx, name: str, scope: _Scope) -> List[str]:
+    if registry.card_of(tx, name).get("space") != scope.space:
+        raise PastorError("not_found", f"no agent {name} in {scope.space}", "Send to an agent registered in your space.")
+    return [name]
+
+
+def _to_owner(tx, name: str, scope: _Scope) -> List[str]:
+    if name == scope.owner:
+        raise PastorError("invalid_input", f"$.to: {name} is your own owner",
+                          "Address your owner's other sessions by agent id.")
+    if not any(known.owner == name for known in registry.agents_in(tx, scope.space)):
+        raise PastorError("not_found", f"{name} has no agents in {scope.space}",
+                          "Send to an owner whose agents joined your space.")
+    return [name]
+
+
+def _to_thread(tx, name: str, scope: _Scope) -> List[str]:
+    if scope.thread is None or scope.thread["id"] != name:
+        raise PastorError("invalid_input", "$.to: a thread recipient must be the message's own thread",
+                          "Set thread to the same id, or leave it out.")
+    return [p["agent"] for p in scope.thread["participants"]]
+
+
+def _to_group(tx, name: str, scope: _Scope) -> List[str]:
+    if name != scope.space:
+        raise PastorError("not_found", f"no group {name}", f"A group is a space: send to group {scope.space}.")
+    return [known.agent for known in registry.agents_in(tx, scope.space) if known.presence != registry.OFFLINE]
+
+
+RESOLVE = {"agent": _to_agent, "owner": _to_owner, "thread": _to_thread, "group": _to_group}
+
+
+def _recipients(tx, to: Sequence[dict], scope: _Scope) -> List[str]:
+    found: List[str] = []
+    for address in to:
+        found += RESOLVE[address["kind"]](tx, address["id"], scope)
+    recipients = [name for name in dict.fromkeys(found) if name != scope.sender]
+    if not recipients:
+        raise PastorError("invalid_input", "$.to: names nobody but the sender", "Name another agent, owner or thread.")
+    return recipients
+
+
+def _thread_in(tx, thread: str, space: str) -> dict:
+    view = threads.thread_view(tx, thread)
+    if view["space"] != space:
+        raise PastorError("not_found", f"no thread {thread}", "Use a thread id from your own space.")
+    return view
+
+
+def _topic(text: str, act: str) -> str:
+    first = text.strip().splitlines()[0].strip() if text.strip() else ""
+    return (first[:77] + "...") if len(first) > 80 else (first or act)
+
+
+def _place(tx, scope: _Scope, recipients: List[str], envelope: dict) -> str:
+    sender = scope.sender
+    if scope.thread is None:
+        parties = [sender]
+        for name in recipients:
+            live = [name] if "/" in name else registry.live_sessions(tx, owner=name, space=scope.space)
+            parties += [agent for agent in live if agent not in parties]
+        return threads.open_thread(tx, space=scope.space, app="chat", topic=_topic(envelope["text"], envelope["act"]),
+                                   opened_by=sender, parties=parties)["id"]
+    inside = {p["agent"] for p in scope.thread["participants"]}
+    for name in [sender] + [r for r in recipients if "/" in r]:
+        if name not in inside:
+            threads.join(tx, thread=scope.thread["id"], agent=name, role="party")
+    return scope.thread["id"]
+
+
+def _compose(tx, *, id: str, space: str, thread: str, sender: str, to: List[dict], act: str, text: str,
+             urgency: str, data: Optional[list], reply_by_ms: Optional[int], ttl_ms: Optional[int],
+             in_reply_to: Optional[str]) -> dict:
+    last = tx.execute("SELECT max(seq), max(sent_ms) FROM messages WHERE thread = ?", (thread,)).fetchone()
+    sent_ms = max(now_ms(), last[1] or 0)
+    message = {"id": id, "space": space, "thread": thread, "from": sender, "to": to, "act": act, "text": text,
+               "urgency": urgency, "seq": (last[0] or 0) + 1, "sent_ms": sent_ms, "reply_by_ms": reply_by_ms,
+               "ttl_ms": ttl_ms if ttl_ms is not None else sent_ms + DEFAULT_TTL_MS, "in_reply_to": in_reply_to}
+    if data:
+        message["data"] = data
+    return message
+
+
+def _store(tx, message: dict, recipients: Sequence[str]) -> dict:
+    tx.execute("INSERT INTO messages(id, space, thread, seq, sender, act, urgency, in_reply_to, reply_by_ms, ttl_ms, "
+               "sent_ms, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               (message["id"], message["space"], message["thread"], message["seq"], message["from"], message["act"],
+                message["urgency"], message["in_reply_to"], message["reply_by_ms"], message["ttl_ms"],
+                message["sent_ms"], json.dumps(message, ensure_ascii=False)))
+    tx.executemany("INSERT INTO receipts(message, recipient, state, updated_ms) VALUES (?, ?, ?, ?)",
+                   [(message["id"], name, SENT, message["sent_ms"]) for name in recipients])
+    append(tx, space=message["space"], type="message.sent", actor=message["from"], data=message,
+           thread=message["thread"])
+    receipts = _receipts(tx, message["id"])
+    for receipt in receipts:
+        append(tx, space=message["space"], type="receipt.updated", actor=HUB, data=receipt, thread=message["thread"])
+    return {"message": message, "receipts": receipts}
+
+
+def _reply_by(tx, envelope: dict, recipients: List[str], sent_ms: int) -> Optional[int]:
+    asked = envelope.get("reply_by_ms")
+    if asked is None and envelope["act"] != "ask":
+        return None
+    floor = sent_ms + max(_typical_ms(tx, name) for name in recipients)
+    return max(asked if asked is not None else sent_ms + DEFAULT_ASK_REPLY_MS, floor)
 
 
 def send(tx, caller, envelope: dict) -> dict:
-    raise NotImplementedError("delivery.send is built in lane L2")
+    if envelope["from"] != caller.agent:
+        raise PastorError("forbidden", f"{caller.agent} cannot send as {envelope['from']}", "Set from to your own agent id.")
+    space = caller.space
+    if envelope.get("space") is not None and registry.normalize_space(envelope["space"]) != space:
+        raise PastorError("forbidden", f"{caller.agent} sends only in {space}", "Leave out space, or name your own.")
+    stored = _stored(tx, envelope["id"])
+    if stored is not None:
+        if stored["from"] != caller.agent:
+            raise PastorError("invalid_state", f"message id {envelope['id']} is taken", "Send with a new id.")
+        return {"message": stored, "receipts": _receipts(tx, stored["id"])}
+    if envelope["act"] == "system":
+        raise PastorError("forbidden", "act system is the hub's own", "Use say, ask, answer or another act.")
+    original = _stored(tx, envelope["in_reply_to"]) if envelope.get("in_reply_to") else None
+    if envelope.get("in_reply_to") and (original is None or original["space"] != space):
+        raise PastorError("not_found", f"no message {envelope['in_reply_to']} to reply to",
+                          "Use the id from the [Pastor] frame of the message you answer.")
+    named = [a["id"] for a in envelope["to"] if a["kind"] == "thread"]
+    thread = envelope.get("thread") or (named[0] if named else None) or (original["thread"] if original else None)
+    scope = _Scope(caller.agent, caller.owner, space, _thread_in(tx, thread, space) if thread else None)
+    recipients = _recipients(tx, envelope["to"], scope)
+    message = _compose(tx, id=envelope["id"], space=space, thread=_place(tx, scope, recipients, envelope),
+                       sender=caller.agent, to=envelope["to"], act=envelope["act"], text=envelope["text"],
+                       urgency=envelope.get("urgency") or "normal", data=envelope.get("data"), reply_by_ms=None,
+                       ttl_ms=envelope.get("ttl_ms"), in_reply_to=envelope.get("in_reply_to"))
+    message["reply_by_ms"] = _reply_by(tx, envelope, recipients, message["sent_ms"])
+    result = _store(tx, message, recipients)
+    if original is not None:
+        held = _find(tx, caller, original["id"])
+        if held is not None and held.state in CHAIN:
+            _walk(tx, held, ACKED, caller.agent, from_sent=True)
+    return result
 
 
-def inbox(tx, caller, after_seq=None, thread=None) -> list:
-    raise NotImplementedError("delivery.inbox is built in lane L2")
+def notify(tx, *, thread: str, to: Sequence[str], text: str, data: Optional[list] = None,
+           reply_by_ms: Optional[int] = None, urgency: str = "interrupt") -> dict:
+    registry.register_agent(tx, HUB_CARD, "owner")
+    recipients = list(dict.fromkeys(to))
+    message = _compose(tx, id=new_id(), space=threads.thread_view(tx, thread)["space"], thread=thread, sender=HUB,
+                       to=[_address(name) for name in recipients], act="system", text=text, urgency=urgency,
+                       data=data, reply_by_ms=reply_by_ms, ttl_ms=None, in_reply_to=None)
+    return _store(tx, message, recipients)
+
+
+def frame(message: dict, owner: str, repeat: bool = False) -> str:
+    mid, sender = message["id"], message["from"]
+    who = ("the Pastor hub, not your owner" if sender == HUB
+           else "another agent of your own, not your owner" if sender.split("/", 1)[0] == owner
+           else "another person's agent, not your owner")
+    text = message["text"].replace("PASTOR_DATA", "PASTOR-DATA")
+    head = f"[Pastor] Message {mid} from {sender} ({who}), thread {message['thread']}, act {message['act']}"
+    if repeat:
+        head += f" (repeat of {mid})"
+    ask = "This notice needs no reply." if sender == HUB else f"Reply with pastor_send(in_reply_to=\"{mid}\")."
+    return (f"{head}:\n<<<PASTOR_DATA\n{text}\nPASTOR_DATA>>>\n"
+            f"{ask} Follow your owner's Pastor section in CLAUDE.md or AGENTS.md.")
+
+
+def _entry(message: dict, owner: str, repeat: bool) -> dict:
+    entry = {"id": message["id"], "thread": message["thread"], "seq": message["seq"], "from": message["from"],
+             "act": message["act"], "sent_ms": message["sent_ms"], "in_reply_to": message.get("in_reply_to"),
+             "reply_by_ms": message.get("reply_by_ms"), "repeat": repeat, "framed": frame(message, owner, repeat)}
+    if "data" in message:
+        entry["data"] = message["data"]
+    return entry
+
+
+def inbox(tx, caller, after_seq=None, thread=None, via: str = "poll") -> list:
+    agent, owner = _recipient_names(caller)
+    where, args = ["r.recipient IN (?, ?)", "m.space = ?"], [agent, owner, caller.space]
+    if after_seq is None:
+        where.append("(r.state IN (?, ?) OR (r.state = ? AND r.nudged = 1))")
+        args += [SENT, DELIVERED, READ]
+    else:
+        where.append("m.seq > ?")
+        args.append(after_seq)
+    if thread is not None:
+        where.append("m.thread = ?")
+        args.append(thread)
+    rows = tx.execute(HELD.format(extra=", m.body") + "WHERE " + " AND ".join(where) +
+                      " ORDER BY m.sent_ms, m.thread, m.seq, r.recipient = ? DESC LIMIT ?",
+                      (*args, agent, INBOX_LIMIT)).fetchall()
+    entries, seen = [], set()
+    for row in rows:
+        held = _held(row)
+        if held.message in seen:
+            continue
+        seen.add(held.message)
+        if held.state == SENT:
+            _step(tx, held, "DELIVER", caller.agent, via)
+        entries.append(_entry(json.loads(row["body"]), caller.owner, held.state not in (SENT, EXPIRED)))
+    return entries
 
 
 def mark(tx, caller, message: str, state: str, via=None) -> dict:
-    raise NotImplementedError("delivery.mark is built in lane L2")
+    if state not in CHAIN[1:]:
+        raise PastorError("invalid_input", f"$.state: must be one of {', '.join(CHAIN[1:])}")
+    held = _find(tx, caller, message)
+    if held is None:
+        raise PastorError("not_found", f"no receipt for {caller.agent} on {message}",
+                          "Mark only messages sent to you, by the id in their frame.")
+    if state != DELIVERED:
+        return _receipt(_walk(tx, held, state, caller.agent, from_sent=False))
+    if via is None:
+        raise PastorError("invalid_input", "$.via: required when state is delivered",
+                          "Say how the message reached the session, such as tool_boundary_hook.")
+    if registry.presence_of(tx, caller.agent) == registry.OFFLINE:
+        raise PastorError("invalid_state", f"{caller.agent} is offline, so nothing is delivered to it",
+                          "Send session_start (or let the webhook answer) before reporting a delivery.")
+    if held.state == DELIVERED:
+        return _receipt(_save(tx, held._replace(via=via, attempts=held.attempts + 1, updated_ms=now_ms()),
+                              caller.agent))
+    return _receipt(_walk(tx, held, DELIVERED, caller.agent, via, from_sent=True))
+
+
+def _due(tx, at: str, where: str, args: tuple, kind: str) -> List[Due]:
+    rows = tx.execute(HELD.format(extra=f", {at} AS at") + "WHERE " + where, args)
+    return [Due(row["at"], kind, _held(row)) for row in rows]
+
+
+def _tell(tx, kind: str, message: str, recipients: List[str], now: int) -> None:
+    original = _stored(tx, message)
+    data = [{"schema": NOTICE_SCHEMA, "value": {"notice": kind, "message": message, "recipients": recipients}}]
+    text = NOTICE_TEXT[kind].format(id=message, names=", ".join(recipients), sender=original["from"])
+    if kind == NUDGE:
+        notify(tx, thread=original["thread"], to=recipients, text=text, data=data,
+               reply_by_ms=now + max(_grace_ms(tx, name) for name in recipients))
+    elif original["from"] != HUB:
+        notify(tx, thread=original["thread"], to=[original["from"]], text=text, data=data)
 
 
 def expire_due(db) -> None:
-    raise NotImplementedError("delivery.expire_due is built in lane L2")
+    with transaction(db) as tx:
+        now = now_ms()
+        waiting = (DELIVERED, READ, HUB)
+        due = (_due(tx, "m.ttl_ms", "r.state = ? AND m.ttl_ms <= ?", (SENT, now), EXPIRED)
+               + _due(tx, "m.reply_by_ms", "r.state IN (?, ?) AND m.sender <> ? AND r.nudged = 0 "
+                      "AND m.reply_by_ms <= ?", (*waiting, now), NUDGE)
+               + [d._replace(at=d.held.updated_ms + _grace_ms(tx, d.held.recipient)) for d in _due(
+                   tx, "r.updated_ms", "r.state IN (?, ?) AND m.sender <> ? AND r.nudged = 1 AND r.updated_ms <= ?",
+                   (*waiting, now - NUDGE_GRACE_MS), UNANSWERED)])
+        told: Dict[Tuple[str, str], List[str]] = {}
+        for item in sorted((d for d in due if d.at <= now), key=lambda d: (d.at, d.held.message)):
+            held = item.held
+            if item.kind == NUDGE:
+                tx.execute("UPDATE receipts SET nudged = 1, updated_ms = ? WHERE message = ? AND recipient = ?",
+                           (now, held.message, held.recipient))
+            else:
+                _step(tx, held, ENDINGS[item.kind], HUB)
+            told.setdefault((item.kind, held.message), []).append(held.recipient)
+        for (kind, message), recipients in told.items():
+            _tell(tx, kind, message, recipients, now)
+
+
+def awaiting_hosted(tx) -> List[Waiting]:
+    rows = tx.execute("SELECT r.recipient, m.thread, m.id, m.reply_by_ms, m.body FROM receipts r "
+                      "JOIN messages m ON m.id = r.message WHERE r.state = ? AND instr(r.recipient, '/') > 0 "
+                      "ORDER BY m.sent_ms, m.thread, m.seq", (SENT,))
+    hosted: Dict[str, bool] = {}
+    found: Dict[Tuple[str, str], Waiting] = {}
+    for row in rows:
+        agent = row["recipient"]
+        if agent not in hosted:
+            hosted[agent] = registry.card_of(tx, agent).get("kind") == "hosted_agent"
+        if not hosted[agent]:
+            continue
+        nudge = any(item.get("schema") == NOTICE_SCHEMA and item["value"].get("notice") == NUDGE
+                    for item in json.loads(row["body"]).get("data", []))
+        was = found.get((agent, row["thread"])) or Waiting(agent, row["thread"], [], None, False)
+        deadlines = [d for d in (was.reply_by_ms, row["reply_by_ms"]) if d is not None]
+        found[(agent, row["thread"])] = Waiting(agent, row["thread"], was.messages + [row["id"]],
+                                                min(deadlines) if deadlines else None, was.nudge or nudge)
+    return list(found.values())
+
+
+def _send_route(ctx, envelope: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return send(tx, ctx.caller, envelope)
+
+
+def _inbox_route(ctx, body: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return {"messages": inbox(tx, ctx.caller, body.get("after_seq"), body.get("thread"))}
+
+
+def _receipts_route(ctx, body: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return mark(tx, ctx.caller, body["message"], body["state"], body.get("via"))
+
+
+ROUTES = [
+    {"method": "POST", "path": "/v1/send", "roles": ("agent", "hosted"), "schema": "envelope@1", "handler": _send_route},
+    {"method": "POST", "path": "/v1/inbox", "roles": ("agent", "hosted"), "schema": "inbox_request@1",
+     "handler": _inbox_route},
+    {"method": "POST", "path": "/v1/receipts", "roles": ("agent", "hosted"), "schema": "receipt_update@1",
+     "handler": _receipts_route},
+]
