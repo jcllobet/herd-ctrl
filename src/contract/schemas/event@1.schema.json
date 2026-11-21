@@ -72,7 +72,11 @@
         "task.part_handover",
         "escalation.decided_by_policy",
         "wake.sent",
-        "wake.failed"
+        "wake.failed",
+        "network.invited",
+        "network.joined",
+        "network.removed",
+        "network.access"
       ]
     },
     "actor": {

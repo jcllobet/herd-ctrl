@@ -1,7 +1,7 @@
 # Network
 
-TLC reached 10 states and 19 steps. The chart draws 9 states and 10 arrows.
-The chart does not draw 6 steps that stay in one chart state.
+TLC reached 32 states and 68 steps. The chart draws 9 states and 14 arrows.
+The chart does not draw 14 steps that stay in one chart state.
 
 ## OnlyMembersReachAgents breaks
 The shortest path has 6 steps:

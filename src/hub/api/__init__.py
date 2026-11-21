@@ -7,8 +7,8 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, O
 from urllib.parse import parse_qs, urlsplit
 
 from contract import SCHEMAS, parse
-from hub import (board, conflicts, decisions, delivery, events, mcp, registry, reports, tasks, threads,
-                        webhooks)
+from hub import (board, conflicts, decisions, delivery, events, mcp, network, registry, reports, tasks, threads,
+                 webhooks)
 from hub.db import transaction
 from contract.platform import PastorError, log_event
 
@@ -74,7 +74,7 @@ def component_routes() -> List[Tuple[str, List[dict]]]:
     return [("hub-api", ROUTES), ("registry", registry.ROUTES), ("threads", threads.ROUTES),
             ("delivery", delivery.ROUTES), ("decisions", decisions.ROUTES), ("tasks", tasks.ROUTES),
             ("conflicts", conflicts.ROUTES), ("webhooks", webhooks.ROUTES), ("remote-mcp", mcp.ROUTES),
-            ("board-bridge", board.ROUTES), ("reports", reports.ROUTES)]
+            ("board-bridge", board.ROUTES), ("reports", reports.ROUTES), ("network", network.ROUTES)]
 
 
 def component_ticks() -> List[Tuple[str, Callable[[Any], None]]]:
@@ -183,9 +183,13 @@ class _Handler(BaseHTTPRequestHandler):
             raise PastorError("unauthorized", "missing bearer token", "Send the header Authorization: Bearer <token>.")
         with transaction(self.server.db, write=False) as tx:
             caller = registry.authenticate(tx, token.strip())
+            member = caller is not None and network.member_of(tx, caller.owner)
         if caller is None:
             raise PastorError("unauthorized", "unknown token", "Use a token from pastor serve "
                               "--bootstrap-owner-tokens or from POST /v1/agents/register.")
+        if not member:
+            raise PastorError("forbidden", f"{caller.owner} is not a member of this network",
+                              "Ask a member to invite you, then join with GitHub on herdctrl.")
         return caller
 
     def _read_json(self) -> Any:
@@ -233,6 +237,8 @@ def _events(ctx: Context, request: _Handler) -> None:
     for event in events.stream(ctx.db, space, request.headers.get("Last-Event-ID"), server.ping_s, server.stop):
         if event is None:
             request.wfile.write(PING)
+        elif not delivery.may_stream(ctx.db, ctx.caller, event):
+            continue
         else:
             request.wfile.write(f"id: {event['id']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n".encode())
 

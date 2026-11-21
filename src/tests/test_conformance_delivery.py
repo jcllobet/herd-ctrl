@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from hub import delivery, registry
+from hub import delivery, network, registry
 from hub.db import open_db, transaction
 from contract.platform import PastorError, fake_clock, new_id
 from tests.models import checker
@@ -51,6 +51,7 @@ class World:
     @staticmethod
     def _join(tx, agent: str, owner: str, kind: str):
         role = "hosted" if kind == "hosted_agent" else "agent"
+        network.found(tx, owner)
         token = registry.register_agent(tx, {"agent": agent, "owner": owner, "space": "demo", "kind": kind}, role)
         return registry.authenticate(tx, token)
 

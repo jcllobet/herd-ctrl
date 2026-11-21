@@ -1,0 +1,196 @@
+import json
+from typing import Callable, Iterable, List, Optional
+
+from contract.platform import OWNER_NAME, PastorError, log_event, now_ms
+from hub import registry
+from hub.db import transaction
+from hub.events import append
+from hub.network import members as chart
+
+SPACE = "network"
+EVERY = "*"
+INVITE_MS = 7 * 24 * 60 * 60 * 1000
+Removed = Callable[[object, str], None]
+_on_removed: List[Removed] = []
+
+
+def owner_of(agent: str) -> str:
+    return agent.split("/", 1)[0]
+
+
+def _login(value: str) -> str:
+    login = value.strip().lower()
+    if not OWNER_NAME.match(login):
+        raise PastorError("invalid_input", f"$.login: {value!r} is not a login",
+                          "Send a GitHub login of lowercase letters, digits, - or _, at most 32 long.")
+    return login
+
+
+def _row(tx, login: str):
+    return tx.execute("SELECT state, expires_ms, since_ms FROM members WHERE login = ?", (login,)).fetchone()
+
+
+def state_of(tx, login: str) -> str:
+    row = _row(tx, login)
+    return row["state"] if row else chart.INITIAL
+
+
+def _move(tx, login: str, event: str, actor: str, expires_ms: Optional[int] = None) -> str:
+    state = state_of(tx, login)
+    moved = chart.next(state, event)
+    if moved is None:
+        raise PastorError("invalid_state", f"{login} is {state}, and {event.lower()} does not apply",
+                          "Read GET /v1/network for each person's state.")
+    now = now_ms()
+    tx.execute("INSERT INTO members(login, state, invited_by, expires_ms, since_ms, updated_ms) "
+               "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(login) DO UPDATE SET state = excluded.state, "
+               "invited_by = coalesce(excluded.invited_by, members.invited_by), expires_ms = excluded.expires_ms, "
+               "since_ms = excluded.since_ms, updated_ms = excluded.updated_ms",
+               (login, moved, actor if event == "INVITE" else None, expires_ms,
+                now if moved == "member" else None, now))
+    log_event("network.moved", login=login, was=state, state=moved, actor=actor)
+    return moved
+
+
+def member_of(tx, login: str) -> bool:
+    return state_of(tx, login) == "member"
+
+
+def can_read(tx, login: str, repo: str) -> bool:
+    return tx.execute("SELECT 1 FROM member_repos WHERE login = ? AND repo IN (?, ?)",
+                      (login, repo, EVERY)).fetchone() is not None
+
+
+def refusal(tx, logins: Iterable[str], repo: str, sent_ms: Optional[int] = None) -> Optional[str]:
+    for login in dict.fromkeys(logins):
+        row = _row(tx, login)
+        state = row["state"] if row else chart.INITIAL
+        if state == "removed" or (state == "member" and sent_ms is not None and sent_ms < row["since_ms"]):
+            return f"{login} was removed from the network"
+        if state != "member":
+            return f"{login} is not a member of the network"
+        if not can_read(tx, login, repo):
+            return f"{login} cannot read {repo}"
+    return None
+
+
+def found(tx, login: str) -> None:
+    if state_of(tx, login) == chart.INITIAL:
+        _move(tx, login, "FOUND", "hub")
+        tx.execute("INSERT INTO member_repos(login, repo) VALUES (?, ?)", (login, EVERY))
+
+
+def invite(tx, by: str, login: str) -> dict:
+    login = _login(login)
+    expires_ms = now_ms() + INVITE_MS
+    state = _move(tx, login, "INVITE", by, expires_ms)
+    append(tx, space=SPACE, type="network.invited", actor=by,
+           data={"login": login, "state": state, "by": by, "expires_ms": expires_ms})
+    return {"login": login, "state": state, "expires_ms": expires_ms}
+
+
+def join(tx, login: str, actor: str) -> dict:
+    login = _login(login)
+    row = _row(tx, login)
+    if row is None or row["state"] != "invited" or row["expires_ms"] <= now_ms():
+        raise PastorError("forbidden", f"{login} has no open invite to this network",
+                          "Ask a member to invite this GitHub login; an invite lasts 7 days.")
+    state = _move(tx, login, "ACCEPT", actor)
+    token = registry.register_agent(tx, {"agent": login, "owner": login, "kind": "human", "name": login}, "owner")
+    append(tx, space=SPACE, type="network.joined", actor=actor, data={"login": login, "state": state})
+    return {"login": login, "state": state, "token": token}
+
+
+def remove(tx, by: str, login: str) -> dict:
+    login = _login(login)
+    others = tx.execute("SELECT count(*) FROM members WHERE state = 'member' AND login <> ?", (login,)).fetchone()[0]
+    if member_of(tx, login) and not others:
+        raise PastorError("invalid_state", f"{login} is the last member of the network",
+                          "Invite someone else first; a network keeps at least one member.")
+    state = _move(tx, login, "REMOVE", by)
+    agents = registry.revoke(tx, login)
+    tx.execute("DELETE FROM member_repos WHERE login = ?", (login,))
+    for watcher in _on_removed:
+        watcher(tx, login)
+    append(tx, space=SPACE, type="network.removed", actor=by,
+           data={"login": login, "state": state, "by": by, "agents": agents})
+    return {"login": login, "state": state, "agents": agents}
+
+
+def set_repos(tx, login: str, repos: Iterable[str], actor: str) -> dict:
+    login = _login(login)
+    state = state_of(tx, login)
+    if state not in ("invited", "member"):
+        raise PastorError("invalid_state", f"{login} is {state}, so it has no repository access to set",
+                          "Post access for a person who is invited or a member.")
+    wanted = sorted({repo if repo == EVERY else registry.normalize_space(repo) for repo in repos} - {""})
+    tx.execute("DELETE FROM member_repos WHERE login = ?", (login,))
+    tx.executemany("INSERT INTO member_repos(login, repo) VALUES (?, ?)", [(login, repo) for repo in wanted])
+    append(tx, space=SPACE, type="network.access", actor=actor, data={"login": login, "repos": wanted})
+    return {"login": login, "repos": wanted}
+
+
+def on_removed(watcher: Removed) -> None:
+    _on_removed.append(watcher)
+
+
+def listing(tx) -> List[dict]:
+    repos: dict = {}
+    for row in tx.execute("SELECT login, repo FROM member_repos ORDER BY login, repo"):
+        repos.setdefault(row["login"], []).append(row["repo"])
+    agents: dict = {}
+    for row in tx.execute("SELECT id, owner, card FROM agents WHERE role IN ('agent', 'hosted') AND revoked_ms IS NULL "
+                          "ORDER BY id"):
+        agents.setdefault(row["owner"], []).append({"handle": row["id"],
+                                                    "harness": json.loads(row["card"]).get("harness")})
+    return [{"login": row["login"], "state": row["state"], "agents": agents.get(row["login"], []),
+             "repos": repos.get(row["login"], [])}
+            for row in tx.execute("SELECT login, state FROM members ORDER BY login")]
+
+
+def _check_register(tx, card: dict) -> None:
+    reason = refusal(tx, [card["owner"]], card["space"])
+    if reason:
+        raise PastorError("forbidden", f"cannot register {card['agent']}: {reason}",
+                          "Register agents only in repositories you can read on GitHub.")
+
+
+def _invite_route(ctx, body: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return invite(tx, ctx.caller.owner, body["login"])
+
+
+def _remove_route(ctx, body: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return remove(tx, ctx.caller.owner, body["login"])
+
+
+def _join_route(ctx, body: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return join(tx, body["login"], ctx.caller.agent)
+
+
+def _access_route(ctx, body: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return set_repos(tx, body["login"], body["repos"], ctx.caller.agent)
+
+
+def _network_route(ctx, _body) -> List[dict]:
+    with transaction(ctx.db, write=False) as tx:
+        return listing(tx)
+
+
+ROUTES = [
+    {"method": "POST", "path": "/v1/network/invite", "roles": ("owner",), "schema": "network_login@1",
+     "handler": _invite_route},
+    {"method": "POST", "path": "/v1/network/remove", "roles": ("owner",), "schema": "network_login@1",
+     "handler": _remove_route},
+    {"method": "POST", "path": "/v1/network/join", "roles": ("frontend",), "schema": "network_login@1",
+     "handler": _join_route},
+    {"method": "POST", "path": "/v1/network/access", "roles": ("frontend",), "schema": "network_access@1",
+     "handler": _access_route},
+    {"method": "GET", "path": "/v1/network", "roles": ("owner", "frontend", "agent", "hosted"),
+     "handler": _network_route},
+]
+
+registry.register_rule(_check_register)

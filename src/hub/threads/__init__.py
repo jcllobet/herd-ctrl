@@ -2,7 +2,7 @@ import json
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence
 
 from contract import SCHEMAS, Decision, DecisionRecord, Thread
-from hub import registry
+from hub import network, registry
 from hub.db import transaction
 from hub.events import append
 from contract.platform import PastorError, new_id, now_ms
@@ -126,6 +126,12 @@ def open_with(tx, caller, *, app: str, topic: str, names: Sequence[str]) -> Thre
     if len(parties) < 2:
         raise PastorError("invalid_input", "$.with: a thread needs two agents, counting an agent caller",
                           "Name a teammate's agent or owner.")
+    known = {found.agent for found in registry.agents_in(tx, space)}
+    for party in (party for party in parties if party in known):
+        reason = network.refusal(tx, [caller.owner, network.owner_of(party)], space)
+        if reason:
+            raise PastorError("forbidden", f"cannot open a thread with {party}: {reason}",
+                              "Open it with someone who can read this repository, or ask an owner to fix access.")
     return open_thread(tx, space=space, app=app, topic=topic, opened_by=caller.agent, parties=parties)
 
 

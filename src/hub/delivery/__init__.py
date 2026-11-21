@@ -1,11 +1,11 @@
 import json
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from hub import registry, threads
+from hub import network, registry, threads
 from hub.db import transaction
 from hub.delivery import receipts as chart
 from hub.events import append
-from contract.platform import PastorError, new_id, now_ms
+from contract.platform import PastorError, log_event, new_id, now_ms
 
 HUB = "hub"
 HUB_CARD = {"agent": HUB, "owner": HUB, "name": "Pastor hub"}
@@ -30,12 +30,14 @@ CHAIN = _answered_chain()
 SENT, DELIVERED, READ, ACKED = CHAIN
 EXPIRED = chart.next(SENT, "TTL_PASSES")
 UNANSWERED = chart.next(DELIVERED, "REPLY_DEADLINE_AFTER_NUDGE")
+DROPPED = chart.next(SENT, "DROP")
 ENDINGS = {EXPIRED: "TTL_PASSES", UNANSWERED: "REPLY_DEADLINE_AFTER_NUDGE"}
 
 NOTICE_TEXT = {
     EXPIRED: "Not delivered: your message {id} to {names} expired before any of their sessions took it, "
              "so they never saw it.",
     UNANSWERED: "No answer: your message {id} to {names} got no reply by its deadline, even after a reminder.",
+    DROPPED: "Not delivered: your message {id} to {names} was dropped because {reason}.",
     NUDGE: "Reminder: message {id} from {sender} is waiting for your reply. Answer with "
            "pastor_send(in_reply_to=\"{id}\"), or call pastor_inbox to read it again.",
 }
@@ -141,6 +143,36 @@ def _walk(tx, held: Held, target: str, actor: str, via: Optional[str] = None, *,
     for event in ANSWERED_PATH[have:want]:
         held = _step(tx, held, event, actor, via)
     return held
+
+
+def _refusal(tx, sender: str, recipient: str, space: str, sent_ms: Optional[int] = None) -> Optional[str]:
+    return network.refusal(tx, [network.owner_of(name) for name in (sender, recipient) if name != HUB], space, sent_ms)
+
+
+def _drop(tx, held: Held, reason: str, actor: str) -> None:
+    _step(tx, held, "DROP", actor)
+    if held.sender != HUB and network.member_of(tx, network.owner_of(held.sender)):
+        text = NOTICE_TEXT[DROPPED].format(id=held.message, names=held.recipient, reason=reason)
+        data = [{"schema": NOTICE_SCHEMA, "value": {"notice": DROPPED, "message": held.message,
+                                                    "recipients": [held.recipient], "reason": reason}}]
+        notify(tx, thread=held.thread, to=[held.sender], text=text, data=data)
+    log_event("delivery.dropped", message=held.message, recipient=held.recipient, reason=reason)
+
+
+def _drop_to(tx, login: str) -> None:
+    rows = tx.execute(HELD.format(extra="") + "WHERE r.state = ? AND (r.recipient = ? OR r.recipient IN "
+                      "(SELECT id FROM agents WHERE owner = ?))", (SENT, login, login)).fetchall()
+    for row in rows:
+        _drop(tx, _held(row), f"{login} was removed from the network", HUB)
+
+
+def may_stream(db, caller, event: dict) -> bool:
+    if event["type"] != "message.sent" or caller.role == "frontend":
+        return True
+    sender = event["data"]["from"]
+    with transaction(db, write=False) as tx:
+        return network.refusal(tx, [caller.owner] + ([network.owner_of(sender)] if sender != HUB else []),
+                               event["space"], event["data"]["sent_ms"]) is None
 
 
 def _recipient_names(caller) -> Tuple[str, str]:
@@ -303,6 +335,11 @@ def send(tx, caller, envelope: dict) -> dict:
     thread = envelope.get("thread") or (named[0] if named else None) or (original["thread"] if original else None)
     scope = _Scope(caller.agent, caller.owner, space, _thread_in(tx, thread, space) if thread else None)
     recipients = _recipients(tx, envelope["to"], scope)
+    for name in recipients:
+        reason = _refusal(tx, caller.agent, name, space)
+        if reason:
+            raise PastorError("forbidden", f"not sent to {name}: {reason}",
+                              "Send it to someone who can read this repository, or ask an owner to fix access.")
     message = _compose(tx, id=envelope["id"], space=space, thread=_place(tx, scope, recipients, envelope),
                        sender=caller.agent, to=envelope["to"], act=envelope["act"], text=envelope["text"],
                        urgency=envelope.get("urgency") or "normal", data=envelope.get("data"), reply_by_ms=None,
@@ -371,6 +408,10 @@ def inbox(tx, caller, after_seq=None, thread=None, via: str = "poll") -> list:
             continue
         seen.add(held.message)
         if held.state == SENT:
+            reason = _refusal(tx, held.sender, held.recipient, held.space, json.loads(row["body"])["sent_ms"])
+            if reason:
+                _drop(tx, held, reason, caller.agent)
+                continue
             _step(tx, held, "DELIVER", caller.agent, via)
         entries.append(_entry(json.loads(row["body"]), caller.owner, held.state not in (SENT, EXPIRED)))
     return entries
@@ -482,3 +523,4 @@ ROUTES = [
 
 
 registry.on_presence(_restate)
+network.on_removed(_drop_to)

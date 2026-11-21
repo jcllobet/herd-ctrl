@@ -32,8 +32,8 @@ The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's
 | Ask without interrupting | answer in the working session | 60 | NeverIntoTheWorkingTurn breaks in 2 steps |
 | Idle wake (`wake/`) | claim by wake id, refused after expiry (design) | 148 | all 5 rules hold, including WorkEndsClaimedOrReported |
 | Idle wake | every turn that sees the wake claims it | 148 | AtMostOneClaim breaks in 6 steps; NoClaimAfterTheOwnerWasToldItExpired breaks in 3 |
-| Trust network (`network/`) | membership checked at delivery (design) | 16 | all 4 rules hold |
-| Trust network | membership checked only at send | 10 | OnlyMembersReachAgents breaks in 6 steps |
+| Trust network (`network/`) | membership checked at delivery (design) | 38 | all 4 rules hold |
+| Trust network | membership checked only at send | 32 | OnlyMembersReachAgents breaks in 6 steps |
 | Handoff (`handoff/`) | one claim per open offer, usage checked, new claim on every move (design) | 454 | all 8 rules hold, including EveryPauseEnds |
 | Handoff | a claim checks only that it was offered once | 1,350 | NoTakeoverAfterVeto breaks in 4 steps; AtMostOneTakeoverPerPause breaks in 5 |
 | Handoff | offered without checking usage | 720 | NoHandoffToAnAgentOutOfUsage breaks in 3 steps; EveryPauseEnds fails |
@@ -276,7 +276,7 @@ stateDiagram-v2
 
 ## Joining the trust network
 
-Jesus invites Jan. Jan joins and registers his agents. Eve is outside and no member invites her. Her agent's messages reach the hub and are dropped at delivery. When Jan is removed, his agents are revoked in the same step, and a message his agent sent just before removal is dropped at delivery too. Checking membership only at send lets that message through in 6 steps.
+Jesus invites Jan. Jan joins and registers his agents. Eve is outside and no member invites her. Her agent's messages reach the hub and are dropped at delivery. When Jan is removed, his agents are revoked in the same step, and a message his agent sent just before removal is dropped at delivery too. A removed member can be invited again. Each message carries the sender's membership number, so a message sent before a removal is still dropped after the sender joins again. Checking membership only at send lets that message through in 6 steps.
 
 ```mermaid
 ---
@@ -296,6 +296,7 @@ stateDiagram-v2
       s1 --> s2: Jan joins
       s2 --> s3: Jan is removed
       s2 --> s4: registers an agent
+      s3 --> s1: Jesus invites Jan
       s4 --> s3: Jan is removed
     }
     --

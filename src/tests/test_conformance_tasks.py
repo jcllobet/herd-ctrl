@@ -7,7 +7,7 @@ import unittest
 from collections import deque
 from unittest import mock
 
-from hub import decisions, delivery, registry, tasks, threads
+from hub import decisions, delivery, network, registry, tasks, threads
 from hub.db import open_db, transaction
 from hub.decisions import rules as decision_rules
 from hub.tasks import parts, rules
@@ -146,6 +146,7 @@ class Walk:
         with transaction(db) as tx:
             for owner in OWNER.values():
                 registry.register_agent(tx, {"agent": owner, "owner": owner, "kind": "human"}, "owner")
+                network.found(tx, owner)
             for letter, (owner, kind) in {"A": ("jesus", "local_harness"), "B": ("jan", "local_harness"),
                                           "G": ("jesus", "hosted_agent")}.items():
                 card = {"agent": self.ids[letter], "owner": owner, "space": self.space, "kind": kind}

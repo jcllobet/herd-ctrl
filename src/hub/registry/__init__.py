@@ -35,6 +35,7 @@ REASONS = ("busy", "no_session", "limited", "offline")
 WAITING = {"busy": "busy", "closed": "no_session", "limited": "limited", "offline": "offline"}
 Watcher = Callable[[Any, str, str, str], None]
 _watchers: List[Watcher] = []
+_register_rules: List[Callable[[Any, dict], None]] = []
 
 SIGNALS: Dict[str, Optional[presence.Event]] = {
     "session_start": "SESSION_START", "prompt": "PROMPT", "tool_start": "TOOL_START", "tool_end": "TOOL_END",
@@ -58,7 +59,8 @@ def normalize_space(remote: str) -> str:
 
 
 def authenticate(tx, token: str) -> Optional[Caller]:
-    row = tx.execute("SELECT id, owner, role, space FROM agents WHERE token_hash = ?", (_token_hash(token),)).fetchone()
+    row = tx.execute("SELECT id, owner, role, space FROM agents WHERE token_hash = ? AND revoked_ms IS NULL",
+                     (_token_hash(token),)).fetchone()
     return Caller(row["id"], row["owner"], row["role"], row["space"]) if row else None
 
 
@@ -73,7 +75,8 @@ def register_agent(tx, card: dict, role: str, token: Optional[str] = None) -> st
         """INSERT INTO agents(id, owner, space, role, card, token_hash, created_ms, updated_ms)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET owner = excluded.owner, space = excluded.space, role = excluded.role,
-               card = excluded.card, token_hash = excluded.token_hash, updated_ms = excluded.updated_ms""",
+               card = excluded.card, token_hash = excluded.token_hash, updated_ms = excluded.updated_ms,
+               revoked_ms = NULL""",
         (card["agent"], card["owner"], card.get("space"), role, json.dumps(card, ensure_ascii=False),
          _token_hash(token), now, now))
     space, old_space = card.get("space"), before["space"] if before is not None else None
@@ -82,6 +85,17 @@ def register_agent(tx, card: dict, role: str, token: Optional[str] = None) -> st
     if space and space != old_space:
         append(tx, space=space, type="agent.joined", actor=card["agent"], data=card)
     return token
+
+
+def revoke(tx, owner: str) -> List[str]:
+    rows = tx.execute("SELECT id, role FROM agents WHERE owner = ? AND revoked_ms IS NULL ORDER BY id",
+                      (owner,)).fetchall()
+    tx.execute("UPDATE agents SET revoked_ms = ? WHERE owner = ? AND revoked_ms IS NULL", (now_ms(), owner))
+    return [row["id"] for row in rows if row["role"] in AGENT_ROLES]
+
+
+def register_rule(check: Callable[[Any, dict], None]) -> None:
+    _register_rules.append(check)
 
 
 def _agent_row(tx, agent: str):
@@ -157,12 +171,13 @@ def card_of(tx, agent: str) -> AgentCard:
 
 def live_sessions(tx, *, owner: str, space: str) -> List[str]:
     rows = tx.execute("SELECT id FROM agents WHERE owner = ? AND space = ? AND role = 'agent' AND presence <> ? "
-                      "ORDER BY presence_ms DESC, id", (owner, space, OFFLINE))
+                      "AND revoked_ms IS NULL ORDER BY presence_ms DESC, id", (owner, space, OFFLINE))
     return [row["id"] for row in rows]
 
 
 def agents_in(tx, space: str) -> List[AgentSummary]:
-    rows = tx.execute("SELECT id, owner, card, presence FROM agents WHERE space = ? ORDER BY id", (space,))
+    rows = tx.execute("SELECT id, owner, card, presence FROM agents WHERE space = ? AND revoked_ms IS NULL "
+                      "ORDER BY id", (space,))
     return [AgentSummary(row["id"], row["owner"], json.loads(row["card"])["kind"], row["presence"]) for row in rows]
 
 
@@ -178,6 +193,8 @@ def _register(ctx, card: dict) -> dict:
     if not card["space"]:
         raise PastorError("invalid_input", "$.space: empty once normalized", "Send the project's git remote.")
     with transaction(ctx.db) as tx:
+        for check in _register_rules:
+            check(tx, card)
         token = register_agent(tx, card, "hosted" if card["kind"] == "hosted_agent" else "agent")
     return {**card, "token": token}
 
@@ -191,7 +208,7 @@ def _presence(ctx, _body) -> List[dict]:
         raise PastorError("invalid_input", "space: required", "Name the space, such as ?space=github.com/org/repo.")
     with transaction(ctx.db, write=False) as tx:
         rows = tx.execute("SELECT id, owner, card, presence, seen_ms FROM agents WHERE space = ? AND role IN (?, ?) "
-                          "ORDER BY id", (space, *AGENT_ROLES)).fetchall()
+                          "AND revoked_ms IS NULL ORDER BY id", (space, *AGENT_ROLES)).fetchall()
     return [{"handle": row["id"], "owner": row["owner"], "harness": json.loads(row["card"]).get("harness"),
              "state": VIEW[row["presence"]], "last_seen_ms": row["seen_ms"]} for row in rows]
 

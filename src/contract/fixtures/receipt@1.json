@@ -17,6 +17,15 @@
       "updated_ms": 1795239000000,
       "via": null,
       "waiting_reason": "offline"
+    },
+    {
+      "message": "01JDA0",
+      "recipient": "jan/claude-code#9a1",
+      "state": "dropped",
+      "attempts": 0,
+      "updated_ms": 1795239000000,
+      "via": null,
+      "waiting_reason": null
     }
   ],
   "invalid": [

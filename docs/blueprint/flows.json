@@ -579,6 +579,14 @@
     "member_of",
     "can_read",
     "owner_of"
+   ],
+   "tests": [
+    "src/tests/test_network.py"
+   ],
+   "invariants": [
+    "a token works only while its person is a member",
+    "removing a member revokes their tokens and agents in the same transaction",
+    "a message, thread or task reaches an agent only while both owners are members and can read its repository"
    ]
   },
   {
@@ -1528,8 +1536,9 @@
     {
      "section": "hub",
      "component": "network",
-     "what": "accept: the person becomes a member; their repositories are read from GitHub",
-     "event": "network.joined"
+     "what": "accept: herdctrl's server, having signed the person in with GitHub, calls join; the person becomes a member and gets an owner token; herdctrl posts the repositories they can read",
+     "event": "network.joined",
+     "at": "src/hub/network/__init__.py#join"
     },
     {
      "section": "local",
@@ -1586,14 +1595,16 @@
     {
      "section": "hub",
      "component": "network",
-     "what": "mark removed and revoke the person's agents in one transaction",
-     "event": "network.removed"
+     "what": "mark removed and revoke the person's tokens and agents in one transaction; sent receipts addressed to them are dropped and their senders told",
+     "event": "network.removed",
+     "at": "src/hub/network/__init__.py#remove"
     },
     {
      "section": "hub",
      "component": "delivery",
-     "what": "messages from the removed person's agents still in flight are dropped at delivery",
-     "event": "delivery.dropped_nonmember"
+     "what": "messages from the removed person's agents still in flight are dropped at delivery, in the inbox and the event stream",
+     "event": "delivery.dropped",
+     "at": "src/hub/delivery/__init__.py#_drop"
     }
    ],
    "failures": [
@@ -1605,7 +1616,11 @@
    "edge_cases": [
     {
      "condition": "a removed member's agent holds a task",
-     "expected": "its lease is cancelled and the task returns to ready"
+     "expected": "its tokens are revoked, so the lease lapses at its deadline and the task returns to ready (not cancelled at once yet)"
+    },
+    {
+     "condition": "the removed person is invited again and rejoins",
+     "expected": "a message they sent before the removal is still dropped; new messages are delivered"
     }
    ],
    "critical": true,
@@ -3352,6 +3367,29 @@
    "by": "assumed, from Jesus's approval note",
    "source": "DECISIONS.md, unfinished work and handoff",
    "reconsider_when": "Jan wants the watcher back after phase 6"
+  },
+  {
+   "id": "D34",
+   "date": "2026-11-21",
+   "about": [
+    "members"
+   ],
+   "question": "How does the hub learn who a person is and which repositories they can read?",
+   "decision": "herdctrl's server signs the person in with GitHub and calls POST /v1/network/join {login} with its frontend token; it posts each person's readable repositories with POST /v1/network/access {login, repos}. The hub never calls GitHub and checks delivery against the stored list.",
+   "why": "Jan owns GitHub sign-in on herdctrl, and a stored list keeps the delivery check to primary-key reads",
+   "by": "phase 1 builder",
+   "reconsider_when": "GitHub access changes must take effect in seconds, or the hub must stand without herdctrl"
+  },
+  {
+   "id": "D35",
+   "date": "2026-11-21",
+   "about": [
+    "members"
+   ],
+   "question": "What does the members chart look like?",
+   "decision": "outside to invited by INVITE or to member by FOUND; invited to member by ACCEPT before the 7 day invite expires, and INVITE renews it; member to removed by REMOVE while another member remains; removed to invited by INVITE. No final gone state.",
+   "why": "An expired or removed person must be invitable again",
+   "by": "phase 1 builder"
   }
  ],
  "build_first": [
@@ -3529,28 +3567,31 @@
     "one row per (message, recipient): UNIQUE",
     "waiting_reason is set only while state is sent",
     "state moves only along the chart: enforced in delivery.mark",
-    "a wake is claimed once, by its wake id; a duplicate delivery's claim is refused (statecharts/wake)"
+    "a wake is claimed once, by its wake id; a duplicate delivery's claim is refused (statecharts/wake)",
+    "a sent receipt whose sender or recipient is no longer a member, or cannot read the repository, is dropped at delivery"
    ],
    "states": {
     "field": "state",
     "initial": "sent",
+    "module": "src/hub/delivery/receipts.py",
     "states": {
      "sent": {
       "on": {
        "DELIVER": "delivered",
-       "TTL": "expired"
+       "TTL_PASSES": "expired",
+       "DROP": "dropped"
       }
      },
      "delivered": {
       "on": {
        "READ": "read",
-       "NO_REPLY_AFTER_NUDGE": "unanswered"
+       "REPLY_DEADLINE_AFTER_NUDGE": "unanswered"
       }
      },
      "read": {
       "on": {
-       "REPLY": "acked",
-       "NO_REPLY_AFTER_NUDGE": "unanswered"
+       "REPLY_DEADLINE_AFTER_NUDGE": "unanswered",
+       "ANSWER": "acked"
       }
      },
      "acked": {
@@ -3560,6 +3601,9 @@
       "final": true
      },
      "unanswered": {
+      "final": true
+     },
+     "dropped": {
       "final": true
      }
     }
@@ -3766,36 +3810,47 @@
    "owner": "network",
    "names": [
     "members",
-    "member_agents",
-    "invites"
+    "member_repos"
    ],
    "rules": [
     "a person is one GitHub login; an agent is owner/agent under exactly one member",
-    "membership is checked when a message is delivered, not when it is sent (statecharts/network)",
-    "removing a member revokes their agents in the same transaction"
+    "membership and repository access are checked when a message is delivered, not only when it is sent (statecharts/network)",
+    "removing a member revokes their tokens and agents in the same transaction",
+    "an invite lasts 7 days; inviting again renews it",
+    "repository access is the list herdctrl last posted for the login; * reads every repository"
    ],
    "states": {
     "field": "state",
-    "initial": "invited",
+    "initial": "outside",
+    "module": "src/hub/network/members.py",
     "states": {
+     "outside": {
+      "on": {
+       "INVITE": "invited",
+       "FOUND": "member"
+      }
+     },
      "invited": {
       "on": {
-       "ACCEPT": "member",
-       "EXPIRE": "gone"
+       "ACCEPT": {
+        "target": "member",
+        "guard": "before the invite expires"
+       },
+       "INVITE": "invited"
       }
      },
      "member": {
       "on": {
-       "REMOVE": "removed"
+       "REMOVE": {
+        "target": "removed",
+        "guard": "another member remains"
+       }
       }
      },
      "removed": {
       "on": {
-       "REINVITE": "invited"
+       "INVITE": "invited"
       }
-     },
-     "gone": {
-      "final": true
      }
     }
    },

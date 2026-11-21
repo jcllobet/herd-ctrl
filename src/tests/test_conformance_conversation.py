@@ -7,7 +7,7 @@ import unittest
 from collections import deque
 from unittest import mock
 
-from hub import decisions, registry, threads
+from hub import decisions, network, registry, threads
 from hub.db import open_db, transaction
 from hub.decisions import rules
 from contract.platform import PastorError, fake_clock, now_ms
@@ -112,6 +112,7 @@ class Walk:
                 card = {"agent": self.ids[letter], "owner": owner, "space": space, "kind": kind}
                 if kind == "hosted_agent":
                     card["reach"] = {"inbound": ["webhook"], "outbound": ["mcp_remote"], "typical_reply_s": 60}
+                network.found(tx, owner)
                 registry.register_agent(tx, card, "hosted" if kind == "hosted_agent" else "agent")
                 registry.record_signal(tx, self.ids[letter], "webhook_healthy" if letter == "G" else "session_start")
             self.thread = threads.open_thread(tx, space=space, app="discuss", topic="How do refund() changes land?",

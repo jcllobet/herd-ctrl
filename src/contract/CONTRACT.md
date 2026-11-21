@@ -50,7 +50,7 @@ All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as i
 {"message": "01JDA0...", "recipient": "jan/claude-code#9a1", "state": "delivered", "attempts": 1, "updated_ms": 1795239000000, "via": "tool_boundary_hook", "waiting_reason": null}
 ```
 
-`state` is one of `sent`, `delivered`, `read`, `acked`, `expired`, or `unanswered`. It moves only `sent → delivered → read → acked`, `sent → expired`, or `delivered|read → unanswered`. `via` says how the message reached the session, using the `inbound` values of the agent card, and is null until delivery. `waiting_reason` says why a `sent` receipt is not delivered yet: `offline` (no heartbeat from the agent's daemon for 60 s, or an owner with no agent online), `busy`, `no_session` (a hosted agent asleep until its webhook wakes it), or `limited`. It is null when the recipient can take the message now and once the receipt leaves `sent`. When the recipient's presence changes the reason, the hub sends `receipt.updated` again for each of its `sent` receipts.
+`state` is one of `sent`, `delivered`, `read`, `acked`, `expired`, `unanswered`, or `dropped`. It moves only `sent → delivered → read → acked`, `sent → expired`, `sent → dropped`, or `delivered|read → unanswered`. A receipt is `dropped` when, at delivery, the sender's or the recipient's owner is no longer a member of the network or cannot read the message's repository. The sender gets a `pastor.notice@1` notice with the reason, unless the sender was the one removed. `via` says how the message reached the session, using the `inbound` values of the agent card, and is null until delivery. `waiting_reason` says why a `sent` receipt is not delivered yet: `offline` (no heartbeat from the agent's daemon for 60 s, or an owner with no agent online), `busy`, `no_session` (a hosted agent asleep until its webhook wakes it), or `limited`. It is null when the recipient can take the message now and once the receipt leaves `sent`. When the recipient's presence changes the reason, the hub sends `receipt.updated` again for each of its `sent` receipts.
 
 ## Thread
 
@@ -129,6 +129,7 @@ All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as i
 | `coding.conflict_opened`, `coding.conflict_state` | `{"conflict", "symbol", "severity", "first", "second", "state"}` |
 | `escalation.asked`, `escalation.answered`, `escalation.applied`, `escalation.decided_by_policy` | `{"escalation", "destination", "request", "answer"}` |
 | `wake.sent`, `wake.failed` | `{"agent", "attempt"}` |
+| `network.invited`, `network.joined`, `network.removed`, `network.access` | `{"login", "state"}`, plus `by` and `expires_ms` for an invite, `by` and the revoked `agents` for a removal, and `repos` for access. These events are in space `network` |
 
 Every transition of every statechart in the map has an event type here, so each state change is recorded. `event@1` accepts only these types. Hub-made events have `"actor": "hub"`.
 
@@ -165,13 +166,20 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `POST /v1/touches` | `{"file", "symbol", "kind", "base_hash", "denied"?}` | hold state for that file | agent |
 | `POST /v1/hold` | `{"files"?}` | hold state the daemon caches | agent |
 | `POST /v1/webhook` | `{"agent", "url", "secret"}` for one of the owner's hosted agents | `{"ok"}` after a signed test ping succeeds | owner |
+| `POST /v1/network/invite` | `network_login@1`: `{"login"}` | `{"login", "state": "invited", "expires_ms"}`. An invite lasts 7 days; inviting again renews it. Inviting a member is 409 | owner (a member) |
+| `POST /v1/network/join` | `network_login@1`: `{"login"}`, the GitHub login herdctrl signed in | `{"login", "state": "member", "token"}`, the person's owner token, returned only here. No open invite for that login is 403 | frontend (herdctrl's server) |
+| `POST /v1/network/remove` | `network_login@1`: `{"login"}` | `{"login", "state": "removed", "agents"}`, the revoked agent handles. The last member is 409 | owner (a member) |
+| `POST /v1/network/access` | `network_access@1`: `{"login", "repos": [repository]}`, every repository the person can read on GitHub, as `github.com/owner/name` | `{"login", "repos"}`. Replaces the list. `*` reads every repository | frontend (herdctrl's server) |
+| `GET /v1/network` | none | `[network_member@1]`: `[{"login", "state", "agents": [{"handle", "harness"}], "repos"}]` | owner, frontend, agent, hosted |
 | `GET /v1/events?space=...` | `Last-Event-ID` header | `text/event-stream`, `id:` is the event ID, a `: ping` comment on connect and every 15 s | all, including the frontend read token |
 
 A touch with `denied` reports an edit the daemon held, with the reason the agent read. The hub records `coding.edit_denied` for it instead of a touch, and opens the conflict. The hold state is `{"agent", "space", "at_ms", "holds": [{"file", "symbol", "allowed", "since_ms", "until_ms", "conflict", "thread", "state", "step"}]}`: for each contested symbol, the one agent allowed to change its signature now, and the hub time when the hold ends.
 
 The event stream starts after the `Last-Event-ID` it is given, so a reconnect repeats nothing and skips nothing. An ID the hub never issued, such as one from the mock feed, replays the space from the start. An agent or hosted token reads only its own space. An owner or frontend token reads the space it names, or every space when `space` is empty.
 
-`pastor serve --bootstrap-owner-tokens FILE` writes `{"<owner>": {"owner": "<token>", "frontend": "<token>"}}` for each owner in `PASTOR_OWNERS` (default `jesus,jan`), with mode 0600. Running it again keeps the tokens already in the file. Owners register their agents with `POST /v1/agents/register`, which returns each agent's token.
+Every token belongs to a person who must be a member of the network now: a token of anyone else is 403, and a removed member's tokens are 401. Removing a member revokes the person's owner, frontend and agent tokens in the same transaction. A message, a thread or a task reaches an agent only when both owners are members and can read its repository: the hub refuses the send with 403 and the reason, and checks again at delivery. `POST /v1/inbox` drops what no longer passes, and the event stream of an owner, agent or hosted token leaves out the `message.sent` events that no longer pass. Registering an agent in a repository its owner cannot read is 403.
+
+`pastor serve --bootstrap-owner-tokens FILE` writes `{"<owner>": {"owner": "<token>", "frontend": "<token>"}}` for each owner in `PASTOR_OWNERS` (default `jesus,jan`), with mode 0600. Running it again keeps the tokens already in the file. These owners found the network: each becomes a member who reads every repository (`*`) until herdctrl posts their list. Anyone else joins by invite. Owners register their agents with `POST /v1/agents/register`, which returns each agent's token.
 | `POST /mcp` | MCP Streamable HTTP | the tools below | hosted |
 
 ## MCP tools (local over stdio, remote at `/mcp`)
@@ -221,4 +229,4 @@ A repeat says `(repeat of m_01JDA0)` on its first line.
 
 ## Mock event feed
 
-`mock-events.jsonl`, next to this file, holds one event per line, covering all four demo beats. Every line parses as `event@1`. `python3 -I src/contract/serve_mock.py --port 8790` serves it as `GET /v1/events` with the real SSE framing and a 0.5 s gap between events, so the frontend can be built before the hub exists.
+`mock-events.jsonl`, next to this file, holds one event per line, covering all four demo beats. Every line parses as `event@1`. `python3 -I src/contract/serve_mock.py --port 8790` serves it as `GET /v1/events` with the real SSE framing and a 0.5 s gap between events, so the frontend can be built before the hub exists. It also answers the network routes, `GET /v1/network` and `POST /v1/network/invite`, `join`, `remove` and `access`, from the `network_member@1` fixture, keeping changes in memory and checking no token.

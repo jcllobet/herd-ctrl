@@ -41,6 +41,7 @@ def serve(argv: List[str]) -> int:
 
 def _bootstrap_tokens(db, path: Path, owners: Tuple[str, ...]) -> None:
     from hub.db import transaction
+    from hub.network import found
     from hub.registry import register_agent
 
     try:
@@ -56,6 +57,7 @@ def _bootstrap_tokens(db, path: Path, owners: Tuple[str, ...]) -> None:
             frontend_card = {"agent": f"{owner}/frontend", "owner": owner, "kind": "human", "name": f"{owner}'s frontend"}
             tokens[owner] = {"owner": register_agent(tx, owner_card, "owner", mine.get("owner")),
                              "frontend": register_agent(tx, frontend_card, "frontend", mine.get("frontend"))}
+            found(tx, owner)
     temporary = path.with_name(path.name + ".tmp")
     if temporary.exists():
         temporary.unlink()

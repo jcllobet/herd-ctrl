@@ -8,6 +8,7 @@ from urllib.error import HTTPError
 
 from hub.api import create_server
 from hub.db import open_db, transaction
+from hub.network import found
 from hub.registry import register_agent
 
 
@@ -22,6 +23,7 @@ class LiveHub:
                 self.owner_tokens[owner] = register_agent(tx, {"agent": owner, "owner": owner, "kind": "human"}, "owner")
                 self.frontend_tokens[owner] = register_agent(
                     tx, {"agent": f"{owner}/frontend", "owner": owner, "kind": "human"}, "frontend")
+                found(tx, owner)
         try:
             self.server = create_server(self.db, "127.0.0.1", 0, ping_s=ping_s, routes=routes, ticks=ticks)
         except BaseException:

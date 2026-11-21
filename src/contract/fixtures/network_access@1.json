@@ -1,0 +1,32 @@
+{
+  "valid": [
+    {
+      "login": "jan",
+      "repos": [
+        "github.com/acme/payments",
+        "github.com/acme/ledger"
+      ]
+    },
+    {
+      "login": "jan",
+      "repos": []
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.repos",
+      "value": {
+        "login": "jan"
+      }
+    },
+    {
+      "path": "$.repos[0]",
+      "value": {
+        "login": "jan",
+        "repos": [
+          ""
+        ]
+      }
+    }
+  ]
+}

@@ -43,13 +43,14 @@ Each chart shows the moves the hub's code makes. The hub refuses any other move 
 
 ### Message receipts
 
-Every recipient of a message gets its own receipt. The hub's chart is in `hub/delivery/receipts.py`. If a message is not delivered before its `ttl_ms`, its receipt expires. When `reply_by_ms` passes, the hub nudges the recipient once, and after a grace period it marks the receipt unanswered. A reply that names the message in `in_reply_to` moves the receipt to acked.
+Every recipient of a message gets its own receipt. The hub's chart is in `hub/delivery/receipts.py`. If a message is not delivered before its `ttl_ms`, its receipt expires. When `reply_by_ms` passes, the hub nudges the recipient once, and after a grace period it marks the receipt unanswered. A reply that names the message in `in_reply_to` moves the receipt to acked. At delivery the hub checks that both owners are still members and can read the repository; if not, the receipt is dropped and the sender is told why.
 
 ```mermaid
 stateDiagram-v2
     [*] --> sent
     sent --> delivered: reaches the session
     sent --> expired: ttl passes
+    sent --> dropped: an owner left the network, or cannot read the repository
     delivered --> read: agent reads it
     read --> acked: agent replies
     delivered --> unanswered: no reply after a nudge
@@ -57,6 +58,7 @@ stateDiagram-v2
     acked --> [*]
     expired --> [*]
     unanswered --> [*]
+    dropped --> [*]
 ```
 
 ### Task parts
@@ -124,7 +126,7 @@ mkdir -p ~/.pastor
 pastor serve --db ~/.pastor/hub.sqlite3 --port 8787 --bootstrap-owner-tokens ~/.pastor/tokens.json
 ```
 
-The hub prints its URL, and it never prints a token. It writes an owner token and a frontend token for `jesus` and `jan` to `tokens.json`, readable only by you. A restart keeps the same tokens. To use other names, set `PASTOR_OWNERS`, for example `PASTOR_OWNERS=jesus,jan,ana`.
+The hub prints its URL, and it never prints a token. It writes an owner token and a frontend token for `jesus` and `jan` to `tokens.json`, readable only by you. A restart keeps the same tokens. To use other names, set `PASTOR_OWNERS`, for example `PASTOR_OWNERS=jesus,jan,ana`. These owners found the network and read every repository until herdctrl posts their list. Anyone else joins by invite: a member calls `POST /v1/network/invite {"login"}`, and herdctrl's server, after the person signs in with GitHub, calls `POST /v1/network/join {"login"}` and gets their owner token. A member removes someone with `POST /v1/network/remove {"login"}`, which revokes all of that person's tokens. `contract/CONTRACT.md` has the details.
 
 The shared hub runs on Render as the `pastor-hub` service in `render.yaml`, beside Jan's taskboard. It keeps its database and `owner-tokens.json` on its own disk at `/var/data`. To get your tokens, open the service's **Shell** tab in Render and read `/var/data/owner-tokens.json`. Copy only your own entry into a file on your laptop, and run `chmod 600` on it. The file keeps the same shape, for example `{"jan": {"owner": "...", "frontend": "..."}}`.
 
