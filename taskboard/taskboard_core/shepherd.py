@@ -5,14 +5,14 @@ from threading import Event, Thread
 
 
 @contextmanager
-def running_shepherd(board):
-    """Watch a hosted board for ready work until its HTTP server exits."""
+def running_shepherd(tick):
+    """Run one maintenance pass every three seconds until the HTTP server exits."""
     stopped = Event()
 
     def watch():
         while not stopped.is_set():
             try:
-                board.queue_wakes()
+                tick()
             except sqlite3.Error as exc:
                 print(f"Shepherd could not queue work: {exc}", file=sys.stderr, flush=True)
             stopped.wait(3)

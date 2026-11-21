@@ -235,6 +235,7 @@ def main(argv=None):
             from .remote import create_server
             if url:
                 raise BoardError("invalid_input", "serve requires a local database; use --db PATH")
+            hosted = None
             if args["repo_auth"] or os.environ.get("TASKBOARD_ORIGIN"):
                 try:
                     from .hosted import RepositoryBoards
@@ -243,16 +244,14 @@ def main(argv=None):
                         raise
                     raise BoardError("invalid_input", 'install the hosted dependencies with pip install ".[hosted]"') from exc
                 hosted = RepositoryBoards.configured(board.db)
-                with create_server(None, args["bind"], args["port"], hosted=hosted) as server, hosted.maintenance():
-                    print(f"http://{server.server_address[0]}:{server.server_address[1]}", flush=True)
-                    server.serve_forever()
-                return 0
-            token = board_token()
-            with board.connection():
-                pass
-            webhook = os.environ.get("TASKBOARD_SLACK_WEBHOOK_URL")
+            token = None if hosted else board_token()
+            tick = hosted.maintain if hosted else board.queue_wakes
+            webhook = None if hosted else os.environ.get("TASKBOARD_SLACK_WEBHOOK_URL")
+            if not hosted:
+                with board.connection():
+                    pass
             from .shepherd import running_shepherd
-            with create_server(board, args["bind"], args["port"], token) as server, running_shepherd(board):
+            with create_server(board, args["bind"], args["port"], token, hosted=hosted) as server, running_shepherd(tick):
                 host, port = server.server_address
                 print(f"http://{host}:{port}", flush=True)
                 if webhook:

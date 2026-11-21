@@ -1,6 +1,4 @@
-import inspect
 import json
-import re
 import secrets
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -67,6 +65,16 @@ def create_server(board, host, port, token=None, *, hosted=None):
         raise ValueError("configure exactly one authentication mode")
     expected = f"Bearer {token}".encode()
 
+    def single_board_operation(path, authorization):
+        if not secrets.compare_digest(authorization.encode(), expected):
+            raise BoardError("unauthorized", "invalid board token")
+        action = path.removeprefix("/v1/")
+        if path != f"/v1/{action}" or action not in ACTIONS:
+            raise BoardError("not_found", "unknown operation")
+        return getattr(board, action)
+
+    resolve = hosted.resolve if hosted else single_board_operation
+
     class Handler(BaseHTTPRequestHandler):
         def respond(self, status, payload):
             body = json.dumps(payload).encode()
@@ -78,41 +86,15 @@ def create_server(board, host, port, token=None, *, hosted=None):
             self.wfile.write(body)
 
         def do_POST(self):
-            auth = self.headers.get("Authorization", "")
-            token = auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
             try:
-                if hosted is None:
-                    if not secrets.compare_digest(auth.encode(), expected):
-                        raise BoardError("unauthorized", "invalid board token")
-                    action = self.path.removeprefix("/v1/")
-                    auth_route = False
-                else:
-                    auth_route = self.path.startswith("/auth/")
-                    if auth_route:
-                        action = self.path[6:]
-                    else:
-                        match = re.fullmatch(r"/boards/([1-9][0-9]{0,18})/v1/([a-z_]+)", self.path)
-                        if not match:
-                            raise BoardError("not_found", "use the repository board URL from login")
-                        rid, action = int(match[1]), match[2]
-                        principal = hosted.authorize(rid, token)
-                if not auth_route and (action not in ACTIONS or
-                                       (hosted is None and self.path != f"/v1/{action}")):
-                    raise BoardError("not_found", "unknown operation")
+                operation = resolve(self.path, self.headers.get("Authorization", ""))
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 1024 * 1024:
                     raise ValueError("expected a JSON body up to 1 MiB")
                 params = json.loads(self.rfile.read(size))
                 if not isinstance(params, dict):
                     raise ValueError("expected a JSON object")
-                if auth_route:
-                    payload = hosted.auth(action, token, params)
-                elif hosted is not None:
-                    payload = hosted.operation(rid, principal, action, params)
-                else:
-                    operation = getattr(board, action)
-                    inspect.signature(operation).bind(**params)
-                    payload = operation(**params)
+                payload = operation(**params)
             except BoardError as exc:
                 status = {"unauthorized": 401, "forbidden": 403, "upstream_error": 503, "not_found": 404, "claim_lost": 409, "invalid_state": 409,
                           "schema_version": 500}.get(exc.code, 400)

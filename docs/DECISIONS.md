@@ -7,7 +7,7 @@ Goal: Pastor's task parts show up on Jan's taskboard and stay in step with it. A
 ### Shape
 
 - The bridge is the hub component `src/hub/board/`. The slot was already reserved: it has a route table, a 1 s tick slot and the `escalations` table. No second process and no second token are needed.
-- It is on only when `PASTOR_BOARD_URL` and `PASTOR_BOARD_TOKEN_FILE` are set. The token file is read when the bridge calls the board and is never logged.
+- It is on only when `PASTOR_BOARD_URL` and `PASTOR_BOARD_TOKEN_FILE` are set. The credential file is read at the start of each sync or answer and is never logged.
 - It talks to the board only through the board's public HTTP API (`POST /v1/<action>`, bearer token). The hub imports no taskboard modules. The tests import `taskboard_core` only to start a real board server.
 
 ### Pastor to board: an outbox read from the event log

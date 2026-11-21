@@ -189,7 +189,7 @@ class Board:
         if via not in ("cli", "api", "t3"):
             raise BoardError("invalid_input", "via must be cli, api, or t3")
         return db.execute("INSERT INTO notes(task_id, at_ms, author, text, actor_type, via, github_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                          (task, now_ms(), author, text, actor_type, via, self.principal["uid"] if self.principal else None)).lastrowid
+                          (task, now_ms(), author, text, actor_type, via, int(self.principal["sub"]) if self.principal else None)).lastrowid
 
     def _public_task(self, db, row):
         task = dict(row)
@@ -214,7 +214,7 @@ class Board:
             self._task(db, task)
             raise BoardError("claim_lost", f"claim on task {task} is invalid or expired",
                              f"Stop this attempt. Run taskboard show {task} --json on the same board.")
-        if self.principal and not self.principal["bridge"] and row["worker"] != self.principal["worker"]:
+        if self.principal and self.principal["kind"] != "bridge" and row["worker"] != self.principal["worker"]:
             raise BoardError("forbidden", "this lease belongs to another worker")
         return row["worker"]
 

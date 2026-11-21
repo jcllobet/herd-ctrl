@@ -34,32 +34,24 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Board:
-    def __init__(self, url: str, token_file: str, timeout_s: float = 5.0, space=None):
-        self.space, self.renewed, self.session_id = space, None, None
-        self.url, self.token_file, self.timeout_s = url.rstrip("/"), token_file, timeout_s
+    def __init__(self, url: str, credential: str):
+        self.url = url.rstrip("/")
+        self.token, self.refresh_token, self.expires = credential, None, 0
+        self.space = None
+        if "/boards/" in urlsplit(self.url).path:
+            session = json.loads(credential)
+            if session["url"] != self.url:
+                raise BoardError("unauthorized", "bridge session belongs to another board")
+            self.space = "github.com/" + session["repo"].lower()
+            self.token, self.refresh_token = session["access_token"], session["session"]
+            self.expires = float(session["expires"])
 
     def __call__(self, action: str, **params):
-        try:
-            token = self._token()
-        except (OSError, KeyError, ValueError, TypeError) as exc:
-            raise BoardError("unauthorized", "cannot read the configured board credential") from exc
-        return self._post(f"{self.url}/v1/{action}", token, params)
-
-    def _token(self):
-        with open(self.token_file, encoding="utf-8") as handle:
-            value = handle.read().strip()
-        if not self.space:
-            return value
-        session = json.loads(value)
-        if session["url"] != self.url or self.space != "github.com/" + session["repo"].lower():
-            raise BoardError("unauthorized", "bridge session and board do not match")
-        if session["expires"] > time.time() + 30:
-            return session["access_token"]
-        if self.renewed is None or self.renewed["expires"] <= time.time() + 30 or self.session_id != session["session"]:
+        if self.refresh_token and self.expires <= time.time() + 30:
             origin = self.url.split("/boards/")[0]
-            self.renewed = self._post(origin + "/auth/refresh", session["session"], {})
-            self.session_id = session["session"]
-        return self.renewed["access_token"]
+            renewed = self._post(origin + "/auth/refresh", self.refresh_token, {})
+            self.token, self.expires = renewed["access_token"], renewed["expires"]
+        return self._post(f"{self.url}/v1/{action}", self.token, params)
 
     def _post(self, url, token, params):
         request = urllib.request.Request(
@@ -67,7 +59,7 @@ class Board:
             headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}",
                      "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0"})
         try:
-            with urllib.request.build_opener(NoRedirect()).open(request, timeout=self.timeout_s) as response:
+            with urllib.request.build_opener(NoRedirect()).open(request, timeout=5) as response:
                 return json.load(response)
         except HTTPError as exc:
             try:
@@ -84,19 +76,17 @@ def configured() -> Optional[Board]:
     url, token_file = os.environ.get("PASTOR_BOARD_URL"), os.environ.get("PASTOR_BOARD_TOKEN_FILE")
     if not (url and token_file):
         return None
-    if "/boards/" in urlsplit(url).path:
-        try:
-            with open(token_file, encoding="utf-8") as handle:
-                space = "github.com/" + json.load(handle)["repo"].lower()
-        except (OSError, AttributeError, KeyError, ValueError, TypeError) as exc:
-            raise BoardError("unauthorized", "expected a repository board session file") from exc
-        return _client(url, token_file, space)
-    return _client(url, token_file, None)
+    try:
+        with open(token_file, encoding="utf-8") as handle:
+            return _client(url, handle.read().strip())
+    except (OSError, KeyError, AttributeError, TypeError, ValueError) as exc:
+        raise BoardError("unauthorized", "cannot read the configured board credential") from exc
 
 
-@lru_cache(maxsize=4)
-def _client(url, token_file, space):
-    return Board(url, token_file, space=space)
+@lru_cache(maxsize=1)
+def _client(url, credential):
+    """Reuse a refreshed JWT until the operator changes the board URL or credential file."""
+    return Board(url, credential)
 
 
 def _link(db, part: str):

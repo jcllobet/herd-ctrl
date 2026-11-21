@@ -7,11 +7,12 @@ import sqlite3
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
-from threading import Event, Thread
+from functools import partial
 
 import jwt
 
 from .github import GitHubApp
+from .remote import ACTIONS
 from .store import Board, BoardError, positive_integer
 
 
@@ -67,7 +68,7 @@ class RepositoryBoards:
         worker = f"{user['login']}/{name}" if name else None
         expires = int(time.time()) + TTL
         claims = dict(iss=self.origin, aud=self.audience(rid), sub=str(user["id"]), exp=expires,
-                      uid=user["id"], login=user["login"], worker=worker, kind=kind, bridge=kind == "bridge")
+                      login=user["login"], worker=worker, kind=kind)
         return {"access_token": jwt.encode(claims, self.key, algorithm="HS256"), "expires": expires,
                 "url": self.audience(rid), "login": user["login"], "worker": worker}
 
@@ -104,19 +105,17 @@ class RepositoryBoards:
         """Recheck the original user and immutable repository ID before issuing another 15-minute token."""
         digest = self.digest(session)
         with self.sessions() as db:
+            db.execute("BEGIN IMMEDIATE")
             row = self.session_row(db, digest)
+            token = row["github"]
             if row["expires"] <= time.time() + 60:
-                db.execute("BEGIN IMMEDIATE")
-                row = self.session_row(db, digest)
-                if row["expires"] <= time.time() + 60:
-                    if not row["refresh"]:
-                        raise BoardError("unauthorized", "GitHub login expired; log in again")
-                    grant = self.github.exchange(grant_type="refresh_token", refresh_token=row["refresh"])
-                    db.execute("UPDATE sessions SET github=?, refresh=?, expires=? WHERE hash=?",
-                               (grant["access_token"], grant.get("refresh_token"), int(time.time()) + grant["expires_in"], digest))
-                    row = self.session_row(db, digest)
-                db.commit()
-        user, rid = self.github.membership(row["github"], row["repo"])
+                if not row["refresh"]:
+                    raise BoardError("unauthorized", "GitHub login expired; log in again")
+                grant = self.github.exchange(grant_type="refresh_token", refresh_token=row["refresh"])
+                token = grant["access_token"]
+                db.execute("UPDATE sessions SET github=?, refresh=?, expires=? WHERE hash=?",
+                           (token, grant.get("refresh_token"), int(time.time()) + grant["expires_in"], digest))
+        user, rid = self.github.membership(token, row["repo"])
         if (user["id"], rid) != (row["uid"], row["rid"]):
             raise BoardError("forbidden", "repository or account identity changed")
         with self.sessions() as db:
@@ -126,25 +125,30 @@ class RepositoryBoards:
     def authorize(self, rid, token):
         try:
             return jwt.decode(token, self.key, algorithms=["HS256"], issuer=self.origin, audience=self.audience(rid),
-                              options={"require": ["exp", "sub", "uid", "login", "bridge", "kind"]})
+                              options={"require": ["exp", "sub", "login", "kind"]})
         except jwt.InvalidTokenError:
             raise BoardError("unauthorized", "invalid, expired or wrong-board token") from None
 
-    def auth(self, action, token, params):
-        if action == "device":
-            return self.github.device()
-        if action == "login":
-            return self.login(**params)
-        if action == "refresh":
-            return self.refresh(token)
-        if action == "logout":
-            with self.sessions() as db:
-                db.execute("DELETE FROM sessions WHERE hash=?", (self.digest(token),))
-            return {}
-        raise BoardError("not_found", "unknown authentication operation")
+    def logout(self, session):
+        with self.sessions() as db:
+            db.execute("DELETE FROM sessions WHERE hash=?", (self.digest(session),))
+        return {}
 
-    def operation(self, rid, principal, action, params):
-        if not principal["bridge"]:
+    def resolve(self, path, authorization):
+        """Return the operation for this request after verifying its repository audience."""
+        token = authorization[7:] if authorization.startswith("Bearer ") else ""
+        auth_routes = {"/auth/device": self.github.device, "/auth/login": self.login,
+                       "/auth/refresh": partial(self.refresh, token), "/auth/logout": partial(self.logout, token)}
+        if path in auth_routes:
+            return auth_routes[path]
+        match = re.fullmatch(r"/boards/([1-9][0-9]{0,18})/v1/([a-z_]+)", path)
+        if not match or match[2] not in ACTIONS:
+            raise BoardError("not_found", "unknown repository board operation")
+        rid = int(match[1])
+        return partial(self.operation, rid, self.authorize(rid, token), match[2])
+
+    def operation(self, rid, principal, action, /, **params):
+        if principal["kind"] != "bridge":
             worker = principal["worker"]
             if action == "claim" and (not worker or params.get("worker") != worker):
                 raise BoardError("forbidden", "claim with the worker name from login")
@@ -157,33 +161,20 @@ class RepositoryBoards:
                 params.update(actor_type=kind, author=worker or principal["login"])
         return getattr(self.board(rid, principal), action)(**params)
 
-    @contextmanager
-    def maintenance(self):
-        """Queue wakes on each repo disk, and deliver Slack questions only to its configured webhook."""
+    def maintain(self):
+        """Queue wakes and deliver pending Slack questions to each repository's own webhook."""
         from .notifications import post_question
-        stop = Event()
-
-        def run():
-            while not stop.is_set():
-                repos = {int(p.stem) for p in self.directory.glob("*.sqlite3") if p.stem.isdecimal()}
-                if self.legacy_repo and self.database.exists():
-                    repos.add(self.legacy_repo)
-                for rid in repos:
-                    board = self.board(rid)
-                    try:
-                        board.queue_wakes()
-                        hook = self.slack.get(str(rid))
-                        note = board.next_notification("slack") if hook else None
-                        if note:
-                            post_question(hook, note)
-                            board.ack_notification(note["id"], "slack")
-                    except (sqlite3.Error, OSError, BoardError) as exc:
-                        print(f"Board {rid} maintenance failed: {type(exc).__name__}", flush=True)
-                stop.wait(3)
-        thread = Thread(target=run, daemon=True)
-        thread.start()
-        try:
-            yield
-        finally:
-            stop.set()
-            thread.join()
+        repos = {int(p.stem) for p in self.directory.glob("*.sqlite3") if p.stem.isdecimal()}
+        if self.legacy_repo and self.database.exists():
+            repos.add(self.legacy_repo)
+        for rid in repos:
+            board = self.board(rid)
+            try:
+                board.queue_wakes()
+                hook = self.slack.get(str(rid))
+                note = board.next_notification("slack") if hook else None
+                if note:
+                    post_question(hook, note)
+                    board.ack_notification(note["id"], "slack")
+            except (sqlite3.Error, OSError, BoardError) as exc:
+                print(f"Board {rid} maintenance failed: {type(exc).__name__}", flush=True)
