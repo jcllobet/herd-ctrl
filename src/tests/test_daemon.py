@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import re
@@ -13,6 +15,7 @@ from unittest import mock
 from hub.registry import presence
 from local.daemon.server import watchdog
 from contract.platform import fake_clock
+from tests import live_claude
 from tests.fake_hub import FakeHub, LocalDaemon
 from tests.support import LiveHub
 
@@ -236,6 +239,24 @@ class WaiterTest(DaemonCase):
         time.sleep(0.5)
         self.assertNotIn("answer", result)
         self.assertIn(sent["id"], self.post_tool()["hookSpecificOutput"]["additionalContext"])
+
+    def test_the_live_checks_see_every_delivery_path_in_the_daemon_log(self):
+        log = io.StringIO()
+        with mock.patch.dict(os.environ, {"PASTOR_LOG": "on"}), contextlib.redirect_stderr(log):
+            busy = self.agent("busy")
+            self.until_queued(self.send_to(busy, "at a tool boundary")["id"])
+            self.post_tool("busy")
+            for session, route, harness in (("idle", "/hook/wait", "claude-code"), ("lingering", "/hook/linger", "codex")):
+                agent = self.agent(session, harness=harness)
+                thread, _ = self.park(route, harness, session)
+                self.send_to(agent, f"through {route}")
+                thread.join(5)
+            self.hub.wait_for(lambda: len(self.hub.receipts(state="delivered")) == 3)
+        events = [json.loads(line) for line in log.getvalue().splitlines() if line.startswith("{")]
+        for via in ("tool_boundary_hook", "rewake_waiter", "linger_hook"):
+            self.assertTrue(any(live_claude.delivered(via)(e) for e in events), f"live check misses delivery via {via}")
+        for via in ("rewake_waiter", "linger_hook"):
+            self.assertTrue(any(live_claude.waiter(via)(e) for e in events), f"live check misses the {via} park")
 
 
 class SessionTest(DaemonCase):
