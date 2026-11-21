@@ -1,0 +1,24 @@
+{
+  "valid": [
+    {
+      "decision": "d_01JDA0",
+      "choice": "veto"
+    },
+    {
+      "part": "p_01JDA0",
+      "choice": "drop",
+      "value": {
+        "cascade": true
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.choice",
+      "value": {
+        "decision": "d_01JDA0",
+        "choice": "ignore"
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "signal@1",
+  "type": "object",
+  "properties": {
+    "signal": {
+      "type": "string",
+      "enum": [
+        "session_start",
+        "prompt",
+        "tool_start",
+        "tool_end",
+        "turn_end",
+        "session_end",
+        "waiter_open",
+        "waiter_closed"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "signal"
+  ]
+}

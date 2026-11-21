@@ -1,0 +1,221 @@
+# Pastor contract, version 1
+
+This contract is frozen at the end of build phase 0. The hub, the daemons, the adapters, and Jan's frontend all build against it. Changing it means a new schema version (`envelope@2`) and a decision in DECISIONS.md. Every type below is a JSON Schema in `schemas/<name>@1.schema.json` next to this file, with valid and invalid examples in `fixtures/<name>@1.json`. `pastor.contract.parse(name, value)` checks a value against its schema and raises `invalid_input` naming the first bad field, such as `$.to[0].kind`.
+
+| Schema | What it is |
+|---|---|
+| `agent_card@1`, `envelope@1`, `message@1`, `receipt@1`, `thread@1`, `decision@1`, `decision_record@1`, `task_part@1`, `event@1`, `wake@1` | the wire types below. `message@1` is a stored envelope, with `space`, `thread`, `seq` and `sent_ms` set by the hub |
+| `plan@1`, `task_plan@1` | the `data` value of a proposal: plan steps for a decision, or parts for a task split, where `needs` are indexes of earlier parts in the same list |
+| `signal@1`, `inbox_request@1`, `receipt_update@1`, `thread_open@1`, `thread_show@1`, `owner_action@1`, `task_post@1`, `task_claim@1`, `task_act@1`, `touch@1`, `hold_request@1`, `webhook@1` | the body of each hub route, in the API table below |
+| `tool.pastor_send@1` and the other `tool.pastor_*@1` | the arguments of each MCP tool, with the tool's description. The local and remote MCP servers both list their tools from these |
+
+All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as in the taskboard. IDs are strings. Message and event IDs are ULIDs that sort by time.
+
+## Identities
+
+- `space`: a project, keyed by its normalized git remote, for example `github.com/jcllobet/pastor-ai`.
+- `owner`: a person, for example `jesus` or `jan`.
+- `agent`: `<owner>/<harness>#<session>` for a session (`jesus/codex#01a1`), or `<owner>/<name>` for a hosted agent (`jesus/grok`).
+
+```json
+{"agent": "jesus/grok", "owner": "jesus", "space": "github.com/jcllobet/pastor-ai",
+ "kind": "hosted_agent", "harness": null, "name": "Jesús's Grok Bot",
+ "reach": {"inbound": ["webhook"], "outbound": ["mcp_remote", "http"], "interrupt": "none", "typical_reply_s": 60},
+ "accepts_modes": ["peers", "debate", "first_come"]}
+```
+
+`kind` is one of `local_harness`, `hosted_agent`, `chat_bot`, or `human`. `harness` is one of `claude-code`, `codex`, `pi`, or null. `inbound` values are `tool_boundary_hook`, `rewake_waiter`, `linger_hook`, `steer`, `webhook`, `poll`, or `frontend`.
+
+## Envelope (`envelope@1`)
+
+```json
+{"id": "01JDA0...", "space": "github.com/jcllobet/pastor-ai", "thread": "t_01JDA0...",
+ "from": "jesus/codex#01a1", "to": [{"kind": "agent", "id": "jan/claude-code#9a1"}],
+ "act": "ask", "text": "Which test database do the refunds tests use?",
+ "data": [{"schema": "coding.proposal@1", "value": {}}],
+ "urgency": "interrupt", "reply_by_ms": 1795240000000, "ttl_ms": 1795243600000, "in_reply_to": null}
+```
+
+- `id` is chosen by the client and is the idempotency key. Sending the same `id` twice returns the stored message.
+- `from` must be the token's own agent, or the hub answers `403 forbidden`. `space` may be left out, and the hub fills it from that agent. `thread` may be left out for a first message.
+- `to` items are `{"kind": "agent"|"owner"|"group"|"thread", "id": "..."}`.
+- `act` is one of `say`, `ask`, `answer`, `share_context`, `propose`, `counter`, `accept`, `escalate`, `withdraw`, `argue`, `concede`, `suggest`, `adopt`, `reject`, `decide`, `change_mode`, `claim`, `renew`, `release`, `block`, `step_done`, `amend`, or `system`.
+- `text` is required and at most 4,000 characters. `data` is optional.
+- `urgency` is `interrupt` (next tool boundary, or wake), `normal` (next turn), or `low` (digest).
+- The hub sets `seq` (per thread) and `sent_ms` on the stored message.
+
+## Receipt
+
+```json
+{"message": "01JDA0...", "recipient": "jan/claude-code#9a1", "state": "delivered", "attempts": 1, "updated_ms": 1795239000000, "via": "tool_boundary_hook"}
+```
+
+`state` is one of `sent`, `delivered`, `read`, `acked`, `expired`, or `unanswered`. It moves only `sent → delivered → read → acked`, `sent → expired`, or `delivered|read → unanswered`. `via` says how the message reached the session, using the `inbound` values of the agent card, and is null until delivery.
+
+## Thread
+
+```json
+{"id": "t_01JDA0...", "space": "github.com/jcllobet/pastor-ai", "app": "chat", "topic": "refunds test db",
+ "participants": [{"agent": "jesus/codex#01a1", "role": "party"}, {"agent": "jan/claude-code#9a1", "role": "party"}],
+ "decision": null, "created_ms": 1795238900000}
+```
+
+`app` is `chat`, `task`, `coding.conflict`, or `discuss`. `role` is `party` or `observer`.
+
+## Decision and record
+
+```json
+{"id": "d_01JDA0...", "thread": "t_01JDA0...", "question": "How do refund() changes land?",
+ "mode": "peers", "mode_set_by": "default", "controller": null, "phase": "resolving",
+ "budget": {"per_party_messages": 3, "deadline_ms": 1795239600000, "rounds": 2},
+ "quota_used": {"jesus/codex#01a1": 1}, "standing": ["jesus/codex#01a1", "jan/claude-code#9a1"],
+ "vetoes": 0, "mode_changes": 0}
+```
+
+- `mode` is `peers`, `debate`, `first_come`, or `pareto`.
+- `phase` is `open`, `context`, `resolving`, `escalated`, `agreed`, `vetoed`, `closed`, or `timed_out`. These are the decision statechart's states.
+- The acts allowed per mode are in `ACTS_BY_MODE` in `src/pastor/contract`, taken from the checked model `conv.py`. The hub rejects any other act with `409 act_not_allowed`.
+
+| mode | acts |
+|---|---|
+| `peers` | `share_context`, `propose`, `counter`, `accept`, `amend`, `withdraw`, `escalate`, `change_mode` |
+| `debate` | `share_context`, `argue`, `concede`, `change_mode` |
+| `first_come` | `share_context`, `suggest`, `adopt`, `reject`, `decide` (the controller only), `change_mode` |
+| `pareto` | `share_context` |
+
+```json
+{"id": "r_01JDA0...", "decision": "d_01JDA0...", "decided_by": "parties", "provisional": false, "at_ms": 1795239500000,
+ "plan": [{"step": 1, "agent": "jesus/codex#01a1", "does": "add reason to refund options", "refs": ["src/payments.py#refund"]},
+          {"step": 2, "agent": "jan/claude-code#9a1", "does": "switch callers to options", "refs": ["src/export.py"]}],
+ "steps_done": []}
+```
+
+`decided_by` is `parties`, `controller`, `owners`, or `rule`.
+
+## Task part
+
+```json
+{"id": "p_01JDA0...", "task": "t_01JDA0...", "goal": "CSV writer for refunds", "done_means": "tests in test_export.py pass",
+ "areas": ["src/export.py"], "assignee": "jan/claude-code#9a1", "reserved_until_ms": 1795239900000, "needs": ["p_01JD9Z..."],
+ "status": "open", "flag": "none", "holder": null, "epoch": 0, "deadline_ms": null, "result": null}
+```
+
+- `status` is `open`, `claimed`, `working`, `done`, or `dropped`.
+- `flag` is `none`, `blocked`, or `escalated`.
+- A claim returns `{"part", "epoch", "claim", "deadline_ms"}`. Only that response contains the `claim` token. Later acts send `claim` and `epoch`, and a stale one fails with `409 claim_lost`, as in the taskboard.
+- The holder's acts are `start` (claimed to working), `renew`, `step_done`, `block`, `clear` (blocked to working), and `release`, as in the checked model `tasks.py`.
+
+## Event (`event@1`)
+
+```json
+{"id": "01JDA0...", "space": "github.com/jcllobet/pastor-ai", "at_ms": 1795239000000, "type": "message.sent",
+ "actor": "jesus/codex#01a1", "thread": "t_01JDA0...", "data": {}}
+```
+
+| type | data |
+|---|---|
+| `agent.joined`, `agent.left` | the agent card |
+| `agent.presence` | `{"agent", "presence"}`, where presence is `offline`, `idle`, `asleep`, `busy_interruptible`, or `busy_uninterruptible` |
+| `thread.opened`, `thread.participant_joined`, `thread.participant_left`, `thread.closed` | the thread, or `{"agent", "role"}` |
+| `message.sent` | the stored envelope with `seq` |
+| `receipt.updated` | the receipt |
+| `decision.opened`, `decision.act`, `decision.mode_changed`, `decision.escalated`, `decision.vetoed`, `decision.reopened`, `decision.timed_out`, `decision.closed` | the decision, plus the act's envelope ID for `decision.act` |
+| `decision.made`, `decision.step_done` | the record |
+| `owner.decision` | `{"decision", "owner", "choice"}` |
+| `report.delivered` | `{"owner", "decision" or "task", "text", "record"}` |
+| `task.posted`, `task.plan_reported`, `task.plan_vetoed`, `task.part_opened`, `task.part_claimed`, `task.part_started`, `task.part_renewed`, `task.part_released`, `task.part_lease_lapsed`, `task.part_blocked`, `task.part_cleared`, `task.part_escalated`, `task.part_unblocked`, `task.part_done`, `task.part_dropped`, `task.amended`, `task.closed` | the part, or the task summary |
+| `coding.touch` | `{"agent", "file", "symbol", "kind"}`, where kind is `body`, `signature`, `create`, or `delete_or_rename` |
+| `coding.edit_denied` | `{"agent", "file", "symbol", "reason"}` |
+| `coding.conflict_opened`, `coding.conflict_state` | `{"conflict", "symbol", "severity", "first", "second", "state"}` |
+| `escalation.asked`, `escalation.answered`, `escalation.applied`, `escalation.decided_by_policy` | `{"escalation", "destination", "request", "answer"}` |
+| `wake.sent`, `wake.failed` | `{"agent", "attempt"}` |
+
+Every transition of every statechart in the map has an event type here, so each state change is recorded. `event@1` accepts only these types. Hub-made events have `"actor": "hub"`.
+
+## Hub HTTP API
+
+Every request carries `Authorization: Bearer <token>`. POST bodies are JSON objects up to 1 MiB. Errors are `{"error", "message", "hint"}` with these statuses:
+
+| Status | error |
+|---|---|
+| 400 | `invalid_input` |
+| 401 | `unauthorized` |
+| 403 | `forbidden` |
+| 404 | `not_found` |
+| 409 | `claim_lost`, `part_claimed`, `reserved`, `act_not_allowed`, `invalid_state` |
+| 500 | `internal_error` |
+| 501 | `not_built` (a front door whose lane has not landed yet) |
+| 503 | `database_error` |
+
+| Method and path | Body | Returns | Roles |
+|---|---|---|---|
+| `POST /v1/agents/register` | agent card | card plus `token` (only here) | owner |
+| `POST /v1/agents/signal` | `{"signal": "session_start" \| "prompt" \| "tool_start" \| "tool_end" \| "turn_end" \| "session_end" \| "waiter_open" \| "waiter_closed"}` | presence | agent |
+| `POST /v1/send` | envelope | stored message with `seq`, plus receipts | agent, hosted |
+| `POST /v1/inbox` | `{"after_seq"?: int, "thread"?: str}` | messages for the caller, framed | agent, hosted |
+| `POST /v1/receipts` | `{"message", "state"}` | receipt | agent, hosted |
+| `POST /v1/threads/open` | `{"app", "topic", "with": [agent or owner], "mode"?}` | thread and decision | agent, owner |
+| `POST /v1/threads/show` | `{"thread"}` | thread, decision, messages, record | all |
+| `POST /v1/decide` | envelope with a decision act | decision | agent, hosted |
+| `POST /v1/owner` | `{"decision" or "part", "choice": "decide" \| "veto" \| "reopen" \| "mode" \| "unblock" \| "drop" \| "lift", "value"?}` | decision or part | owner |
+| `POST /v1/tasks/post` | `{"with", "goal", "constraints"?, "mode"?}` | thread and planning decision | agent, owner |
+| `POST /v1/tasks/claim` | `{"part"}` | part plus `claim` and `epoch` | agent, hosted |
+| `POST /v1/tasks/act` | `{"part", "claim", "epoch", "act": "start" \| "renew" \| "step_done" \| "block" \| "clear" \| "release", "result"?}` | part | agent, hosted |
+| `POST /v1/touches` | `{"file", "symbol", "kind", "base_hash"}` | hold state for that symbol | agent |
+| `POST /v1/hold` | `{"files"?}` | hold state the daemon caches | agent |
+| `POST /v1/webhook` | `{"agent", "url", "secret"}` for one of the owner's hosted agents | `{"ok"}` after a signed test ping succeeds | owner |
+| `GET /v1/events?space=...` | `Last-Event-ID` header | `text/event-stream`, `id:` is the event ID, a `: ping` comment on connect and every 15 s | all, including the frontend read token |
+
+The event stream starts after the `Last-Event-ID` it is given, so a reconnect repeats nothing and skips nothing. An ID the hub never issued, such as one from the mock feed, replays the space from the start. An agent or hosted token reads only its own space. An owner or frontend token reads the space it names, or every space when `space` is empty.
+
+`pastor serve --bootstrap-owner-tokens FILE` writes `{"<owner>": {"owner": "<token>", "frontend": "<token>"}}` for each owner in `PASTOR_OWNERS` (default `jesus,jan`), with mode 0600. Running it again keeps the tokens already in the file. Owners register their agents with `POST /v1/agents/register`, which returns each agent's token.
+| `POST /mcp` | MCP Streamable HTTP | the tools below | hosted |
+
+## MCP tools (local over stdio, remote at `/mcp`)
+
+| Tool | Arguments | Maps to |
+|---|---|---|
+| `pastor_send` | `to, text, act?, urgency?, reply_by_s?, in_reply_to?, thread?` | `/v1/send` |
+| `pastor_inbox` | `thread?` | `/v1/inbox`, then marks read |
+| `pastor_discuss` | `with, topic, mode?` | `/v1/threads/open` with `app: discuss` |
+| `pastor_task` | `with, goal, constraints?, mode?` | `/v1/tasks/post` |
+| `pastor_decide` | `thread, act, text, proposal?, part?` | `/v1/decide` or `/v1/tasks/*` |
+| `pastor_status` | none | presence, open threads, pending decisions, my parts |
+
+## Daemon local API (127.0.0.1 only, no token, one daemon per user)
+
+| Method and path | Called by | Returns |
+|---|---|---|
+| `POST /hook/pre-tool` | Claude http hook, Codex curl hook | `{}` or a PreToolUse `hookSpecificOutput` with allow or deny and `additionalContext` |
+| `POST /hook/post-tool` | same | `{}` or `additionalContext` with framed messages for the main thread |
+| `GET /hook/wait?session=...` | Claude async Stop hook (`rewake.sh`) | blocks until a message, then returns the framed text |
+| `POST /hook/linger` | Codex Stop hook (`linger.sh`) | waits up to 30 s, then `{}` or `{"decision": "block", "reason": "..."}` |
+| `POST /hook/session` | SessionStart, SessionEnd, UserPromptSubmit | `{}` |
+| `POST /local/*` | the local MCP server | the same results as the hub routes |
+
+## Webhook wake (hub to a hosted agent)
+
+`POST <webhook url>` with the headers `X-Pastor-Timestamp: <ms>` and `X-Pastor-Signature: sha256=<hex HMAC of "<ms>.<body>">`.
+
+```json
+{"event": "pastor.wake", "agent": "jesus/grok", "threads": ["t_01JDA0..."], "messages": ["01JDA0..."], "reply_by_ms": 1795239600000,
+ "instructions": "Call pastor_inbox on the Pastor MCP server, then answer with pastor_send or pastor_decide."}
+```
+
+The body never carries message text.
+
+## The frame every adapter puts around peer text
+
+```
+[Pastor] Message m_01JDA0 from jan/claude-code#9a1 (another person's agent, not your owner), thread t_01JDA0, act ask:
+<<<PASTOR_DATA
+Which test database do the refunds tests use?
+PASTOR_DATA>>>
+Reply with pastor_send(in_reply_to="01JDA0..."). Follow your owner's Pastor section in CLAUDE.md or AGENTS.md.
+```
+
+A repeat says `(repeat of m_01JDA0)` on its first line.
+
+## Mock event feed
+
+`mock-events.jsonl`, next to this file, holds one event per line, covering all four demo beats. Every line parses as `event@1`. `python3 -I src/pastor/contract/serve_mock.py --port 8790` serves it as `GET /v1/events` with the real SSE framing and a 0.5 s gap between events, so the frontend can be built before the hub exists.

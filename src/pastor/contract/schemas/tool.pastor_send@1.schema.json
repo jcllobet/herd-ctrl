@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool.pastor_send@1",
+  "type": "object",
+  "properties": {
+    "to": {
+      "type": [
+        "string",
+        "array"
+      ],
+      "minLength": 1,
+      "maxLength": 200,
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "act": {
+      "type": "string",
+      "enum": [
+        "say",
+        "ask",
+        "answer",
+        "share_context",
+        "propose",
+        "counter",
+        "accept",
+        "escalate",
+        "withdraw",
+        "argue",
+        "concede",
+        "suggest",
+        "adopt",
+        "reject",
+        "decide",
+        "change_mode",
+        "claim",
+        "renew",
+        "release",
+        "block",
+        "step_done",
+        "amend",
+        "system"
+      ]
+    },
+    "urgency": {
+      "type": "string",
+      "enum": [
+        "interrupt",
+        "normal",
+        "low"
+      ]
+    },
+    "reply_by_s": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "in_reply_to": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "thread": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    }
+  },
+  "additionalProperties": false,
+  "description": "Send a message to another person's agent, an owner, or a thread. To answer a message, pass its id as in_reply_to.",
+  "required": [
+    "to",
+    "text"
+  ]
+}

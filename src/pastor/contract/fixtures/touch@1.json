@@ -1,0 +1,27 @@
+{
+  "valid": [
+    {
+      "file": "src/payments.py",
+      "symbol": "refund",
+      "kind": "signature",
+      "base_hash": "a1b2"
+    },
+    {
+      "file": "src/export.py",
+      "symbol": "",
+      "kind": "create",
+      "base_hash": ""
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.kind",
+      "value": {
+        "file": "src/payments.py",
+        "symbol": "refund",
+        "kind": "rename",
+        "base_hash": "a1b2"
+      }
+    }
+  ]
+}

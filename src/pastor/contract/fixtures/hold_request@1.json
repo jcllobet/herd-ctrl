@@ -1,0 +1,20 @@
+{
+  "valid": [
+    {},
+    {
+      "files": [
+        "src/payments.py"
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.files[0]",
+      "value": {
+        "files": [
+          7
+        ]
+      }
+    }
+  ]
+}

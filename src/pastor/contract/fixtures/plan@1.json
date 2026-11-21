@@ -1,0 +1,44 @@
+{
+  "valid": [
+    {
+      "steps": [
+        {
+          "step": 1,
+          "agent": "jesus/codex#01a1",
+          "does": "add reason to refund options",
+          "refs": [
+            "src/payments.py#refund"
+          ]
+        },
+        {
+          "step": 2,
+          "agent": "jan/claude-code#9a1",
+          "does": "switch callers to options"
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.steps",
+      "value": {
+        "steps": []
+      }
+    },
+    {
+      "path": "$.steps[0].step",
+      "value": {
+        "steps": [
+          {
+            "step": 0,
+            "agent": "jesus/codex#01a1",
+            "does": "add reason to refund options",
+            "refs": [
+              "src/payments.py#refund"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

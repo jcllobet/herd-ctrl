@@ -1,0 +1,72 @@
+{
+  "valid": [
+    {
+      "id": "p_01JDA0",
+      "task": "t_01JDA0",
+      "goal": "CSV writer for refunds",
+      "done_means": "tests in test_export.py pass",
+      "areas": [
+        "src/export.py"
+      ],
+      "assignee": "jan/claude-code#9a1",
+      "reserved_until_ms": 1795239900000,
+      "needs": [
+        "p_01JD9Z"
+      ],
+      "status": "open",
+      "flag": "none",
+      "holder": null,
+      "epoch": 0,
+      "deadline_ms": null,
+      "result": null
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.status",
+      "value": {
+        "id": "p_01JDA0",
+        "task": "t_01JDA0",
+        "goal": "CSV writer for refunds",
+        "done_means": "tests in test_export.py pass",
+        "areas": [
+          "src/export.py"
+        ],
+        "assignee": "jan/claude-code#9a1",
+        "reserved_until_ms": 1795239900000,
+        "needs": [
+          "p_01JD9Z"
+        ],
+        "status": "blocked",
+        "flag": "none",
+        "holder": null,
+        "epoch": 0,
+        "deadline_ms": null,
+        "result": null
+      }
+    },
+    {
+      "path": "$.epoch",
+      "value": {
+        "id": "p_01JDA0",
+        "task": "t_01JDA0",
+        "goal": "CSV writer for refunds",
+        "done_means": "tests in test_export.py pass",
+        "areas": [
+          "src/export.py"
+        ],
+        "assignee": "jan/claude-code#9a1",
+        "reserved_until_ms": 1795239900000,
+        "needs": [
+          "p_01JD9Z"
+        ],
+        "status": "open",
+        "flag": "none",
+        "holder": null,
+        "epoch": -1,
+        "deadline_ms": null,
+        "result": null
+      }
+    }
+  ]
+}

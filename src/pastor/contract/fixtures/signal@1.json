@@ -1,0 +1,18 @@
+{
+  "valid": [
+    {
+      "signal": "tool_start"
+    },
+    {
+      "signal": "prompt"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.signal",
+      "value": {
+        "signal": "heartbeat"
+      }
+    }
+  ]
+}

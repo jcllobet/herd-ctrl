@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "task_part@1",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "done_means": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "areas": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1000
+      }
+    },
+    "assignee": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "reserved_until_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "needs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "open",
+        "claimed",
+        "working",
+        "done",
+        "dropped"
+      ]
+    },
+    "flag": {
+      "type": "string",
+      "enum": [
+        "none",
+        "blocked",
+        "escalated"
+      ]
+    },
+    "holder": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "deadline_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "result": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 4000
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "task",
+    "goal",
+    "done_means",
+    "areas",
+    "assignee",
+    "reserved_until_ms",
+    "needs",
+    "status",
+    "flag",
+    "holder",
+    "epoch",
+    "deadline_ms",
+    "result"
+  ]
+}

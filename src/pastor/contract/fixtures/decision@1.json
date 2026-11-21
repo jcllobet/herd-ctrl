@@ -1,0 +1,80 @@
+{
+  "valid": [
+    {
+      "id": "d_01JDA0",
+      "thread": "t_01JDA0",
+      "question": "How do refund() changes land?",
+      "mode": "peers",
+      "mode_set_by": "default",
+      "controller": null,
+      "phase": "resolving",
+      "budget": {
+        "per_party_messages": 3,
+        "deadline_ms": 1795239600000,
+        "rounds": 2
+      },
+      "quota_used": {
+        "jesus/codex#01a1": 1
+      },
+      "standing": [
+        "jesus/codex#01a1",
+        "jan/claude-code#9a1"
+      ],
+      "vetoes": 0,
+      "mode_changes": 0
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.phase",
+      "value": {
+        "id": "d_01JDA0",
+        "thread": "t_01JDA0",
+        "question": "How do refund() changes land?",
+        "mode": "peers",
+        "mode_set_by": "default",
+        "controller": null,
+        "phase": "resolving.peers",
+        "budget": {
+          "per_party_messages": 3,
+          "deadline_ms": 1795239600000,
+          "rounds": 2
+        },
+        "quota_used": {
+          "jesus/codex#01a1": 1
+        },
+        "standing": [
+          "jesus/codex#01a1",
+          "jan/claude-code#9a1"
+        ],
+        "vetoes": 0,
+        "mode_changes": 0
+      }
+    },
+    {
+      "path": "$.budget.rounds",
+      "value": {
+        "id": "d_01JDA0",
+        "thread": "t_01JDA0",
+        "question": "How do refund() changes land?",
+        "mode": "peers",
+        "mode_set_by": "default",
+        "controller": null,
+        "phase": "resolving",
+        "budget": {
+          "per_party_messages": 3,
+          "deadline_ms": 1
+        },
+        "quota_used": {
+          "jesus/codex#01a1": 1
+        },
+        "standing": [
+          "jesus/codex#01a1",
+          "jan/claude-code#9a1"
+        ],
+        "vetoes": 0,
+        "mode_changes": 0
+      }
+    }
+  ]
+}
