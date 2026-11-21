@@ -31,6 +31,7 @@ class FakeHub:
         self.calls: List[dict] = []
         self.messages: Dict[str, dict] = {}
         self.fail: Dict[str, int] = {}
+        self.threads: Dict[str, dict] = {}
         self.stream_headers: List[dict] = []
         self.generation = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
@@ -128,6 +129,8 @@ class FakeHub:
         if path == "/v1/inbox":
             return {"messages": [m for m in self.messages.values()
                                  if any(r.get("id") == agent for r in m["to"])]}
+        if path == "/v1/threads/show" and body.get("thread") in self.threads:
+            return self.threads[body["thread"]]
         if path == "/v1/tasks/claim":
             return {"part": body["part"], "epoch": 1, "claim": "clm-secret", "deadline_ms": now_ms() + 60_000}
         return {"ok": True}

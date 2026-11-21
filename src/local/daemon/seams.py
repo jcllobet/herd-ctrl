@@ -2,7 +2,7 @@ import os
 import queue
 import subprocess
 import threading
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from contract import parse
 from local import guard, negotiator
@@ -126,13 +126,31 @@ class Negotiator:
         with self.state.lock:
             parties = set(decision.get("standing") or [])
             parties |= {a for a, role in self.state.threads.get(thread, {}).items() if role == "party"}
-        return [s for s in self.state.live() if s.agent in parties and s.agent != event.get("actor")]
+        own_turn = event.get("type") == "decision.act"
+        return [s for s in self.state.live() if s.agent in parties and (own_turn or s.agent != event.get("actor"))]
+
+    def _show(self, s: Session, thread: Optional[str]) -> Optional[dict]:
+        if not thread:
+            return None
+        try:
+            status, body = self.hub.call_as(s, "/v1/threads/show", {"thread": thread})
+        except (HubUnreachable, Refused) as exc:
+            log_event("daemon.negotiator", thread=thread, error=repr(exc))
+            return None
+        if status != 200 or not isinstance(body, dict):
+            log_event("daemon.negotiator", thread=thread, status=status)
+            return None
+        return body
 
     def _act(self, s: Session, event: dict) -> None:
+        decision = event.get("data") or {}
         context = {"agent": s.agent, "owner": s.owner, "space": s.space, "cwd": s.cwd,
                    "transcript_path": s.transcript, "event": event}
+        shown = self._show(s, decision.get("thread") or event.get("thread"))
+        if shown is not None:
+            context["thread"] = shown
         try:
-            envelope = negotiator.next_act(event.get("data") or {}, context)
+            envelope = negotiator.next_act(decision, context)
         except NotImplementedError:
             self.built = False
             log_event("daemon.negotiator", state="not built")
@@ -144,6 +162,8 @@ class Negotiator:
             return
         envelope = {**envelope, "id": envelope.get("id") or new_id(), "from": s.agent,
                     "text": redact(envelope.get("text", ""))}
+        if "data" in envelope:
+            envelope["data"] = redact(envelope["data"])
         try:
             parse("envelope@1", envelope)
         except PastorError as exc:
