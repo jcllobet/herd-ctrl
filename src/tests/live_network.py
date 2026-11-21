@@ -3,7 +3,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -17,6 +16,7 @@ sys.path.insert(0, SRC)
 from hub.db import open_db, transaction
 from hub.registry import register_agent
 from local.daemon.model import agent_id
+from tests.board_serve import ServedHub, free_ports, port_range
 from tests.live_presence import Events, call, git, wait_until
 
 MAIN = os.path.join(SRC, "pastor.py")
@@ -25,21 +25,6 @@ PAYMENTS, LEDGER = "local/payments", "local/ledger"
 QUESTION = "Which test database do the refunds tests use?"
 SECRET = "POST-REMOVAL-SECRET-GOAL"
 LEDGER_SECRET = "LEDGER-ONLY-SECRET-GOAL"
-
-
-def free_ports(ports: range, count: int) -> List[int]:
-    found = []
-    for port in ports:
-        with socket.socket() as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-        found.append(port)
-        if len(found) == count:
-            return found
-    raise SystemExit(f"FAIL setup: fewer than {count} free ports in {ports.start}-{ports.stop - 1}")
 
 
 def origin(folder: str, name: str) -> str:
@@ -150,20 +135,11 @@ class Stack:
     def __init__(self, folder: str, ports: range):
         self.folder = folder
         os.makedirs(folder)
-        hub_port, jesus_port, jan_port = free_ports(ports, 3)
+        self.served = ServedHub(folder, ports, owners="jesus").start()
+        self.hub, self.db_path = self.served.url, self.served.db_path
+        jesus_port, jan_port = free_ports(ports, 2)
         self.origins = {name: origin(folder, name) for name in ("payments", "ledger")}
-        self.db_path = os.path.join(folder, "hub.sqlite3")
-        bootstrap = os.path.join(folder, "hub-tokens.json")
-        self.hub_process = subprocess.Popen(
-            [sys.executable, MAIN, "serve", "--db", self.db_path, "--bind", "127.0.0.1", "--port", str(hub_port),
-             "--bootstrap-owner-tokens", bootstrap], stdout=subprocess.PIPE,
-            stderr=open(os.path.join(folder, "hub.log"), "w"), text=True,
-            env={**os.environ, "PASTOR_OWNERS": "jesus", "PASTOR_HOME": os.path.join(folder, "hub")})
-        self.hub = self.hub_process.stdout.readline().strip()
-        if not self.hub.startswith("http://"):
-            raise SystemExit("FAIL setup: the hub did not start; see hub.log")
-        with open(bootstrap) as file:
-            tokens = json.load(file)["jesus"]
+        tokens = self.served.tokens["jesus"]
         self.jesus_token, self.herdctrl = tokens["owner"], tokens["frontend"]
         self.jesus = Laptop(self, "jesus", jesus_port)
         self.jesus.save_token(self.jesus_token)
@@ -192,9 +168,7 @@ class Stack:
         self.events.stop.set()
         for laptop in (self.jesus, self.jan):
             laptop.stop()
-        self.hub_process.terminate()
-        self.hub_process.wait(timeout=10)
-        self.hub_process.stdout.close()
+        self.served.close()
 
 
 class Steps:
@@ -208,7 +182,7 @@ class Steps:
 
 
 def herdctrl_saw(stack: Stack, goal: str) -> bool:
-    return any(e["type"] == "task.posted" and goal in json.dumps(e["data"]) for e in list(stack.events.events))
+    return any(e["type"] == "task.ready" and goal in json.dumps(e["data"]) for e in list(stack.events.events))
 
 
 def bring_in_jan(stack: Stack, steps: Steps, label: str) -> bool:
@@ -276,8 +250,8 @@ def run(stack: Stack, steps: Steps) -> None:
     dropped = wait_until(lambda: "dropped" in stack.receipt_states(to_jan), 5)
     steps.check("the in-flight message to jan's agent is dropped", bool(dropped),
                 f"states {stack.receipt_states(to_jan)}")
-    status, body = stack.api("/v1/tasks/post", {"with": [jesus_pay.agent], "goal": SECRET}, jesus_poster)
-    steps.check("after the removal Jesus's agent posts a task in payments", status == 200, f"status {status}")
+    status, body = stack.api("/v1/tasks", {"text": SECRET}, jesus_poster)
+    steps.check("after the removal Jesus's agent adds a task in payments", status == 200, f"status {status} {body}")
     for name, watch in jan_watches.items():
         ended = wait_until(lambda: watch.ended, 5, 0.1)
         time.sleep(0.5)
@@ -329,7 +303,7 @@ def run(stack: Stack, steps: Steps) -> None:
     jan_owner = json.load(open(jan.token_file))["jan"]["owner"]
     everything, ledger = Watch(stack.hub, jan_owner), Watch(stack.hub, jan_owner, LEDGER)
     poster = stack.agent_token(stack.jesus_token, "jesus/live#ledger", LEDGER)
-    status, _ = stack.api("/v1/tasks/post", {"with": [jesus.sessions["ledger"].agent], "goal": LEDGER_SECRET}, poster)
+    status, _ = stack.api("/v1/tasks", {"text": LEDGER_SECRET}, poster)
     stack.agent_token(stack.jesus_token, "jesus/live#payments", PAYMENTS)
     seen = wait_until(lambda: any(e["data"].get("agent") == "jesus/live#payments" for e in everything.events), 5)
     time.sleep(0.5)
@@ -351,11 +325,10 @@ def main() -> int:
                         default=os.path.join("/tmp/pastor-v2-live", "network-" + time.strftime("%Y%m%d-%H%M%S")))
     parser.add_argument("--keep", action="store_true")
     parser.add_argument("--ports", default="8810-8814",
-                        help="the range to take the hub's and the two daemons' ports from, such as 8815-8819")
+                        help="the range for the Board's, the hub's and the two daemons' ports, such as 8815-8819")
     args = parser.parse_args()
-    first, _, last = args.ports.partition("-")
     steps = Steps()
-    stack = Stack(args.folder, range(int(first), int(last or first) + 1))
+    stack = Stack(args.folder, port_range(args.ports))
     began = time.monotonic()
     try:
         run(stack, steps)

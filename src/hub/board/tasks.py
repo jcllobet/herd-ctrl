@@ -61,14 +61,16 @@ def _row(tx, task: str):
     return row
 
 
-def show(tx, task: str) -> dict:
-    return view(_row(tx, task))
+def show(tx, caller, task: str) -> dict:
+    row = _row(tx, task)
+    _check_reader(tx, caller, row)
+    return view(row)
 
 
-def held_by(tx, agent: str) -> List[dict]:
+def held_by(tx, caller) -> List[dict]:
     rows = tx.execute(f"SELECT {COLUMNS} FROM tasks WHERE controller = ? OR paused_by = ? ORDER BY created_ms",
-                      (agent, agent)).fetchall()
-    return [view(row) for row in rows]
+                      (caller.agent, caller.agent)).fetchall()
+    return [view(row) for row in rows if network.refusal(tx, [caller.owner], row["space"]) is None]
 
 
 def view(row) -> dict:
@@ -168,8 +170,8 @@ def create(tx, caller, text: str, space: Optional[str] = None) -> dict:
 def _check_reader(tx, caller, row) -> None:
     reason = network.refusal(tx, [caller.owner], row["space"])
     if reason:
-        raise PastorError("forbidden", f"{caller.agent} cannot take task {row['id']}: {reason}",
-                          "Only agents of members who can read the repository take its tasks.")
+        raise PastorError("forbidden", f"{caller.agent} cannot read task {row['id']}: {reason}",
+                          "Only members who can read the repository, and their agents, read and take its tasks.")
 
 
 def _new_claim(caller, row, now: int) -> dict:
@@ -208,6 +210,7 @@ def holds(row, agent: str, claim: str) -> bool:
 
 def _held(tx, caller, task: str, claim: str):
     row = _row(tx, task)
+    _check_reader(tx, caller, row)
     if not holds(row, caller.agent, claim):
         raise PastorError("claim_lost", f"{caller.agent} holds no live claim on task {task}, which is {row['state']}",
                           "Stop writing to it; read it with GET /v1/tasks/{id} and claim or resume it if you may.")

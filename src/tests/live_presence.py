@@ -3,7 +3,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -16,27 +15,13 @@ SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
 from local.daemon.model import agent_id
+from tests.board_serve import ServedHub, free_ports, port_range
 
 MAIN = os.path.join(SRC, "pastor.py")
-PORTS = range(8810, 8820)
 HARNESS = "claude-code"
 OFFLINE_WITHIN_S = 65
 HEARTBEAT_PROOF_S = 70
 QUESTION = "Which test database do the refunds tests use?"
-
-
-def free_ports(count: int) -> List[int]:
-    found = []
-    for port in PORTS:
-        with socket.socket() as s:
-            try:
-                s.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-        found.append(port)
-        if len(found) == count:
-            return found
-    raise SystemExit(f"FAIL setup: fewer than {count} free ports in 8810-8819")
 
 
 def call(url: str, body: Optional[dict] = None, token: Optional[str] = None, timeout: float = 30) -> tuple:
@@ -134,10 +119,12 @@ class Laptop:
 
 
 class Stack:
-    def __init__(self, folder: str):
+    def __init__(self, folder: str, ports: range):
         self.folder = folder
         os.makedirs(folder)
-        hub_port, jesus_port, jan_port = free_ports(3)
+        self.served = ServedHub(folder, ports).start()
+        self.hub, self.token_file = self.served.url, self.served.tokens_file
+        jesus_port, jan_port = free_ports(ports, 2)
         self.origin = os.path.join(folder, "origin.git")
         seed = os.path.join(folder, "seed")
         git("init", "-q", "--bare", self.origin)
@@ -148,17 +135,7 @@ class Stack:
         git("-C", seed, "-c", "user.name=live", "-c", "user.email=live@example.invalid", "commit", "-q", "-m", "seed")
         git("-C", seed, "push", "-q", self.origin, "HEAD:main")
         git("-C", self.origin, "symbolic-ref", "HEAD", "refs/heads/main")
-        self.token_file = os.path.join(folder, "tokens.json")
-        hub_log = open(os.path.join(folder, "hub.log"), "w")
-        self.hub_process = subprocess.Popen(
-            [sys.executable, MAIN, "serve", "--db", os.path.join(folder, "hub.sqlite3"), "--bind", "127.0.0.1",
-             "--port", str(hub_port), "--bootstrap-owner-tokens", self.token_file],
-            stdout=subprocess.PIPE, stderr=hub_log, text=True, env={**os.environ, "PASTOR_HOME": os.path.join(folder, "hub")})
-        self.hub = self.hub_process.stdout.readline().strip()
-        if not self.hub.startswith("http://"):
-            raise SystemExit("FAIL setup: the hub did not start; see hub.log")
-        with open(self.token_file) as file:
-            self.frontend = json.load(file)["jan"]["frontend"]
+        self.frontend = self.served.tokens["jan"]["frontend"]
         self.jesus = Laptop(self, "jesus", jesus_port)
         self.jan = Laptop(self, "jan", jan_port)
         self.events = Events(self.hub, self.frontend)
@@ -175,9 +152,7 @@ class Stack:
         self.events.stop.set()
         for laptop in (self.jesus, self.jan):
             laptop.stop()
-        self.hub_process.terminate()
-        self.hub_process.wait(timeout=10)
-        self.hub_process.stdout.close()
+        self.served.close()
 
 
 class Steps:
@@ -250,9 +225,11 @@ def main() -> int:
                                                  "to it waits with reason offline, and arrives after a restart.")
     parser.add_argument("--folder", default=os.path.join("/tmp/pastor-v2-live", "presence-" + time.strftime("%Y%m%d-%H%M%S")))
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--ports", default="8810-8814",
+                        help="the range to take the Board's, the hub's and the two daemons' ports from")
     args = parser.parse_args()
     steps = Steps()
-    stack = Stack(args.folder)
+    stack = Stack(args.folder, port_range(args.ports))
     began = time.monotonic()
     try:
         run(stack, steps)

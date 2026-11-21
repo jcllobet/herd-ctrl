@@ -208,6 +208,9 @@ def _show(ctx, body: dict) -> dict:
         row = _thread_row(tx, body["thread"])
         if ctx.caller.space not in (None, row["space"]):
             raise _no_thread(body["thread"])
+        reason = network.refusal(tx, [ctx.caller.owner], row["space"])
+        if reason:
+            raise PastorError("forbidden", f"cannot show {row['id']}: {reason}", "Ask an owner to fix access.")
         activity = _activity(tx, row["id"], row["space"])
         return {"thread": _view(tx, row, activity.decision), "decision": activity.decision,
                 "messages": activity.messages, "record": activity.record}

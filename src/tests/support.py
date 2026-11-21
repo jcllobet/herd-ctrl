@@ -37,7 +37,8 @@ def board_env(test) -> None:
 
 
 class LiveHub:
-    def __init__(self, owners=("jesus", "jan"), ping_s: float = 15.0, routes=None, ticks=None, board=None):
+    def __init__(self, owners=("jesus", "jan"), ping_s: float = 15.0, routes=None, ticks=None, board=None,
+                 port: int = 0):
         self._folder = tempfile.TemporaryDirectory()
         self.db = open_db(os.path.join(self._folder.name, "hub.sqlite3"))
         self.board = board or FakeBoard()
@@ -52,7 +53,7 @@ class LiveHub:
                     tx, {"agent": f"{owner}/frontend", "owner": owner, "kind": "human"}, "frontend")
                 found(tx, owner)
         try:
-            self.server = create_server(self.db, "127.0.0.1", 0, ping_s=ping_s, routes=routes, ticks=ticks)
+            self.server = create_server(self.db, "127.0.0.1", port, ping_s=ping_s, routes=routes, ticks=ticks)
         except BaseException:
             self._folder.cleanup()
             raise

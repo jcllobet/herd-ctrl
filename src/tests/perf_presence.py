@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("PASTOR_LOG", "off")
 
 from hub.registry import OFFLINE_AFTER_MS
+from tests.board_serve import any_board, free_ports, port_range
 from tests.support import LiveHub
 
 AGENTS, SPACES, BEAT_S, BUDGET_MS = 50, 5, 20.0, 50.0
@@ -56,9 +57,16 @@ def beat(url, seconds, silent_after_s):
     json.dump({"rtts": rtts, "errors": errors}, sys.stdout)
 
 
-def run(seconds, silent_after_s):
+def run(seconds, silent_after_s, ports):
+    board_port = free_ports(ports)[0]
+    with any_board(board_port) as board:
+        return measure(seconds, silent_after_s, board, free_ports(p for p in ports if p != board_port)[0])
+
+
+def measure(seconds, silent_after_s, board, port):
+    print(f"board at {board.url}", flush=True)
     agents = [(f"o{i % 7}", f"o{i % 7}/claude-code#{i}", f"github.com/perf/repo{i % SPACES}") for i in range(AGENTS)]
-    hub = LiveHub(owners=tuple(sorted({owner for owner, _, _ in agents})))
+    hub = LiveHub(owners=tuple(sorted({owner for owner, _, _ in agents})), board=board, port=port)
     try:
         tokens = [hub.register(owner, agent, space=space) for owner, agent, space in agents]
         for token in tokens:
@@ -104,6 +112,7 @@ def main():
                                                  f"hub tick p95, budget {BUDGET_MS:.0f} ms.")
     parser.add_argument("--seconds", type=float, default=120.0)
     parser.add_argument("--silent-after", type=float, default=30.0)
+    parser.add_argument("--ports", default="8810-8814", help="the range to take the Board's and the hub's ports from")
     parser.add_argument("--beat", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.beat:
@@ -111,7 +120,7 @@ def main():
         return 0
     if args.silent_after + BEAT_S + OFFLINE_AFTER_MS / 1000 >= args.seconds:
         parser.error("--seconds must leave room for the silent agents to time out")
-    ticks, parts, beats, offline = run(args.seconds, args.silent_after)
+    ticks, parts, beats, offline = run(args.seconds, args.silent_after, port_range(args.ports))
     p95 = pct(ticks, 95)
     print(f"hub tick: n={len(ticks)} p50={statistics.median(ticks):.2f} ms p95={p95:.2f} ms max={max(ticks):.2f} ms")
     for name, samples in sorted(parts.items(), key=lambda item: -pct(item[1], 95)):

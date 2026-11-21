@@ -6,8 +6,8 @@ from hub import network, registry
 from hub.db import transaction
 from hub.delivery import receipts as chart
 from hub.delivery import threads
-from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, index_thread, join, join_rule,
-                                  open_thread, open_with, participants, thread_view)
+from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, index_thread, join, open_thread,
+                                  open_with, participants, thread_view)
 from hub.events import append
 from contract.platform import PastorError, log_event, new_id, now_ms
 
@@ -421,7 +421,8 @@ def space_of(tx, channel: str) -> Optional[str]:
 def identity_of_actor(tx, actor: Optional[str]) -> Optional[str]:
     if not actor or "+" not in actor:
         return None
-    return registry.identity_of_profile(tx, actor.split("+", 1)[1])
+    identity = registry.identity_of_profile(tx, actor.split("+", 1)[1])
+    return None if identity == HUB else identity
 
 
 def _thread_of(tx, board_message: dict, space: str, author: str) -> Optional[str]:
@@ -457,9 +458,7 @@ def ingest(tx, event: dict) -> Optional[dict]:
         except PastorError as exc:
             log_event("board.join_skipped", thread=thread, agent=name, error=exc.code)
     controller = tx.execute("SELECT controller FROM tasks WHERE id = ?", (thread,)).fetchone()
-    found = [p["agent"] for p in participants(tx, thread) if p["role"] == "party"] + named
-    if controller is not None and controller["controller"]:
-        found.append(controller["controller"])
+    found = named + ([controller["controller"]] if controller is not None and controller["controller"] else [])
     recipients = [name for name in dict.fromkeys(found) if name != author]
     message = _compose(tx, id=f"b_{board_id}", space=space, thread=thread, sender=author,
                        to=[{"kind": "thread", "id": thread}], act="say", text=board_message["text"][:4000],
@@ -512,11 +511,12 @@ def inbox(tx, caller, after_seq=None, thread=None, via: str = "poll") -> list:
         if held.message in seen:
             continue
         seen.add(held.message)
-        if held.state == SENT:
-            reason = _refusal(tx, held.sender, held.recipient, held.space, json.loads(row["body"])["sent_ms"])
-            if reason:
+        reason = _refusal(tx, held.sender, held.recipient, held.space, json.loads(row["body"])["sent_ms"])
+        if reason:
+            if held.state == SENT:
                 _drop(tx, held, reason, caller.agent)
-                continue
+            continue
+        if held.state == SENT:
             _step(tx, held, "DELIVER", caller.agent, via)
         entries.append(_entry(json.loads(row["body"]), caller.owner, held.state not in (SENT, EXPIRED)))
     return entries

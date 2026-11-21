@@ -99,6 +99,10 @@ def board_profile(tx, identity: str) -> str:
     if row is not None and row["board_profile"]:
         return row["board_profile"]
     name = profile_name(identity)
+    taken = {other["board_profile"] or profile_name(other["id"])
+             for other in tx.execute("SELECT id, board_profile FROM agents WHERE id <> ?", (identity,))}
+    if name in taken:
+        name = f"{name[:23]}-{hashlib.sha256(identity.encode()).hexdigest()[:8]}"
     if row is not None:
         tx.execute("UPDATE agents SET board_profile = ? WHERE id = ?", (name, identity))
     return name

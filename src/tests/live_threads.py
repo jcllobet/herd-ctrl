@@ -13,9 +13,9 @@ from typing import List, Optional
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
-from boardlink import Board
+from boardlink import Board, encode_mention
 from local.daemon.model import agent_id
-from tests.board_serve import RealBoard, SKIP_MESSAGE, board_cli
+from tests.board_serve import SKIP_MESSAGE, ServedHub, board_cli, free_ports, port_range
 from tests.live_network import Steps, origin
 from tests.live_presence import call, git, wait_until
 
@@ -95,30 +95,14 @@ def order_of(texts: List[str], wanted: List[str]) -> List[str]:
     return [w for t in texts for w in wanted if w in t]
 
 
-def run(folder: str, ports: List[int], keep: bool) -> int:
+def run(folder: str, ports: range, keep: bool) -> int:
     steps = Steps()
-    hub_port, board_port, jesus_port, jan_port = ports
     bare = origin(folder, "payments")
-    board = RealBoard(port=board_port)
-    board.__enter__()
-    hub_process = None
+    served = ServedHub(folder, ports).start()
+    board, hub, tokens = served.board, served.url, served.tokens
     laptops: List[Laptop] = []
     try:
-        token_file = os.path.join(folder, "board-token")
-        shutil.copyfile(board.token_file, token_file)
-        os.chmod(token_file, 0o600)
-        bootstrap = os.path.join(folder, "hub-tokens.json")
-        hub_process = subprocess.Popen(
-            [sys.executable, MAIN, "serve", "--db", os.path.join(folder, "hub.sqlite3"), "--bind", "127.0.0.1",
-             "--port", str(hub_port), "--bootstrap-owner-tokens", bootstrap], stdout=subprocess.PIPE,
-            stderr=open(os.path.join(folder, "hub.log"), "w"), text=True,
-            env={**os.environ, "PASTOR_OWNERS": "jesus,jan", "PASTOR_HOME": os.path.join(folder, "hub"),
-                 "PASTOR_BOARD_URL": board.url, "PASTOR_BOARD_TOKEN_FILE": token_file})
-        hub = hub_process.stdout.readline().strip()
-        if not hub.startswith("http://"):
-            raise SystemExit("FAIL setup: the hub did not start; see hub.log")
-        with open(bootstrap) as file:
-            tokens = json.load(file)
+        jesus_port, jan_port = free_ports(ports, 2)
         jesus = Laptop(folder, hub, "jesus", tokens["jesus"]["owner"], jesus_port, bare)
         jan = Laptop(folder, hub, "jan", tokens["jan"]["owner"], jan_port, bare)
         laptops = [jesus, jan]
@@ -139,12 +123,16 @@ def run(folder: str, ports: List[int], keep: bool) -> int:
                     and root["labels"].get("pastor.task") == task_id and root["task"]["state"] == "ready",
                     f"channel {root['channel']}, labels {root['labels']}")
 
+        status, held = jan.tool("pastor_task", action="claim", task=task_id)
+        steps.check("Jan's agent claims the task and controls it", status == 200
+                    and held.get("task", {}).get("controller") == jan.agent and "claim" not in held,
+                    f"status {status}, controller {held.get('task', {}).get('controller')}")
         wanted = ["from the harness", "from herdctrl", "from the board cli"]
         started = time.monotonic()
         status, sent = jesus.tool("pastor_send", to=jan.agent, thread=task_id, text="from the harness", act="say")
         steps.check("a harness message goes into the task thread through the daemon", status == 200,
                     f"status {status}, {str(sent)[:300]}")
-        herdctrl.post(re=task["board_task"], text="from herdctrl", profile="jan")
+        herdctrl.post(re=task["board_task"], text=f"{encode_mention(root['by']['actor'])} from herdctrl", profile="jan")
         reply = subprocess.run([board.cli, "reply", task["board_task"], "from the board cli", "--as", "jesus"],
                                capture_output=True, text=True, env={**os.environ, **board.env})
         steps.check("board reply from the Board CLI lands in the thread", reply.returncode == 0,
@@ -165,22 +153,18 @@ def run(folder: str, ports: List[int], keep: bool) -> int:
             for owner, entries in inboxes.items():
                 seen[owner] += [t for t in texts_in(entries, wanted) if t not in seen[owner]]
             return (len(seen["hub"]) == 3 and len(seen["board"]) == 3 and len(seen["jan"]) == 3
-                    and len(seen["jesus"]) == 2)
+                    and len(seen["jesus"]) == 1)
 
         arrived = wait_until(all_there, 10, every=0.1)
         took = time.monotonic() - started
         board_order = order_of(seen["board"], wanted)
-        steps.check(f"all three appear on every surface within {WITHIN_S:.0f} s", bool(arrived) and took <= WITHIN_S,
-                    f"{took:.2f} s")
+        steps.check(f"all three reach the hub, Board and the controller, and the mention reaches Jesus's agent, "
+                    f"within {WITHIN_S:.0f} s", bool(arrived) and took <= WITHIN_S, f"{took:.2f} s, jesus saw {seen['jesus']}")
         for surface in ("hub", "jan", "jesus"):
             mine = order_of(seen[surface], wanted)
             steps.check(f"{surface} shows them in Board's order", mine == [w for w in board_order if w in mine],
                         f"board {board_order}, {surface} {mine}")
 
-        status, held = jan.tool("pastor_task", action="claim", task=task_id)
-        steps.check("Jan's agent claims the task and controls it", status == 200
-                    and held.get("task", {}).get("controller") == jan.agent and "claim" not in held,
-                    f"status {status}, controller {held.get('task', {}).get('controller')}")
         status, refused = jan.tool("pastor_task", action="checkin", task=task_id)
         steps.check("a check-in without a work record is refused", status == 409
                     and refused.get("error") == "record_required", f"status {status}, {refused.get('error')}")
@@ -203,11 +187,7 @@ def run(folder: str, ports: List[int], keep: bool) -> int:
     finally:
         for laptop in laptops:
             laptop.stop()
-        if hub_process is not None:
-            hub_process.terminate()
-            hub_process.wait(timeout=10)
-            hub_process.stdout.close()
-        board.__exit__(None, None, None)
+        served.close()
     print(f"{'PASS' if not steps.failed else 'FAIL'} live_threads: {steps.failed} failed step(s); logs in {folder}")
     if not keep and not steps.failed:
         shutil.rmtree(folder, ignore_errors=True)
@@ -217,7 +197,8 @@ def run(folder: str, ports: List[int], keep: bool) -> int:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Phase 2 live check: one task thread on every surface, and the work "
                                                  "record, with a real local board serve and two simulated laptops.")
-    parser.add_argument("--port", type=int, default=8810, help="first of four ports: hub, board, two daemons")
+    parser.add_argument("--ports", default="8810-8814",
+                        help="the range to take the Board's, the hub's and the two daemons' ports from")
     parser.add_argument("--folder", default=None, help="work folder (default: a new one under /tmp/pastor-v2-live)")
     parser.add_argument("--keep", action="store_true", help="keep the work folder after a pass")
     args = parser.parse_args(argv)
@@ -226,11 +207,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     os.makedirs("/tmp/pastor-v2-live", exist_ok=True)
     folder = args.folder or tempfile.mkdtemp(prefix="threads-", dir="/tmp/pastor-v2-live")
-    ports = list(range(args.port, args.port + 4))
-    if args.port < 8810 or ports[-1] > 8819:
-        print("FAIL setup: use ports in 8810-8819")
-        return 1
-    return run(folder, ports, args.keep)
+    return run(folder, port_range(args.ports), args.keep)
 
 
 if __name__ == "__main__":

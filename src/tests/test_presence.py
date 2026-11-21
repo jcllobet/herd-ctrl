@@ -70,15 +70,6 @@ class TimeoutTest(PresenceCase):
         self.tick(40)
         self.assertEqual(self.state(JAN), "offline")
 
-    def test_a_busy_agent_also_goes_offline_and_a_heartbeat_brings_it_back(self):
-        self.signal(JESUS, "prompt")
-        self.signal(JESUS, "tool_start")
-        self.tick(61)
-        self.assertEqual(self.state(JESUS), "offline")
-        self.assertEqual(self.signal(JESUS, "heartbeat"), "idle")
-        self.tick(30)
-        self.assertEqual(self.state(JESUS), "idle")
-
     def test_a_hosted_agent_has_no_daemon_and_does_not_time_out(self):
         self.hub.register("jan", GROK, space=SPACE, kind="hosted_agent")
         with transaction(self.hub.db) as tx:
@@ -110,13 +101,6 @@ class PresenceRouteTest(PresenceCase):
 
 
 class WaitingReasonTest(PresenceCase):
-    def test_a_message_to_an_agent_whose_daemon_is_offline_waits_with_reason_offline(self):
-        self.tick(30)
-        self.signal(JAN, "heartbeat")
-        self.tick(31)
-        (receipt,) = self.send(JESUS)["receipts"]
-        self.assertEqual((receipt["state"], receipt["waiting_reason"]), ("sent", "offline"))
-
     def test_the_reason_follows_the_recipient_busy_then_offline_then_gone_once_delivered(self):
         self.signal(JESUS, "prompt")
         (receipt,) = self.send(JESUS)["receipts"]

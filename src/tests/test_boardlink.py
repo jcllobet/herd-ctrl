@@ -50,12 +50,6 @@ class BoardContract:
         only_thread, _ = self.board.events(after=start, re=root["id"])
         self.assertEqual([e["message"]["id"] for e in only_thread], posted)
 
-    def test_head_then_a_post_gives_exactly_that_post(self):
-        head = self.board.head()
-        message = self.board.post(channel=self.channel, text="after head")
-        events, _ = self.board.events(after=head, wait=5)
-        self.assertEqual([(e["type"], e["message"]["id"]) for e in events], [("message.posted", message["id"])])
-
     def test_long_poll_wakes_on_a_post(self):
         head = self.board.head()
         timer = threading.Timer(0.3, lambda: self.board.post(channel=self.channel, text="wake"))

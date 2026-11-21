@@ -105,7 +105,7 @@ def _task(ctx, routes, args: dict) -> Any:
         if name is None:
             raise PastorError("invalid_input", f"$.task: {action} names a task", "Pass task, the id from task.ready.")
         if action == "show":
-            return board.show(tx, name)
+            return board.show(tx, caller, name)
         if action == "records":
             return {"records": board.records(tx, caller, name)}
         if action in ("claim", "resume"):
@@ -141,16 +141,19 @@ def _status(ctx, routes, args: dict) -> dict:
     agent, space = ctx.caller.agent, ctx.caller.space
     with transaction(ctx.db, write=False) as tx:
         presence = registry.presence_of(tx, agent)
-        held = board.held_by(tx, agent)
-        rows = tx.execute("SELECT type, thread, data FROM events WHERE space = ? AND (type LIKE 'thread.%' OR "
-                          "type LIKE 'decision.%' OR type IN ('message.sent', "
-                          "'receipt.updated')) ORDER BY id", (space,)).fetchall()
+        held = board.held_by(tx, ctx.caller)
+        found = tx.execute("SELECT type, thread, data FROM events WHERE space = ? AND (type LIKE 'thread.%' OR "
+                           "type LIKE 'decision.%' OR type IN ('message.sent', "
+                           "'receipt.updated')) ORDER BY id", (space,)).fetchall()
+        events = [{"space": space, "type": row["type"], "thread": row["thread"], "data": json.loads(row["data"])}
+                  for row in found]
+        events = [event for event in events if delivery.may_stream(tx, ctx.caller, event)]
     roles: Dict[str, Optional[str]] = {}
     decisions: Dict[str, dict] = {}
     messages: Dict[str, dict] = {}
     receipts: Dict[str, str] = {}
-    for row in rows:
-        kind, thread, data = row["type"], row["thread"], json.loads(row["data"])
+    for event in events:
+        kind, thread, data = event["type"], event["thread"], event["data"]
         if kind == "thread.opened":
             roles[data["id"]] = next((p["role"] for p in data["participants"] if p["agent"] == agent), None)
         elif kind in ("thread.participant_joined", "thread.participant_left") and data.get("agent") == agent:

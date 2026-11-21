@@ -1187,6 +1187,14 @@
     {
      "condition": "a Slack reply and a harness reply at the same second",
      "expected": "both appear, ordered by Board's cursor"
+    },
+    {
+     "condition": "a Board client writes with the hub's profile, or a profile the hub never gave out",
+     "expected": "no author: the message is stored nowhere and reaches nobody"
+    },
+    {
+     "condition": "a Board message in a task thread names nobody",
+     "expected": "it reaches the task's controller only; the other parties read it in the thread"
     }
    ],
    "tests": [
@@ -1633,7 +1641,7 @@
     },
     {
      "condition": "a removed member's agent holds a task",
-     "expected": "its tokens are revoked, so the lease lapses at its deadline and the task returns to ready (not cancelled at once yet)"
+     "expected": "the hub pauses the task with reason member_removed and a hub-written work record, in the removal transaction"
     },
     {
      "condition": "the removed person is invited again and rejoins",
@@ -2627,6 +2635,10 @@
     {
      "condition": "late work after a handoff",
      "expected": "posted as a late_work record, never pushed; the controller decides"
+    },
+    {
+     "condition": "a member who cannot read the repository, or that member's agent, asks for the task, its thread or its records",
+     "expected": "403 with the reason on GET /v1/tasks/{id}, GET /v1/tasks/{id}/records, POST /v1/threads/show, pastor_task and every write with a live claim; the inbox, the event stream and pastor_status leave out what it may no longer read"
     }
    ],
    "critical": true,

@@ -1,7 +1,6 @@
 import argparse
 import json
 import os
-import socket
 import sys
 import tempfile
 import threading
@@ -12,11 +11,13 @@ from urllib.error import HTTPError
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("PASTOR_LOG", "off")
 
+from boardlink import Board
 from contract.platform import now_ms
 from hub import delivery, events, network, registry
 from hub.api import create_server
 from hub.db import open_db, transaction
 from hub.registry import register_agent
+from tests.board_serve import any_board, free_ports, port_range
 
 MEMBERS, REPOS, BUDGET_MS, STREAMS = 50, 200, 5.0, 20
 REPO = "github.com/perf/repo0"
@@ -26,18 +27,6 @@ SENDER, RECIPIENT = "m0/claude-code#perf", "m1/claude-code#perf"
 def pct(samples, q):
     ordered = sorted(samples)
     return ordered[max(0, -(-len(ordered) * q // 100) - 1)]
-
-
-def free_port(ports):
-    for port in ports:
-        with socket.socket() as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind(("127.0.0.1", port))
-                return port
-            except OSError:
-                continue
-    raise SystemExit(f"FAIL setup: no free port in {ports[0]}-{ports[-1]}")
 
 
 def post(url, path, body, token):
@@ -156,10 +145,19 @@ def streamed_checks(db, url, sender, owners, rounds):
 
 
 def run(rounds, ports):
+    board_port = free_ports(ports)[0]
+    with any_board(board_port) as board:
+        report = measure(rounds, [p for p in ports if p != board_port], Board(board.url, board.token))
+    report["board"] = board.url
+    return report
+
+
+def measure(rounds, ports, board):
     folder = tempfile.TemporaryDirectory()
     db = open_db(os.path.join(folder.name, "hub.sqlite3"))
+    db.board = board
     (sender, recipient), owners = seed(db)
-    server = create_server(db, "127.0.0.1", free_port(ports))
+    server = create_server(db, "127.0.0.1", free_ports(ports)[0])
     url = "http://127.0.0.1:%d" % server.server_address[1]
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     checked = delivery._refusal
@@ -214,9 +212,9 @@ def main():
                                                  "the same hub, and the stream check with 20 open streams; each "
                                                  "check must add under 5 ms p95.")
     parser.add_argument("--rounds", type=int, default=500)
-    parser.add_argument("--port", type=int, help="the hub's port; by default the first free one in 8810-8814")
+    parser.add_argument("--ports", default="8810-8814", help="the range to take the Board's and the hub's ports from")
     args = parser.parse_args()
-    report = run(args.rounds, [args.port] if args.port else list(range(8810, 8815)))
+    report = run(args.rounds, list(port_range(args.ports)))
     print(json.dumps(report, indent=1))
     return 0 if report["result"] == "PASS" else 1
 

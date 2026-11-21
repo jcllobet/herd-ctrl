@@ -17,7 +17,6 @@ REPO = "github.com/acme/payments"
 OTHER = "github.com/acme/ledger"
 JESUS = "jesus/claude-code#a1"
 JAN = "jan/claude-code#b1"
-JAN_T3 = "jan/t3-code#b2"
 SECRET = "POST-REMOVAL-SECRET-GOAL"
 DAY_MS = 24 * 60 * 60 * 1000
 
@@ -108,13 +107,7 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(self.network()["jan"]["state"], "invited")
         status, joined = self.join("jan")
         self.assertEqual((status, joined["login"], joined["state"]), (200, "jan", "member"))
-        self.access("jan", [REPO])
-        self.assertEqual(self.network(joined["token"])["jan"],
-                         {"login": "jan", "state": "member", "agents": [], "repos": [REPO]})
-        self.hub.register("jan", JAN, space=REPO)
-        self.hub.register("jan", JAN_T3, space=REPO)
-        self.assertEqual(self.network()["jan"]["agents"],
-                         [{"handle": JAN, "harness": None}, {"handle": JAN_T3, "harness": None}])
+        self.assertEqual(self.network(joined["token"])["jan"]["state"], "member")
 
     def test_each_change_streams_a_network_event(self):
         with self.hub.stream(self.frontend) as events:

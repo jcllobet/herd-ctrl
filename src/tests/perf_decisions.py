@@ -1,3 +1,4 @@
+import argparse
 import json
 import os
 import statistics
@@ -9,6 +10,7 @@ os.environ.setdefault("PASTOR_LOG", "off")
 
 from hub import decisions, registry
 from hub.db import transaction
+from tests.board_serve import any_board, free_ports, port_range
 from tests.support import LiveHub
 from tests.test_decisions import JAN, JESUS, SPACE, Table, plan
 
@@ -30,8 +32,7 @@ def summary(name, samples):
     return cuts[94]
 
 
-def main():
-    hub = LiveHub()
+def measure(hub):
     try:
         table = Table(hub)
         over_http, in_process = [], []
@@ -52,6 +53,18 @@ def main():
                 in_process.append((time.perf_counter() - began) * 1000)
     finally:
         hub.close()
+    return over_http, in_process
+
+
+def main():
+    parser = argparse.ArgumentParser(description=f"{DECISIONS} two-agent agreements over HTTP and in process; "
+                                                 f"the p95 over HTTP must stay under {BUDGET_MS:.0f} ms.")
+    parser.add_argument("--ports", default="8810-8814", help="the range to take the Board's and the hub's ports from")
+    ports = port_range(parser.parse_args().ports)
+    board_port = free_ports(ports)[0]
+    with any_board(board_port) as board:
+        print(f"board at {board.url}", flush=True)
+        over_http, in_process = measure(LiveHub(board=board, port=free_ports(p for p in ports if p != board_port)[0]))
     p95 = summary("over HTTP", over_http)
     summary("in process", in_process)
     try:

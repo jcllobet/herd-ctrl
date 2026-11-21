@@ -9,7 +9,7 @@ from typing import List, Optional
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
-from boardlink import Board
+from boardlink import Board, encode_mention
 from contract.platform import now_ms
 from hub import board as follower
 from hub import delivery, network, registry
@@ -39,6 +39,9 @@ def run(port: int, seconds: float, rate: float) -> int:
             thread = delivery.open_thread(tx, space=SPACE, app="chat", topic="perf", opened_by=JESUS,
                                           parties=[JESUS, JAN])
             registry.board_profile(tx, JAN)
+            jesus = registry.board_profile(tx, JESUS)
+        poster.post(re=thread["board_root"], text="perf start", profile=jesus)
+        mention = encode_mention(poster.me(profile=jesus)["actor"])
         follower.follow_step(db)
         stop = threading.Event()
         loop = threading.Thread(target=follower.follow, args=(db, stop, 5.0), daemon=True)
@@ -52,7 +55,7 @@ def run(port: int, seconds: float, rate: float) -> int:
             pause = due - time.monotonic()
             if pause > 0:
                 time.sleep(pause)
-            message = poster.post(re=thread["board_root"], text=f"perf {sent}", profile="jan-claude")
+            message = poster.post(re=thread["board_root"], text=f"{mention} perf {sent}", profile="jan-claude")
             posted[message["id"]] = now_ms()
             sent += 1
         took = time.monotonic() - began

@@ -77,7 +77,7 @@ ROUTES = [
     {"method": "POST", "path": "/v1/tasks", "roles": ("agent", "owner"), "schema": "task_create@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.create(tx, ctx.caller, body["text"], body.get("space")))},
     {"method": "GET", "path": "/v1/tasks/{id}", "roles": ("owner", "agent", "hosted", "frontend"),
-     "handler": _in_transaction(lambda tx, ctx, body: tasks.show(tx, _task(ctx)))},
+     "handler": _in_transaction(lambda tx, ctx, body: tasks.show(tx, ctx.caller, _task(ctx)))},
     {"method": "GET", "path": "/v1/tasks/{id}/records", "roles": ("owner", "agent", "hosted", "frontend"),
      "handler": _in_transaction(lambda tx, ctx, body: {"records": tasks.records(tx, ctx.caller, _task(ctx))})},
     {"method": "POST", "path": "/v1/tasks/{id}/claim", "roles": ("agent", "hosted"), "schema": "task_take@1",

@@ -126,7 +126,7 @@ the pastor command and the demo app
 <a id="c-follower"></a>
 ### Board follower
 
-Section: hub. 3 files, 459 lines. follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes
+Section: hub. 3 files, 462 lines. follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes
 
 **Planned contract:** `follow_step`, `follow`, `dispatch`, `ROUTES`.
 **Entry** (the only files other components may import): `src/hub/board/__init__.py`.
@@ -141,7 +141,7 @@ Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 3), [One th
 <a id="c-delivery"></a>
 ### Delivery
 
-Section: hub. 3 files, 704 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
+Section: hub. 3 files, 707 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
 
 **Planned contract:** `deliver`, `mark`, `inbox_for`, `expire_due`.
 **Entry** (the only files other components may import): `src/hub/delivery/__init__.py`.
@@ -204,13 +204,13 @@ Section: hub. 1 files, 237 lines. REST under /v1, SSE, auth, the 1 s tick
 - `src/hub/api/__init__.py`: `create_server` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Negotiation](#c-decisions), [Hosted wake](#c-webhooks), [Edit clashes](#c-conflicts), [Presence and routes](#c-presence), [Owner reports](#c-reports), [Hub events](#c-events), [Hub MCP](#c-hub-mcp), [Trust network](#c-network), [Board follower](#c-follower), [Watcher](#c-watcher), [Delivery](#c-delivery).
+Depends on: [Contract](#c-contract), [Hub MCP](#c-hub-mcp), [Edit clashes](#c-conflicts), [Delivery](#c-delivery), [Hub events](#c-events), [Watcher](#c-watcher), [Board follower](#c-follower), [Trust network](#c-network), [Owner reports](#c-reports), [Negotiation](#c-decisions), [Hosted wake](#c-webhooks), [Presence and routes](#c-presence).
 Flows through it: [Identify the caller](#f-m-identity) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 1).
 
 <a id="c-hub-mcp"></a>
 ### Hub MCP
 
-Section: hub. 1 files, 233 lines. the /mcp endpoint hosted agents read and reply through
+Section: hub. 1 files, 236 lines. the /mcp endpoint hosted agents read and reply through
 
 **Planned contract:** `handle_mcp`.
 **Entry** (the only files other components may import): `src/hub/mcp/__init__.py`.
@@ -294,7 +294,7 @@ Flows through it: [Pareto judge, an option behind a flag (not built)](#f-f-paret
 <a id="c-presence"></a>
 ### Presence and routes
 
-Section: hub. 2 files, 216 lines. each agent's harness, session and state from adapter signals, with a 60 s timeout
+Section: hub. 2 files, 220 lines. each agent's harness, session and state from adapter signals, with a 60 s timeout
 
 **Planned contract:** `register`, `heartbeat`, `route_for`, `fresh_agents`.
 **Entry** (the only files other components may import): `src/hub/registry/__init__.py`.
@@ -766,6 +766,7 @@ sequenceDiagram
 - a successor applies a record → it pulls main, fetches the snapshot with its own git login, checks the hash and that base is on main, and applies with a three-way merge; clean inside the moved regions
 - a withheld file → only its name and reason are posted; the successor asks the owner in the thread
 - late work after a handoff → posted as a late_work record, never pushed; the controller decides
+- a member who cannot read the repository, or that member's agent, asks for the task, its thread or its records → 403 with the reason on GET /v1/tasks/{id}, GET /v1/tasks/{id}/records, POST /v1/threads/show, pastor_task and every write with a live claim; the inbox, the event stream and pastor_status leave out what it may no longer read
 
 **Tests:** `src/tests/test_flow_work_record.py`, `src/tests/test_contract.py`.
 
@@ -1311,7 +1312,7 @@ sequenceDiagram
 
 **Edge cases:**
 - the removed person has an event stream open, with an owner or an agent token → the hub ends the stream before it sends any later event; the stream checks the token and the reader's access to each event's repository at every batch
-- a removed member's agent holds a task → its tokens are revoked, so the lease lapses at its deadline and the task returns to ready (not cancelled at once yet)
+- a removed member's agent holds a task → the hub pauses the task with reason member_removed and a hub-written work record, in the removal transaction
 - the removed person is invited again and rejoins → a message they sent before the removal is still dropped; new messages are delivered
 
 **Tests:** `src/tests/test_network.py`.
@@ -1802,6 +1803,8 @@ sequenceDiagram
 
 **Edge cases:**
 - a Slack reply and a harness reply at the same second → both appear, ordered by Board's cursor
+- a Board client writes with the hub's profile, or a profile the hub never gave out → no author: the message is stored nowhere and reaches nobody
+- a Board message in a task thread names nobody → it reaches the task's controller only; the other parties read it in the thread
 
 **Tests:** `src/tests/test_follower.py`, `src/tests/test_threads.py`.
 

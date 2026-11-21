@@ -17,7 +17,6 @@ import os
 import selectors
 import socket
 import statistics
-import subprocess
 import sys
 import tempfile
 import threading
@@ -28,6 +27,10 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 SRC = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SRC))
+
+from tests.board_serve import ServedHub, port_range
+
 RESULTS = SRC / "tests" / "budget_results.json"
 BUDGETS = {"send-message": 50.0, "frontend-stream": 20.0}
 JESUS, JAN = "jesus/codex#perf", "jan/claude-code#perf"
@@ -40,18 +43,10 @@ def pct(values, q):
 
 
 class Hub:
-    def __init__(self, folder: str):
+    def __init__(self, folder: str, ports: range):
         self.log = os.path.join(folder, "hub.log")
-        tokens = os.path.join(folder, "tokens.json")
-        with open(self.log, "w") as log:
-            self.process = subprocess.Popen(
-                [sys.executable, "-m", "pastor", "serve", "--db", os.path.join(folder, "hub.sqlite3"),
-                 "--port", "0", "--bootstrap-owner-tokens", tokens],
-                stdout=subprocess.PIPE, stderr=log, text=True, cwd=SRC,
-                env=dict(os.environ, PASTOR_HOME=folder, PASTOR_LOG="on"))
-        self.url = self.process.stdout.readline().strip()
-        with open(tokens) as file:
-            self.owners = json.load(file)
+        self.served = ServedHub(folder, ports, env={"PASTOR_LOG": "on"}).start()
+        self.url, self.owners = self.served.url, self.served.tokens
         self.tokens = {}
         for owner, agent in (("jesus", JESUS), ("jan", JAN)):
             card = {"agent": agent, "owner": owner, "space": "perf", "kind": "local_harness"}
@@ -74,9 +69,7 @@ class Hub:
         return [line["ms"] for line in lines if line["path"] == path]
 
     def close(self) -> None:
-        self.process.terminate()
-        self.process.wait(timeout=10)
-        self.process.stdout.close()
+        self.served.close()
 
 
 def ask(i: int, thread=None) -> dict:
@@ -134,9 +127,9 @@ class Subscribers:
             key.fileobj.close()
 
 
-def run_once() -> dict:
+def run_once(ports: range) -> dict:
     with tempfile.TemporaryDirectory() as folder:
-        hub = Hub(folder)
+        hub = Hub(folder, ports)
         try:
             jesus = hub.tokens[JESUS]
             sent_ok = lambda answer: answer["receipts"][0]["state"] == "sent" and answer["message"]["seq"] >= 1
@@ -170,8 +163,9 @@ def run_once() -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--ports", default="8810-8814", help="the range to take the Board's and the hub's ports from")
     args = parser.parse_args()
-    runs = [run_once() for _ in range(args.runs)]
+    runs = [run_once(port_range(args.ports)) for _ in range(args.runs)]
     summary = {}
     for name, key in (("send", "send"), ("send in an existing thread", "in_thread"),
                       ("signal round trip (HTTP, auth, empty write)", "floor"), ("hub handling of send", "handled"),
