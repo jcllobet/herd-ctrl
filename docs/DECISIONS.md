@@ -105,6 +105,8 @@ Decision.
   other agent when the holder asks) is the controller. Its `decide` agrees; silence lets the deadline lapse and
   nothing moves. After the owners' veto window the record is written, the hub releases the part (the bridge fails
   and reopens the board task), reserves it for the taker and tells both. The taker's claim moves the board claim.
+  If the giver released the part during the veto window, the hub still reserves it for the taker. If the part is
+  already done or held by someone else, the hub leaves a note saying the handover came too late.
 - New event types: `board.task_offered`, `board.handover_asked`, `board.handover_agreed`, `task.part_wanted`,
   `task.part_handover`. The last two also land as board notes.
 
