@@ -127,7 +127,7 @@
     const ctx = canvas.getContext("2d", { alpha: false });
     const statusEl = document.getElementById("status");
     const FONT_SIZE = 14, GRASS = " .·,:;'\"", BG = "#07080a", WOOL = "#ece7d8", LEGS = "#8d9099", DOG_INK = "#b6f24a";
-    const MIRROR = { "(": ")", ")": "(", "/": "\\", "\\": "/", "<": ">", ">": "<" };
+    const MIRROR = { "(": ")", ")": "(", "{": "}", "}": "{", "/": "\\", "\\": "/", "<": ">", ">": "<" };
     const flip = (rows) => rows.map((row) => [...row].reverse().map((c) => MIRROR[c] ?? c).join(""));
     const facing = (rows) => ({ 1: rows, "-1": flip(rows) });
     const SHEEP = {
@@ -135,9 +135,16 @@
       walkB: facing([" .@@@@@.  ", "(@@@@@@@)o", "  /\\  /\\  "]),
       graze: facing([" .@@@@@.  ", "(@@@@@@@)\\", "  ||  || o"]),
     };
+    const COAT = [
+      String.raw`              _;;;;_  `,
+      String.raw`  _;;;;;;;;;;;;"""""\ `,
+      String.raw` (|||||||||||||'""' o)`,
+      String.raw`{|||||||||||||||  \_/ `,
+      String.raw`  ||||||||||||   ' U  `,
+    ];
     const DOG = {
-      runA: facing(["      __ ", "(\\___/ o>", " /|  /|  "]),
-      runB: facing(["      __ ", "(\\___/ o>", " |\\  |\\  "]),
+      runA: facing(COAT.concat(String.raw`  ||| |||    ||| |||  `)),
+      runB: facing(COAT.concat(String.raw`  ))) (((    ))) (((  `)),
     };
     const font = `${FONT_SIZE}px ${getComputedStyle(document.body).fontFamily}`;
 
@@ -294,7 +301,7 @@
     }
 
     function drawSprite(sprite, x, y, colors, glow = "") {
-      const left = Math.round(x - (sprite[0].length * cw) / 2), top = Math.round(y - 1.5 * ch);
+      const left = Math.round(x - (sprite[0].length * cw) / 2), top = Math.round(y - (sprite.length / 2) * ch);
       sprite.forEach((row, r) => {
         const first = row.search(/\S/);
         if (first < 0) return;
@@ -328,7 +335,7 @@
       for (const a of actors) {
         if (a === dog) {
           const moving = dog.speed > 30, frame = moving && Math.floor(dog.stride / 16) % 2 ? "runB" : "runA";
-          drawSprite(DOG[frame][dog.face], dog.x, dog.y, [DOG_INK, DOG_INK, DOG_INK], "rgba(182,242,74,.55)");
+          drawSprite(DOG[frame][dog.face], dog.x, dog.y, [DOG_INK, DOG_INK, DOG_INK, DOG_INK, DOG_INK, "#86b33a"], "rgba(182,242,74,.55)");
           continue;
         }
         const moving = a.speed > 10;
