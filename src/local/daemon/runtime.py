@@ -185,7 +185,7 @@ class Daemon:
         return {"agent": s.agent, "owner": s.owner, "space": s.space, "presence": s.presence,
                 "hub": "connected" if self.hub.connected else "unreachable", "unread": unread,
                 "threads": [{"thread": t, "role": role} for t, role in threads.items()], "decisions": decisions,
-                "parts": [{"part": part, "epoch": held.get("epoch")} for part, held in s.claims.items()]}
+                "tasks": [{"task": task, "epoch": held.get("epoch")} for task, held in s.claims.items()]}
 
 
 def _ancestry(pid: int, parents: Dict[int, Optional[int]], depth: int = 4) -> List[int]:

@@ -1,11 +1,15 @@
 import json
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
 import tempfile
 import unittest
 from pathlib import Path
 
 from contract import (ACTS_BY_MODE, SCHEMAS, AgentCard, Budget, DataItem, Decision, DecisionRecord, Envelope,
-                             Message, Participant, PastorEvent, PlanStep, Reach, Receipt, Recipient, TaskPart, Thread,
+                             Message, Participant, PastorEvent, PlanStep, Reach, Receipt, Recipient, Thread,
                              Wake, parse)
+from contract.records import check_work_record
 from contract.schema import load_schemas
 from contract.platform import PastorError
 
@@ -31,9 +35,24 @@ class FixtureTest(unittest.TestCase):
                 self.assertTrue(caught.exception.message.startswith(case["path"] + ":"), caught.exception.message)
                 self.assertIn(name, caught.exception.hint)
 
+    def test_the_mock_serves_a_task_and_its_work_records_from_the_fixtures(self):
+        from contract import serve_mock
+        server = ThreadingHTTPServer(("127.0.0.1", 0), serve_mock.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}/v1/tasks/t_01JDA0"
+        with urllib.request.urlopen(base) as answer:
+            self.assertEqual(json.loads(answer.read())["state"], "completed")
+        with urllib.request.urlopen(base + "/records") as answer:
+            records = json.loads(answer.read())["records"]
+        self.assertEqual([r["seq"] for r in records], [1, 2])
+        for record in records:
+            check_work_record(record)
+
     def test_the_mock_feed_matches_the_frozen_event_schema(self):
         lines = (CONTRACT / "mock-events.jsonl").read_text().splitlines()
-        self.assertEqual(len(lines), 58)
+        self.assertEqual(len(lines), 52)
         for line in lines:
             parse("event@1", json.loads(line))
 
@@ -46,7 +65,7 @@ class TypesTest(unittest.TestCase):
         (Receipt, "receipt@1", ()), (Thread, "thread@1", ()), (Participant, "thread@1", ("participants", "items")),
         (Decision, "decision@1", ()), (Budget, "decision@1", ("budget",)),
         (DecisionRecord, "decision_record@1", ()), (PlanStep, "decision_record@1", ("plan", "items")),
-        (TaskPart, "task_part@1", ()), (PastorEvent, "event@1", ()), (Wake, "wake@1", ()),
+        (PastorEvent, "event@1", ()), (Wake, "wake@1", ()),
     ]
 
     def test_each_typed_shape_has_its_schemas_required_and_optional_keys(self):

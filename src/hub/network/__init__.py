@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Callable, Iterable, List, Optional
 
 from contract.platform import OWNER_NAME, PastorError, log_event, now_ms
@@ -12,6 +13,16 @@ EVERY = "*"
 INVITE_MS = 7 * 24 * 60 * 60 * 1000
 Removed = Callable[[object, str], None]
 _on_removed: List[Removed] = []
+
+
+def channel_of(space: str) -> str:
+    if space == SPACE:
+        return SPACE
+    parts = space.split("/")
+    if len(parts) > 1 and "." in parts[0]:
+        parts = parts[1:]
+    segments = [re.sub(r"[^a-z0-9_-]+", "-", part.lower()).strip("-") or "x" for part in parts]
+    return "repo/" + "/".join(s if s[0].isalnum() else "x" + s for s in segments)
 
 
 def owner_of(agent: str) -> str:
@@ -69,7 +80,7 @@ def refusal(tx, logins: Iterable[str], repo: str, sent_ms: Optional[int] = None)
             return f"{login} was removed from the network"
         if state != "member":
             return f"{login} is not a member of the network"
-        if not can_read(tx, login, repo):
+        if repo != SPACE and not can_read(tx, login, repo):
             return f"{login} cannot read {repo}"
     return None
 

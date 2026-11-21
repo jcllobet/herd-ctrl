@@ -13,7 +13,8 @@ from tests.support import LiveHub
 
 CONTRACT_STATUS = {
     "invalid_input": 400, "unauthorized": 401, "forbidden": 403, "not_found": 404, "claim_lost": 409,
-    "part_claimed": 409, "reserved": 409, "act_not_allowed": 409, "invalid_state": 409, "database_error": 503,
+    "task_claimed": 409, "record_required": 409, "act_not_allowed": 409, "invalid_state": 409,
+    "board_refused": 502, "board_unavailable": 503, "database_error": 503,
 }
 
 

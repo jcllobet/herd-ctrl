@@ -1,21 +1,48 @@
 import json
 import os
+import shutil
 import tempfile
 import threading
 import urllib.request
 from typing import Any, Dict, Optional, Tuple
+from unittest import mock
 from urllib.error import HTTPError
 
+from boardlink import Board
 from hub.api import create_server
 from hub.db import open_db, transaction
 from hub.network import found
 from hub.registry import register_agent
+from tests.fake_board import FakeBoard
+
+
+def with_board(test, db, board: Optional[FakeBoard] = None) -> FakeBoard:
+    board = board or FakeBoard()
+    test.addCleanup(board.close)
+    db.board = Board(board.url, board.token)
+    return board
+
+
+def board_env(test) -> None:
+    board = FakeBoard()
+    test.addCleanup(board.close)
+    folder = tempfile.mkdtemp()
+    test.addCleanup(shutil.rmtree, folder, True)
+    token_file = os.path.join(folder, "board-token")
+    with open(token_file, "w") as out:
+        out.write(board.token)
+    patch = mock.patch.dict(os.environ, {"PASTOR_BOARD_URL": board.url, "PASTOR_BOARD_TOKEN_FILE": token_file})
+    patch.start()
+    test.addCleanup(patch.stop)
 
 
 class LiveHub:
-    def __init__(self, owners=("jesus", "jan"), ping_s: float = 15.0, routes=None, ticks=None):
+    def __init__(self, owners=("jesus", "jan"), ping_s: float = 15.0, routes=None, ticks=None, board=None):
         self._folder = tempfile.TemporaryDirectory()
         self.db = open_db(os.path.join(self._folder.name, "hub.sqlite3"))
+        self.board = board or FakeBoard()
+        self._own_board = board is None
+        self.db.board = Board(self.board.url, self.board.token)
         self.owner_tokens: Dict[str, str] = {}
         self.frontend_tokens: Dict[str, str] = {}
         with transaction(self.db) as tx:
@@ -36,6 +63,8 @@ class LiveHub:
     def close(self) -> None:
         self.server.shutdown()
         self.server.server_close()
+        if self._own_board:
+            self.board.close()
         self._folder.cleanup()
 
     def register(self, owner: str, agent: str, space: str = "demo", kind: str = "local_harness") -> str:

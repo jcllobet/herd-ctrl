@@ -67,12 +67,11 @@ def next_act(decision: dict, context: dict) -> Optional[dict]:
                                     os.path.join(context.get("cwd") or home, ".pastor", "owner.md")])
     session = prompt.summary(context.get("transcript_path"))
     thread_view = (shown or {}).get("thread") or {}
-    task = thread_view.get("app") == "task" or any("parts" in (b.get("value") or {}) for s in said for b in s.data)
     text = prompt.build(me=me, owner=owner, decision=decision, turn=move, said=said, owner_file=owner_file,
-                        session=session, topic=thread_view.get("topic", ""), task=task)
-    answer = cli.ask(text, schema=prompt.schema(move, decision["standing"], task), owner=owner, home=home)
+                        session=session, topic=thread_view.get("topic", ""))
+    answer = cli.ask(text, schema=prompt.schema(move, decision["standing"]), owner=owner, home=home)
     envelope = None if answer is None else prompt.read_answer(
-        answer, turn=move, me=me, thread=decision["thread"], parties=decision["standing"], task=task)
+        answer, turn=move, me=me, thread=decision["thread"], parties=decision["standing"])
     if envelope is None:
         log_event("negotiator.no_act", agent=me, decision=decision["id"], acts=list(move.acts),
                   reason="no answer" if answer is None else "unusable answer")

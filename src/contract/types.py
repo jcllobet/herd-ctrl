@@ -89,6 +89,7 @@ class _ThreadRequired(TypedDict):
 
 class Thread(_ThreadRequired, total=False):
     decision: Optional[str]
+    board_root: Optional[str]
 
 
 class Budget(TypedDict):
@@ -130,23 +131,6 @@ class DecisionRecord(TypedDict):
     at_ms: int
     plan: List[PlanStep]
     steps_done: List[int]
-
-
-class TaskPart(TypedDict):
-    id: str
-    task: str
-    goal: str
-    done_means: str
-    areas: List[str]
-    assignee: Optional[str]
-    reserved_until_ms: Optional[int]
-    needs: List[str]
-    status: str
-    flag: str
-    holder: Optional[str]
-    epoch: int
-    deadline_ms: Optional[int]
-    result: Optional[str]
 
 
 class PastorEvent(TypedDict):

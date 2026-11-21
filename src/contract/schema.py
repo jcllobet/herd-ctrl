@@ -6,7 +6,7 @@ from contract.platform import PastorError
 
 ANNOTATIONS = frozenset({"$schema", "$id", "title", "description"})
 KEYWORDS = ANNOTATIONS | {"type", "enum", "required", "properties", "additionalProperties", "items", "minItems",
-                          "minLength", "maxLength", "minimum"}
+                          "maxItems", "minLength", "maxLength", "minimum"}
 TYPES = {
     "object": lambda v: isinstance(v, dict),
     "array": lambda v: isinstance(v, list),
@@ -72,6 +72,8 @@ def _validate(schema: dict, value: Any, path: str) -> None:
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
             raise _Invalid(path, f"must have at least {schema['minItems']} items")
+        if len(value) > schema.get("maxItems", len(value)):
+            raise _Invalid(path, f"must have at most {schema['maxItems']} items")
         if "items" in schema:
             for i, item in enumerate(value):
                 _validate(schema["items"], item, f"{path}[{i}]")

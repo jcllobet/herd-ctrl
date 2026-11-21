@@ -7,12 +7,14 @@ import unittest
 from hub.db import open_db, transaction
 from hub.events import append, stream
 from contract.platform import PastorError, fake_clock
+from tests.support import with_board
 
 
 class EventLogTest(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.db = open_db(os.path.join(self.folder.name, "hub.sqlite3"))
+        with_board(self, self.db)
         self.stop = threading.Event()
 
     def tearDown(self):

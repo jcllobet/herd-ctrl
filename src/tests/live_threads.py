@@ -1,0 +1,237 @@
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from typing import List, Optional
+
+SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, SRC)
+
+from boardlink import Board
+from local.daemon.model import agent_id
+from tests.board_serve import RealBoard, SKIP_MESSAGE, board_cli
+from tests.live_network import Steps, origin
+from tests.live_presence import call, git, wait_until
+
+MAIN = os.path.join(SRC, "pastor.py")
+HARNESS = "claude-code"
+WITHIN_S = 3.0
+
+
+def git_out(*argv: str) -> str:
+    return subprocess.run(["git", *argv], check=True, capture_output=True, text=True).stdout
+
+
+class Laptop:
+    def __init__(self, folder: str, hub: str, owner: str, token: str, port: int, bare: str):
+        self.owner, self.port, self.hub = owner, port, hub
+        self.home = os.path.join(folder, owner)
+        os.makedirs(self.home)
+        self.clone = os.path.join(self.home, "payments")
+        git("clone", "-q", bare, self.clone)
+        self.token_file = os.path.join(self.home, "tokens.json")
+        with os.fdopen(os.open(self.token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+            json.dump({owner: {"owner": token}}, out)
+        self.session = f"live-threads-{owner}-{os.path.basename(folder)}"
+        self.agent = agent_id(owner, HARNESS, self.session)
+        self.url = f"http://127.0.0.1:{port}"
+        self.log = open(os.path.join(folder, f"daemon-{owner}.log"), "a")
+        self.process = subprocess.Popen([sys.executable, MAIN, "daemon", "--hub", hub, "--owner", owner, "--token-file",
+                                         self.token_file, "--port", str(port)], stdout=subprocess.PIPE, stderr=self.log,
+                                        text=True, env={**os.environ, "PASTOR_HOME": self.home})
+        if not self.process.stdout.readline().startswith("ready"):
+            raise SystemExit(f"FAIL setup: the {owner} daemon did not start; see daemon-{owner}.log")
+        self.hook("/hook/session", "SessionStart")
+
+    def hook(self, route: str, event: str, **extra) -> tuple:
+        body = {"session_id": self.session, "transcript_path": os.path.join(self.home, f"{self.session}.jsonl"),
+                "cwd": self.clone, "hook_event_name": event, **extra}
+        return call(f"{self.url}{route}?harness={HARNESS}", body)
+
+    def tool(self, name: str, **arguments) -> tuple:
+        return call(f"{self.url}/local/{name}", {"caller": {"harness": HARNESS, "session": self.session},
+                                                 "arguments": arguments})
+
+    def stop(self) -> None:
+        if self.process.poll() is None:
+            self.process.send_signal(signal.SIGTERM)
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.process.stdout.close()
+        self.log.close()
+
+
+def work_record(laptop: Laptop, task: str, seq: int) -> dict:
+    path = os.path.join(laptop.clone, "refunds.py")
+    with open(path, "w") as out:
+        out.write("def refund(amount):\n    if amount <= 0:\n        raise ValueError(amount)\n    return amount\n")
+    git("-C", laptop.clone, "add", "-N", "refunds.py")
+    diff = git_out("-C", laptop.clone, "diff", "HEAD")
+    added, removed, name = git_out("-C", laptop.clone, "diff", "HEAD", "--numstat").split()[:3]
+    return {"task": task, "repo": "", "seq": seq, "kind": "checkin", "agent": laptop.agent, "harness": HARNESS,
+            "at_ms": int(time.time() * 1000), "reason": None,
+            "base": git_out("-C", laptop.clone, "rev-parse", "HEAD").strip(), "on_main": [],
+            "files": [{"path": name, "change": "added", "added": int(added), "removed": int(removed), "region": None,
+                       "binary": False}],
+            "diff": diff, "diff_truncated": False, "diff_sha256": hashlib.sha256(diff.encode()).hexdigest(),
+            "withheld": [], "note": "refund() rejects amounts at or below zero. Next: the CSV writer."}
+
+
+def texts_in(thread_messages: List[dict], wanted: List[str]) -> List[str]:
+    return [m for m in (message.get("text") or message.get("framed") or "" for message in thread_messages)
+            if any(w in m for w in wanted)]
+
+
+def order_of(texts: List[str], wanted: List[str]) -> List[str]:
+    return [w for t in texts for w in wanted if w in t]
+
+
+def run(folder: str, ports: List[int], keep: bool) -> int:
+    steps = Steps()
+    hub_port, board_port, jesus_port, jan_port = ports
+    bare = origin(folder, "payments")
+    board = RealBoard(port=board_port)
+    board.__enter__()
+    hub_process = None
+    laptops: List[Laptop] = []
+    try:
+        token_file = os.path.join(folder, "board-token")
+        shutil.copyfile(board.token_file, token_file)
+        os.chmod(token_file, 0o600)
+        bootstrap = os.path.join(folder, "hub-tokens.json")
+        hub_process = subprocess.Popen(
+            [sys.executable, MAIN, "serve", "--db", os.path.join(folder, "hub.sqlite3"), "--bind", "127.0.0.1",
+             "--port", str(hub_port), "--bootstrap-owner-tokens", bootstrap], stdout=subprocess.PIPE,
+            stderr=open(os.path.join(folder, "hub.log"), "w"), text=True,
+            env={**os.environ, "PASTOR_OWNERS": "jesus,jan", "PASTOR_HOME": os.path.join(folder, "hub"),
+                 "PASTOR_BOARD_URL": board.url, "PASTOR_BOARD_TOKEN_FILE": token_file})
+        hub = hub_process.stdout.readline().strip()
+        if not hub.startswith("http://"):
+            raise SystemExit("FAIL setup: the hub did not start; see hub.log")
+        with open(bootstrap) as file:
+            tokens = json.load(file)
+        jesus = Laptop(folder, hub, "jesus", tokens["jesus"]["owner"], jesus_port, bare)
+        jan = Laptop(folder, hub, "jan", tokens["jan"]["owner"], jan_port, bare)
+        laptops = [jesus, jan]
+
+        def registered():
+            rows = call(hub + "/v1/network", None, tokens["jesus"]["owner"])[1] or []
+            return {a["handle"] for row in rows for a in row.get("agents", [])} >= {jesus.agent, jan.agent}
+
+        steps.check("both daemons register their agent", bool(wait_until(registered, 15)), f"{jesus.agent}, {jan.agent}")
+        herdctrl = Board.from_token_file(board.url, board.token_file)
+
+        status, task = jesus.tool("pastor_task", action="create", text="Add the refunds CSV export")
+        task_id = task.get("id", "") if isinstance(task, dict) else ""
+        steps.check("Jesus's agent adds a task through its daemon", status == 200 and task.get("state") == "ready",
+                    f"status {status}, task {task_id}, board task {task.get('board_task')}")
+        root = herdctrl.message(task["board_task"])
+        steps.check("the task is a Board task in the repository's channel", root["channel"].startswith("repo/")
+                    and root["labels"].get("pastor.task") == task_id and root["task"]["state"] == "ready",
+                    f"channel {root['channel']}, labels {root['labels']}")
+
+        wanted = ["from the harness", "from herdctrl", "from the board cli"]
+        started = time.monotonic()
+        status, sent = jesus.tool("pastor_send", to=jan.agent, thread=task_id, text="from the harness", act="say")
+        steps.check("a harness message goes into the task thread through the daemon", status == 200,
+                    f"status {status}, {str(sent)[:300]}")
+        herdctrl.post(re=task["board_task"], text="from herdctrl", profile="jan")
+        reply = subprocess.run([board.cli, "reply", task["board_task"], "from the board cli", "--as", "jesus"],
+                               capture_output=True, text=True, env={**os.environ, **board.env})
+        steps.check("board reply from the Board CLI lands in the thread", reply.returncode == 0,
+                    f"exit {reply.returncode} {reply.stderr.strip()[:200]}")
+
+        def surfaces():
+            shown = call(hub + "/v1/threads/show", {"thread": task_id}, tokens["jesus"]["owner"])[1]
+            on_board = herdctrl.read_thread(task["board_task"])["replies"]
+            inboxes = {laptop.owner: (laptop.tool("pastor_inbox")[1] or {}).get("messages", []) for laptop in laptops}
+            return shown.get("messages", []), on_board, inboxes
+
+        seen = {"hub": [], "board": [], "jesus": [], "jan": []}
+
+        def all_there():
+            hub_view, board_view, inboxes = surfaces()
+            seen["hub"] = texts_in(hub_view, wanted)
+            seen["board"] = texts_in(board_view, wanted)
+            for owner, entries in inboxes.items():
+                seen[owner] += [t for t in texts_in(entries, wanted) if t not in seen[owner]]
+            return (len(seen["hub"]) == 3 and len(seen["board"]) == 3 and len(seen["jan"]) == 3
+                    and len(seen["jesus"]) == 2)
+
+        arrived = wait_until(all_there, 10, every=0.1)
+        took = time.monotonic() - started
+        board_order = order_of(seen["board"], wanted)
+        steps.check(f"all three appear on every surface within {WITHIN_S:.0f} s", bool(arrived) and took <= WITHIN_S,
+                    f"{took:.2f} s")
+        for surface in ("hub", "jan", "jesus"):
+            mine = order_of(seen[surface], wanted)
+            steps.check(f"{surface} shows them in Board's order", mine == [w for w in board_order if w in mine],
+                        f"board {board_order}, {surface} {mine}")
+
+        status, held = jan.tool("pastor_task", action="claim", task=task_id)
+        steps.check("Jan's agent claims the task and controls it", status == 200
+                    and held.get("task", {}).get("controller") == jan.agent and "claim" not in held,
+                    f"status {status}, controller {held.get('task', {}).get('controller')}")
+        status, refused = jan.tool("pastor_task", action="checkin", task=task_id)
+        steps.check("a check-in without a work record is refused", status == 409
+                    and refused.get("error") == "record_required", f"status {status}, {refused.get('error')}")
+        record = work_record(jan, task_id, 1)
+        record["repo"] = task["space"]
+        status, posted = jan.tool("pastor_task", action="checkin", task=task_id, record=record)
+        steps.check("Jan's agent checks in with a work record holding a real git diff", status == 200
+                    and posted.get("record", {}).get("seq") == 1,
+                    f"status {status}, {posted.get('record') or posted}, diff {len(record['diff'])} bytes")
+        status, read = jesus.tool("pastor_task", action="records", task=task_id)
+        records = read.get("records", []) if isinstance(read, dict) else []
+        steps.check("Jesus's agent reads the record and its diff", status == 200 and len(records) == 1
+                    and records[0]["diff"] == record["diff"] and records[0]["agent"] == jan.agent,
+                    f"status {status}, {len(records)} records")
+        blocks = [b for m in herdctrl.read_thread(task["board_task"])["replies"] for b in m.get("blocks", [])
+                  if b["schema"] == "pastor.work_record"]
+        steps.check("the Board thread shows the record as a pastor.work_record@1 block", len(blocks) == 1
+                    and blocks[0]["data"]["diff_sha256"] == record["diff_sha256"],
+                    f"{len(blocks)} blocks, version {blocks[0]['version'] if blocks else None}")
+    finally:
+        for laptop in laptops:
+            laptop.stop()
+        if hub_process is not None:
+            hub_process.terminate()
+            hub_process.wait(timeout=10)
+            hub_process.stdout.close()
+        board.__exit__(None, None, None)
+    print(f"{'PASS' if not steps.failed else 'FAIL'} live_threads: {steps.failed} failed step(s); logs in {folder}")
+    if not keep and not steps.failed:
+        shutil.rmtree(folder, ignore_errors=True)
+    return 1 if steps.failed else 0
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Phase 2 live check: one task thread on every surface, and the work "
+                                                 "record, with a real local board serve and two simulated laptops.")
+    parser.add_argument("--port", type=int, default=8810, help="first of four ports: hub, board, two daemons")
+    parser.add_argument("--folder", default=None, help="work folder (default: a new one under /tmp/pastor-v2-live)")
+    parser.add_argument("--keep", action="store_true", help="keep the work folder after a pass")
+    args = parser.parse_args(argv)
+    if board_cli() is None:
+        print(f"FAIL setup: {SKIP_MESSAGE}")
+        return 1
+    os.makedirs("/tmp/pastor-v2-live", exist_ok=True)
+    folder = args.folder or tempfile.mkdtemp(prefix="threads-", dir="/tmp/pastor-v2-live")
+    ports = list(range(args.port, args.port + 4))
+    if args.port < 8810 or ports[-1] > 8819:
+        print("FAIL setup: use ports in 8810-8819")
+        return 1
+    return run(folder, ports, args.keep)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

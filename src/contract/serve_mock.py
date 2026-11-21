@@ -6,6 +6,9 @@ from pathlib import Path
 
 EVENTS = [line for line in (Path(__file__).with_name("mock-events.jsonl")).read_text().splitlines() if line]
 MEMBERS = json.loads((Path(__file__).parent / "fixtures" / "network_member@1.json").read_text())["valid"]
+RECORDS = json.loads((Path(__file__).parent / "fixtures" / "work_record@1.json").read_text())["valid"]
+TASKS = {json.loads(line)["data"]["id"]: json.loads(line)["data"] for line in EVENTS
+         if json.loads(line)["type"].startswith("task.")}
 WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
 
@@ -63,6 +66,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/v1/network":
             self._json(MEMBERS)
+            return
+        parts = self.path.strip("/").split("/")
+        if parts[:2] == ["v1", "tasks"] and len(parts) in (3, 4) and parts[2] in TASKS:
+            if len(parts) == 3:
+                self._json(TASKS[parts[2]])
+            elif parts[3] == "records":
+                self._json({"records": [r for r in RECORDS if r["task"] == parts[2]]})
+            else:
+                self.send_error(404)
             return
         if not self.path.startswith("/v1/events"):
             self.send_error(404)

@@ -1,0 +1,15 @@
+{
+  "valid": [
+    {
+      "text": "Excel's, with a BOM"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.text",
+      "value": {
+        "text": ""
+      }
+    }
+  ]
+}

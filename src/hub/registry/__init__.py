@@ -87,6 +87,34 @@ def register_agent(tx, card: dict, role: str, token: Optional[str] = None) -> st
     return token
 
 
+def profile_name(identity: str) -> str:
+    if identity == "hub":
+        return "pastor"
+    name = re.sub(r"[^a-z0-9]+", "-", identity.lower()).strip("-") or "agent"
+    return (name if name[0].isalpha() else "p" + name)[:32].rstrip("-")
+
+
+def board_profile(tx, identity: str) -> str:
+    row = tx.execute("SELECT board_profile FROM agents WHERE id = ?", (identity,)).fetchone()
+    if row is not None and row["board_profile"]:
+        return row["board_profile"]
+    name = profile_name(identity)
+    if row is not None:
+        tx.execute("UPDATE agents SET board_profile = ? WHERE id = ?", (name, identity))
+    return name
+
+
+def identity_of_profile(tx, profile: str) -> Optional[str]:
+    row = tx.execute("SELECT id FROM agents WHERE board_profile = ? AND revoked_ms IS NULL ORDER BY created_ms LIMIT 1",
+                     (profile,)).fetchone()
+    if row is not None:
+        return row["id"]
+    for row in tx.execute("SELECT id FROM agents WHERE board_profile IS NULL AND revoked_ms IS NULL ORDER BY created_ms"):
+        if profile_name(row["id"]) == profile:
+            return row["id"]
+    return None
+
+
 def revoke(tx, owner: str) -> List[str]:
     rows = tx.execute("SELECT id, role FROM agents WHERE owner = ? AND revoked_ms IS NULL ORDER BY id",
                       (owner,)).fetchall()

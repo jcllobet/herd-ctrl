@@ -6,10 +6,10 @@ import time
 import unittest
 from unittest import mock
 
-from hub import decisions, delivery, tasks
+from hub import decisions, delivery, watcher
 from tests.support import LiveHub
 
-STEPS = ["delivery.expire_due", "tasks.expire_leases", "decisions.tick"]
+STEPS = ["delivery.expire_due", "watcher.watch_tick", "decisions.tick"]
 
 
 class ExpireDueFlowTest(unittest.TestCase):
@@ -24,7 +24,7 @@ class ExpireDueFlowTest(unittest.TestCase):
             return front_door
 
         with mock.patch.object(delivery, "expire_due", step(STEPS[0])), \
-                mock.patch.object(tasks, "expire_leases", step(STEPS[1])), \
+                mock.patch.object(watcher, "watch_tick", step(STEPS[1])), \
                 mock.patch.object(decisions, "tick", step(STEPS[2])):
             hub = LiveHub()
         log = io.StringIO()
@@ -50,10 +50,10 @@ class ExpireDueFlowTest(unittest.TestCase):
         self.assertEqual((failed, served), ([], "agent.joined"))
 
     def test_a_crashing_step_is_logged_and_never_stops_the_other_steps_or_the_hub(self):
-        names, _, failed, served = self.run_ticker(crashing="tasks.expire_leases")
+        names, _, failed, served = self.run_ticker(crashing="watcher.watch_tick")
         self.assertEqual(names[:9], STEPS * 3)
         self.assertGreaterEqual(len(failed), 3)
-        self.assertEqual(set(failed), {"tasks.expire_leases"})
+        self.assertEqual(set(failed), {"watcher.watch_tick"})
         self.assertEqual(served, "agent.joined")
 
 

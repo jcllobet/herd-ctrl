@@ -12,6 +12,8 @@ from hub.db import open_db, transaction
 from contract.platform import PastorError, fake_clock, new_id
 from tests.models import checker
 from tests.models import delivery as model
+from boardlink import Board
+from tests.fake_board import FakeBoard
 
 DEPTH = 12
 RANDOM_WALKS = 150
@@ -138,12 +140,14 @@ class Walker:
         self.template = os.path.join(folder, "template.sqlite3")
         open_db(self.template)
         self.walked = 0
+        self.board = FakeBoard()
 
     def walk(self, path) -> None:
         self.walked += 1
         file = os.path.join(self.folder, f"walk{self.walked}.sqlite3")
         shutil.copyfile(self.template, file)
         db = open_db(file)
+        db.board = Board(self.board.url, self.board.token)
         try:
             with fake_clock(START) as clock:
                 first = path[0][1]
@@ -256,6 +260,7 @@ class DeliveryConformanceTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.walker = Walker(folder.name)
+        self.addCleanup(self.walker.board.close)
 
     def test_the_model_itself_holds(self):
         report = checker.check(model.model())

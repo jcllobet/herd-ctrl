@@ -1,21 +1,33 @@
 {
   "valid": [
     {
-      "with": [
-        "jan",
-        "jesus/grok"
-      ],
-      "goal": "Export refunds as CSV",
-      "mode": "peers"
+      "action": "create",
+      "text": "Add the refunds CSV export"
+    },
+    {
+      "action": "claim",
+      "task": "t_01JDA0"
+    },
+    {
+      "action": "checkin",
+      "task": "t_01JDA0",
+      "record": {
+        "seq": 1
+      }
     }
   ],
   "invalid": [
     {
-      "path": "$.mode",
+      "path": "$.action",
       "value": {
-        "with": "jan",
-        "goal": "x",
-        "mode": "vote"
+        "action": "split",
+        "task": "t_01JDA0"
+      }
+    },
+    {
+      "path": "$.action",
+      "value": {
+        "task": "t_01JDA0"
       }
     }
   ]

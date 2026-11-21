@@ -3,44 +3,37 @@
   "$id": "tool.pastor_task@1",
   "type": "object",
   "properties": {
-    "with": {
-      "type": [
-        "string",
-        "array"
-      ],
-      "minLength": 1,
-      "maxLength": 200,
-      "minItems": 1,
-      "items": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 200
-      }
-    },
-    "goal": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 4000
-    },
-    "constraints": {
-      "type": "string",
-      "minLength": 0,
-      "maxLength": 4000
-    },
-    "mode": {
+    "action": {
       "type": "string",
       "enum": [
-        "peers",
-        "debate",
-        "first_come",
-        "pareto"
+        "create",
+        "claim",
+        "show",
+        "renew",
+        "checkin",
+        "complete",
+        "pause",
+        "resume",
+        "records"
       ]
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "record": {
+      "type": "object"
     }
   },
   "additionalProperties": false,
-  "description": "Hand a task to several agents. They agree on a split into parts before anyone claims one.",
+  "description": "Work on a task on your repository's board: create one, claim it, renew it, check in, complete or pause with a pastor.work_record@1 record, resume it, show it, or read its records. The claim stays with Pastor.",
   "required": [
-    "with",
-    "goal"
+    "action"
   ]
 }

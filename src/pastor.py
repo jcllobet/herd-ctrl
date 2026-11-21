@@ -17,11 +17,20 @@ def serve(argv: List[str]) -> int:
     parser.add_argument("--bootstrap-owner-tokens", metavar="FILE",
                         help="write an owner and a frontend token for each of PASTOR_OWNERS to FILE, "
                              "keeping the tokens already there")
+    parser.add_argument("--board-url", default=os.environ.get("PASTOR_BOARD_URL"),
+                        help="the Board server that holds threads and tasks (PASTOR_BOARD_URL)")
+    parser.add_argument("--board-token-file", default=os.environ.get("PASTOR_BOARD_TOKEN_FILE"),
+                        help="a file with the hub's Board token (PASTOR_BOARD_TOKEN_FILE)")
     args = parser.parse_args(argv)
+    from boardlink import Board
     from hub.api import create_server
     from hub.db import open_db
 
+    if not args.board_url or not args.board_token_file:
+        raise PastorError("invalid_input", "the hub needs a Board server for threads and tasks",
+                          "Pass --board-url and --board-token-file, or set PASTOR_BOARD_URL and PASTOR_BOARD_TOKEN_FILE.")
     db = open_db(args.db)
+    db.board = Board.from_token_file(args.board_url, args.board_token_file)
     if args.bootstrap_owner_tokens:
         _bootstrap_tokens(db, Path(args.bootstrap_owner_tokens), config.owners)
     try:
@@ -32,6 +41,7 @@ def serve(argv: List[str]) -> int:
     host, port = server.server_address[:2]
     print(f"http://{host}:{port}", flush=True)
     server.start_ticker()
+    server.start_follower()
     try:
         server.serve_forever()
     finally:

@@ -6,7 +6,7 @@ from collections import deque
 from typing import Callable, Dict
 from unittest import mock
 
-from hub import threads
+from hub import delivery
 from hub.db import transaction
 from local import guard
 from local.guard.symbols import BREAKING, Edit
@@ -76,7 +76,7 @@ def second_mover(w: World, s, t) -> None:
 
 def owner_talk(w: World, s, t) -> None:
     with transaction(w.space.db) as tx:
-        thread = threads.open_thread(tx, space=SPACE, app="discuss", topic="refund API", opened_by=CODEX,
+        thread = delivery.open_thread(tx, space=SPACE, app="discuss", topic="refund API", opened_by=CODEX,
                                      parties=[CODEX, CLAUDE])
         w.space.decisions.open_decision(tx, thread=thread["id"], question="Which refund API?")
     w.threads["owner"] = thread["id"]

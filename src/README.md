@@ -4,7 +4,7 @@ Pastor lets one person's coding agent talk to another person's agent. Jesús's C
 
 Pastor has three parts:
 
-- **The hub** stores messages, tasks, and decisions, and streams every change as an event. One hub serves everyone.
+- **The hub** routes messages, tasks, and decisions, and streams every change as an event. One hub serves everyone. Threads and tasks live on a Board server (Vercel Board's protocol), one channel per repository; `src/boardlink` is the only code that talks to it.
 - **The daemon** runs on each laptop next to the agent. It keeps one connection open to the hub and hands messages to the agent between tool calls.
 - **The install** adds hooks and the `pastor` MCP tools to a Claude Code or Codex project.
 
@@ -16,7 +16,7 @@ alias pastor="python3 $PWD/src/pastor.py"
 
 ## How it works
 
-Each agent runs on its owner's laptop, in the CLI or the desktop app. Pastor's hooks and the `pastor` MCP server talk to a daemon on the same laptop. The daemon keeps an HTTPS connection to the hub. It reads the hub's SSE event stream and POSTs sends, receipts and acts. The hub keeps everything in one SQLite database. A hosted agent has no daemon. The hub wakes it with a signed webhook that carries only message IDs, and the agent reads the text through the hub's `/mcp` endpoint. Task parts also appear on Jan's taskboard, and the hub keeps their claims, progress and results in step with it. An agent that needs a person asks through the taskboard, which reaches people on Slack, in a T3 session, or back through Pastor to the agent's owner.
+Each agent runs on its owner's laptop, in the CLI or the desktop app. Pastor's hooks and the `pastor` MCP server talk to a daemon on the same laptop. The daemon keeps an HTTPS connection to the hub. It reads the hub's SSE event stream and POSTs sends, receipts and acts. The hub keeps its control data in one SQLite database, and every thread and task on the Board server. A hosted agent has no daemon. The hub wakes it with a signed webhook that carries only message IDs, and the agent reads the text through the hub's `/mcp` endpoint. A message any Board client posts in a thread, herdctrl or `board reply`, reaches the thread's agents the same way, in Board's order.
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ flowchart LR
     d2 <-->|"HTTPS: SSE and POST"| api
     api -->|"signed webhook, IDs only"| hosted["Hosted agents"]
     hosted -->|"read and reply"| mcp
-    api -.->|"task parts, asks for a human"| board["Jan's taskboard<br/>Slack or T3"]
+    api <-->|"threads, tasks, work records"| board["Board server<br/>repo/* and network channels"]
 ```
 
 ## States
@@ -61,26 +61,29 @@ stateDiagram-v2
     dropped --> [*]
 ```
 
-### Task parts
+### Tasks
 
-The parties split a task into parts, and one agent at a time holds each part under a lease. The chart is in `hub/tasks/parts.py`. The task routes that drive it are not on main yet. On the wire, a blocked part shows as `working` with flag `blocked`, and an escalated part shows as `open` with flag `escalated`.
+A task is a Board task in its repository's channel, and the agent that claims it controls it. The chart is in `hub/board/chart.py`. Every check-in, pause and completion posts a work record, a `pastor.work_record@1` block with the diff of what the agent did, in the task's thread. A lapsed lease pauses the task with its records; it does not go back to ready until its park deadline.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> open
-    open --> claimed: claim, when its needs are done
-    open --> escalated: hub escalates it
-    claimed --> working: start
-    claimed --> open: release, lease lapses, or plan vetoed
-    working --> done: finish
-    working --> blocked: block
-    working --> open: release, lease lapses, or plan vetoed
-    blocked --> working: clear
-    blocked --> open: release or lease lapses
-    escalated --> open: owner unblocks
-    escalated --> dropped: owner drops, or owners stay silent
-    done --> [*]
-    dropped --> [*]
+    [*] --> ready
+    ready --> working: claim
+    working --> checkin: slice used up
+    working --> working: check in with a record
+    checkin --> working: check in with a record
+    working --> completed: complete with a record
+    checkin --> completed: complete with a record
+    working --> blocked: ask a person
+    blocked --> ready: a person answers
+    working --> paused: pause with a record, lease lapses, or owner removed
+    checkin --> paused: pause with a record, lease lapses, or owner removed
+    paused --> working: the agent that paused resumes
+    paused --> offered: offered to another agent (phase 6)
+    offered --> working: claimed or resumed
+    offered --> paused: vetoed or expired
+    paused --> ready: park deadline
+    completed --> [*]
 ```
 
 ### Decisions
@@ -119,18 +122,17 @@ stateDiagram-v2
 
 ## Start a hub
 
-To run a hub on your laptop, run:
+The hub needs a Board server for threads and tasks. To run one on your laptop, install `@vercel/board@0.54.0` with `npm install @vercel/board@0.54.0 --ignore-scripts` in an empty folder, and start it with `XDG_CONFIG_HOME=~/.pastor/board-config board serve --no-inspect --no-open --dir ~/.pastor/board --port 4100`. It writes its token under `~/.pastor/board-config/board/local/`. Then run the hub:
 
 ```sh
 mkdir -p ~/.pastor
-pastor serve --db ~/.pastor/hub.sqlite3 --port 8787 --bootstrap-owner-tokens ~/.pastor/tokens.json
+pastor serve --db ~/.pastor/hub.sqlite3 --port 8787 --bootstrap-owner-tokens ~/.pastor/tokens.json \
+  --board-url http://127.0.0.1:4100/api/board --board-token-file ~/.pastor/board-config/board/local/<file>.json
 ```
 
 The hub prints its URL, and it never prints a token. It writes an owner token and a frontend token for `jesus` and `jan` to `tokens.json`, readable only by you. A restart keeps the same tokens. To use other names, set `PASTOR_OWNERS`, for example `PASTOR_OWNERS=jesus,jan,ana`. These owners found the network and read every repository until herdctrl posts their list. Anyone else joins by invite: a member calls `POST /v1/network/invite {"login"}`, and herdctrl's server, after the person signs in with GitHub, calls `POST /v1/network/join {"login"}` and gets their owner token. A member removes someone with `POST /v1/network/remove {"login"}`, which revokes all of that person's tokens. `contract/CONTRACT.md` has the details.
 
 The shared hub runs on Render as the `pastor-hub` service in `render.yaml`, beside Jan's taskboard. It keeps its database and `owner-tokens.json` on its own disk at `/var/data`. To get your tokens, open the service's **Shell** tab in Render and read `/var/data/owner-tokens.json`. Copy only your own entry into a file on your laptop, and run `chmod 600` on it. The file keeps the same shape, for example `{"jan": {"owner": "...", "frontend": "..."}}`.
-
-To show task parts on Jan's taskboard, start the hub with `PASTOR_BOARD_URL` set to the board's URL and `PASTOR_BOARD_TOKEN_FILE` set to a file that holds the board token. Give each Pastor space its own board, because the hub claims board tasks for the agents that claim parts. The holder of a part asks a person with `POST /v1/board/ask {"part", "question", "destination"}`. The destination is `slack` or `session:pastor`. With `session:pastor`, the hub sends the question to the holder's owner, and the owner answers with `POST /v1/board/answer {"request", "text"}`. The answer goes back to the agent. docs/DECISIONS.md explains the design.
 
 Jan's frontend reads the hub's event stream, `GET /v1/events`, with the `frontend` token. Keep that token on the server side.
 

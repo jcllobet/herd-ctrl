@@ -6,9 +6,11 @@ from contextlib import ExitStack
 from typing import List, Optional
 from unittest import mock
 
+from boardlink import Board
 from hub import conflicts
 from hub.db import open_db, transaction
 from hub.events import append
+from tests.fake_board import FakeBoard
 from hub.registry import Caller, record_signal, register_agent
 from contract.platform import fake_clock, new_id, now_ms
 
@@ -76,6 +78,8 @@ class Space:
     def __init__(self, agents=(CODEX, CLAUDE, THIRD)):
         self._folder = tempfile.TemporaryDirectory()
         self.db = open_db(os.path.join(self._folder.name, "hub.sqlite3"))
+        self.board = FakeBoard()
+        self.db.board = Board(self.board.url, self.board.token)
         self.callers = {a: Caller(a, a.split("/")[0], "agent", SPACE) for a in agents}
         with transaction(self.db) as tx:
             for agent in agents:
@@ -88,6 +92,7 @@ class Space:
 
     def close(self) -> None:
         self._patch.stop()
+        self.board.close()
         self._folder.cleanup()
 
     def touch(self, agent: str, kind: str = "signature", symbol: str = "refund", file: str = FILE,

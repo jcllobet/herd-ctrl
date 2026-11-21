@@ -149,13 +149,18 @@
    "purpose": "the JSON schemas, types and fixtures every side builds against, plus the mock hub",
    "contract": [
     "validate",
-    "PastorError"
+    "PastorError",
+    "check_work_record",
+    "diff_sha256",
+    "SCHEMA",
+    "BLOCK_SCHEMA"
    ],
    "invariants": [
     "every message and tool the hub accepts has a schema and a fixture"
    ],
    "tests": [
-    "src/tests/test_contract.py"
+    "src/tests/test_contract.py",
+    "src/tests/test_flow_work_record.py"
    ]
   },
   {
@@ -168,15 +173,12 @@
    "entry": "src/boardlink/__init__.py",
    "purpose": "the only client of Board's protocol: post, read, events, tasks, mentions",
    "contract": [
-    "post",
-    "read_thread",
-    "follow_events",
-    "claim",
-    "renew",
-    "complete",
-    "release",
     "encode_mention",
-    "decode_mentions"
+    "decode_mentions",
+    "Board",
+    "BoardError",
+    "block",
+    "blocks_of"
    ],
    "invariants": [
     "a mention is always `@[actor-id]` on the wire and `@owner/agent` to people",
@@ -220,15 +222,20 @@
     "src/hub/board"
    ],
    "entry": "src/hub/board/__init__.py",
-   "purpose": "follows the Board event log with a cursor and turns mentions, replies and new tasks into deliveries and offers",
+   "purpose": "follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes",
    "contract": [
-    "follow_tick"
+    "follow_step",
+    "follow",
+    "dispatch",
+    "ROUTES"
    ],
    "invariants": [
     "each Board event is handled once, in cursor order, even across restarts"
    ],
    "tests": [
-    "src/tests/test_follower.py"
+    "src/tests/test_follower.py",
+    "src/tests/test_flow_task_claim.py",
+    "src/tests/test_flow_work_record.py"
    ]
   },
   {
@@ -239,7 +246,7 @@
     "src/hub/delivery"
    ],
    "entry": "src/hub/delivery/__init__.py",
-   "purpose": "receipts per recipient, person routing, waiting reasons, read markers",
+   "purpose": "receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub",
    "contract": [
     "deliver",
     "mark",
@@ -251,7 +258,9 @@
     "a receipt only moves along its chart"
    ],
    "tests": [
-    "src/tests/test_delivery.py"
+    "src/tests/test_delivery.py",
+    "src/tests/test_threads.py",
+    "src/tests/test_follower.py"
    ]
   },
   {
@@ -391,20 +400,6 @@
    "contract": [
     "connect",
     "tx"
-   ]
-  },
-  {
-   "id": "retiring",
-   "name": "Threads and parts (retiring)",
-   "section": "hub",
-   "paths": [
-    "src/hub/threads",
-    "src/hub/tasks"
-   ],
-   "entry": "src/hub/tasks/__init__.py",
-   "purpose": "today's hub threads and task parts; replaced by Board threads and tasks in phase 2, then deleted",
-   "contract": [
-    "routes"
    ]
   },
   {
@@ -613,7 +608,7 @@
     "src/hub/watcher"
    ],
    "entry": "src/hub/watcher/__init__.py",
-   "purpose": "every 3 s: requeues wakes that were handed over and not claimed, and expires them; pauses tasks whose lease lapsed; offers each paused task to one eligible agent; returns paused tasks to the board at the park deadline. Written new in the pattern of Jan's shepherd",
+   "purpose": "every 3 s: pauses tasks whose lease lapsed, moves a used-up slice to checkin, returns paused tasks to the board at the park deadline, renews held Board claims. Planned: requeues and expires unclaimed wakes, offers each paused task to one eligible agent. Written new in the pattern of Jan's shepherd",
    "contract": [
     "watch_tick",
     "claim_handoff",
@@ -625,8 +620,7 @@
     "never offers to an agent without usage left, access, or the intent hook"
    ],
    "tests": [
-    "src/tests/test_watcher.py",
-    "src/tests/test_flow_handoff.py"
+    "src/tests/test_flow_task_claim.py"
    ]
   }
  ],
@@ -685,12 +679,14 @@
     {
      "section": "protocol",
      "component": "boardlink",
-     "what": "build the Board HTTP call, encode mentions as actor ids"
+     "what": "build the Board HTTP call, encode mentions as actor ids",
+     "at": "src/boardlink/__init__.py#Board._call"
     },
     {
      "section": "protocol",
      "component": "boardlink",
-     "what": "map the Board answer or its typed error to the caller"
+     "what": "map the Board answer or its typed error to the caller",
+     "at": "src/boardlink/__init__.py#Board._refusal"
     }
    ],
    "failures": [
@@ -709,7 +705,10 @@
      "expected": "boardlink's conformance test fails in CI before any caller breaks"
     }
    ],
-   "goals": []
+   "goals": [],
+   "tests": [
+    "src/tests/test_boardlink.py"
+   ]
   },
   {
    "id": "m-follow",
@@ -719,29 +718,33 @@
    "owner": "hub",
    "trigger": "the hub tick and the Board events stream",
    "entries": [
-    "src/hub/board/__init__.py:528"
+    "src/hub/board/__init__.py"
    ],
    "steps": [
     {
      "section": "hub",
      "component": "follower",
      "what": "read events after the stored cursor",
-     "waits": "the next Board event"
+     "waits": "the next Board event",
+     "at": "src/hub/board/__init__.py#follow_step"
     },
     {
      "section": "protocol",
      "component": "boardlink",
-     "what": "long-poll or stream GET /events"
+     "what": "long-poll or stream GET /events",
+     "at": "src/boardlink/__init__.py#Board.events"
     },
     {
      "section": "hub",
      "component": "follower",
-     "what": "dispatch message.posted, task.* and labels.changed to their flows"
+     "what": "dispatch message.posted, task.* and labels.changed to their flows",
+     "at": "src/hub/board/__init__.py#dispatch"
     },
     {
      "section": "hub",
      "component": "db",
-     "what": "commit the effects and the new cursor in one transaction"
+     "what": "commit the effects and the new cursor in one transaction",
+     "at": "src/hub/db/__init__.py#transaction"
     }
    ],
    "failures": [
@@ -771,7 +774,10 @@
      }
     }
    },
-   "goals": []
+   "goals": [],
+   "tests": [
+    "src/tests/test_follower.py"
+   ]
   },
   {
    "id": "m-veto",
@@ -1154,18 +1160,21 @@
     {
      "section": "protocol",
      "component": "boardlink",
-     "what": "every task post carries the task thread id"
+     "what": "every task post carries the task thread id",
+     "at": "src/boardlink/__init__.py#Board.post"
     },
     {
      "section": "hub",
      "component": "follower",
-     "what": "the follower sees it like any thread message"
+     "what": "the follower sees it like any thread message",
+     "at": "src/hub/board/__init__.py#dispatch"
     },
     {
      "section": "hub",
      "component": "delivery",
      "what": "participants of the thread get receipts only when mentioned or when they hold the task",
-     "event": "thread.delivered"
+     "event": "thread.delivered",
+     "at": "src/hub/delivery/__init__.py#ingest"
     }
    ],
    "failures": [
@@ -1179,6 +1188,10 @@
      "condition": "a Slack reply and a harness reply at the same second",
      "expected": "both appear, ordered by Board's cursor"
     }
+   ],
+   "tests": [
+    "src/tests/test_follower.py",
+    "src/tests/test_threads.py"
    ]
   },
   {
@@ -1648,22 +1661,25 @@
    ],
    "steps": [
     {
-     "section": "protocol",
-     "component": "boardlink",
-     "what": "the task is a Board thread with state ready in the repository's space",
-     "event": "task.ready"
+     "section": "hub",
+     "component": "follower",
+     "what": "the task is a Board task in the repository's channel; the hub indexes it as ready",
+     "event": "task.ready",
+     "at": "src/hub/board/tasks.py#_index"
     },
     {
      "section": "hub",
      "component": "follower",
      "what": "offer it to live agents of members who can read the repository",
-     "event": "task.offered"
+     "event": "task.offered",
+     "at": "src/hub/board/tasks.py#_index"
     },
     {
-     "section": "local",
-     "component": "adapters",
-     "what": "an agent claims it; Board grants one lease and the agent becomes the controller",
-     "event": "task.claimed"
+     "section": "hub",
+     "component": "follower",
+     "what": "an agent claims it through the hub (pastor_task claim); the hub claims the Board task as the agent's profile, keeps Board's token, and gives the agent its own claim as controller",
+     "event": "task.claimed",
+     "at": "src/hub/board/tasks.py#claim"
     },
     {
      "section": "local",
@@ -1673,17 +1689,19 @@
      "waits": "the lease deadline"
     },
     {
-     "section": "local",
-     "component": "adapters",
-     "what": "at the end of each slice the controller posts a check-in: done, continue with a progress note, or split",
+     "section": "hub",
+     "component": "follower",
+     "what": "at the end of each slice the controller posts a check-in work record: continue or complete; without a record it is 409 record_required",
      "event": "task.checkin",
-     "waits": "the slice length, 15 minutes by default"
+     "waits": "the slice length, 15 minutes by default",
+     "at": "src/hub/board/tasks.py#post_record"
     },
     {
-     "section": "protocol",
-     "component": "boardlink",
-     "what": "complete with the commit or PR link",
-     "event": "task.completed"
+     "section": "hub",
+     "component": "follower",
+     "what": "a completed work record completes the Board task with the commit or PR link",
+     "event": "task.completed",
+     "at": "src/hub/board/tasks.py#post_record"
     }
    ],
    "failures": [
@@ -1716,25 +1734,27 @@
     "states": {
      "ready": {
       "on": {
-       "CLAIM": "claimed"
+       "CLAIM": "working"
       }
      },
-     "claimed": {
+     "working": {
       "on": {
        "SLICE_END": "checkin",
-       "ASK_HUMAN": "blocked",
+       "CHECKIN": "working",
        "COMPLETE": "completed",
-       "FAIL": "failed",
+       "ASK_HUMAN": "blocked",
        "PAUSE": "paused",
-       "LEASE_LAPSED": "paused"
+       "LEASE_LAPSED": "paused",
+       "MEMBER_REMOVED": "paused"
       }
      },
      "checkin": {
       "on": {
-       "CONTINUE": "claimed",
-       "SPLIT": "claimed",
+       "CHECKIN": "working",
        "COMPLETE": "completed",
-       "PAUSE": "paused"
+       "PAUSE": "paused",
+       "LEASE_LAPSED": "paused",
+       "MEMBER_REMOVED": "paused"
       }
      },
      "blocked": {
@@ -1742,37 +1762,33 @@
        "ANSWERED": "ready"
       }
      },
-     "completed": {
-      "final": true
-     },
-     "failed": {
-      "final": true
-     },
      "paused": {
       "on": {
-       "RESUME": "claimed",
+       "RESUME": "working",
        "OFFER": "offered",
        "PARK_DEADLINE": "ready"
       }
      },
      "offered": {
       "on": {
-       "CLAIM_HANDOFF": "claimed",
-       "RESUME": "claimed",
+       "CLAIM_HANDOFF": "working",
+       "RESUME": "working",
        "VETO": "paused",
        "OFFER_EXPIRED": "paused"
       }
+     },
+     "completed": {
+      "final": true
      }
     }
    },
    "tests": [
-    "src/tests/test_flow_task_claim.py"
+    "src/tests/test_flow_task_claim.py",
+    "src/tests/test_flow_work_record.py"
    ],
    "entries": [
-    "src/hub/tasks/__init__.py:613",
-    "src/hub/tasks/__init__.py",
-    "src/hub/tasks/parts.py",
-    "src/hub/tasks/rules.py"
+    "src/hub/board/__init__.py",
+    "src/hub/board/tasks.py"
    ]
   },
   {
@@ -2297,9 +2313,10 @@
     },
     {
      "section": "hub",
-     "component": "watcher",
-     "what": "pause working tasks whose lease lapsed, keeping their latest work record and parking their intents",
-     "event": "watch.paused"
+     "component": "follower",
+     "what": "the watcher finds working tasks whose lease lapsed; each pauses with a hub-written paused record naming its latest saved one (parking intents comes with file intents)",
+     "event": "task.paused",
+     "at": "src/hub/board/tasks.py#lapse"
     },
     {
      "section": "hub",
@@ -2309,9 +2326,10 @@
     },
     {
      "section": "hub",
-     "component": "watcher",
-     "what": "return paused tasks past their park deadline to the board, free their intents, tell the owner",
-     "event": "watch.parked"
+     "component": "follower",
+     "what": "the watcher finds paused tasks past their park deadline; each returns to the board as ready, its Board claim released and the owner told (freeing intents comes with file intents)",
+     "event": "task.ready",
+     "at": "src/hub/board/tasks.py#park"
     }
    ],
    "failures": [
@@ -2485,15 +2503,17 @@
     },
     {
      "section": "hub",
-     "component": "hub-api",
-     "what": "pause the task: the claim ends, the hub holds the Board claim as pastor, the intents are parked on the task",
-     "event": "task.paused"
+     "component": "follower",
+     "what": "pause the task: the claim ends; the hub keeps holding the Board claim under the paused controller's profile, labelled pastor.paused=<reason> (parking intents comes with file intents)",
+     "event": "task.paused",
+     "at": "src/hub/board/tasks.py#pause"
     },
     {
      "section": "hub",
-     "component": "watcher",
-     "what": "a lapsed lease with no signal pauses the task the same way, using the last record",
-     "event": "pause.lapsed"
+     "component": "follower",
+     "what": "the watcher finds a lapsed lease with no signal; the task pauses the same way, with a hub-written paused record naming the last saved one",
+     "event": "task.paused",
+     "at": "src/hub/board/tasks.py#lapse"
     }
    ],
    "failures": [
@@ -2522,7 +2542,8 @@
    ],
    "critical": true,
    "tests": [
-    "src/tests/test_flow_pause.py"
+    "src/tests/test_flow_pause.py",
+    "src/tests/test_flow_task_claim.py"
    ],
    "budgets": {
     "signal_to_paused_record_s": 10
@@ -2566,16 +2587,18 @@
      "event": "record.built"
     },
     {
-     "section": "protocol",
-     "component": "boardlink",
-     "what": "post the record as a message block in the task thread",
-     "event": "record.posted"
+     "section": "hub",
+     "component": "follower",
+     "what": "post the record as a pastor.work_record@1 block in the task thread through boardlink; a record over Board's 10,000 characters keeps its full diff in an attachment",
+     "event": "record.posted",
+     "at": "src/hub/board/tasks.py#_post_record"
     },
     {
      "section": "hub",
-     "component": "hub-api",
+     "component": "follower",
      "what": "keep only the record number and the snapshot commit",
-     "event": "record.indexed"
+     "event": "record.indexed",
+     "at": "src/hub/board/tasks.py#_post_record"
     }
    ],
    "failures": [
@@ -3029,8 +3052,7 @@
    "id": "D9",
    "date": "2026-11-21",
    "about": [
-    "board-ui",
-    "retiring"
+    "board-ui"
    ],
    "question": "What happens to Jan's taskboard store and the bridge?",
    "decision": "Superseded by D18: T3 Code is a first-class harness; Jan's shepherd becomes the hub's watcher",
@@ -3390,6 +3412,244 @@
    "decision": "outside to invited by INVITE or to member by FOUND; invited to member by ACCEPT before the 7 day invite expires, and INVITE renews it; member to removed by REMOVE while another member remains; removed to invited by INVITE. No final gone state.",
    "why": "An expired or removed person must be invitable again",
    "by": "phase 1 builder"
+  },
+  {
+   "id": "D36",
+   "date": "2026-11-21",
+   "about": [
+    "boardlink"
+   ],
+   "question": "Who talks to Board, and can a hub run without it?",
+   "decision": "src/boardlink is the only Board client. The hub holds one Board on its database object, set by pastor serve --board-url --board-token-file or PASTOR_BOARD_URL and PASTOR_BOARD_TOKEN_FILE. Its contract is the Board class, BoardError, encode_mention, decode_mentions, block and blocks_of; post, read_thread, events, claim, renew, complete and release are Board methods. There is no hub without Board",
+   "why": "one client keeps Board's protocol in one place",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D37",
+   "date": "2026-11-21",
+   "about": [
+    "boardlink"
+   ],
+   "question": "What do unit tests run Board against?",
+   "decision": "tests/fake_board.py, an in-process Board that passes the same contract cases as a real board serve; test_boardlink.py runs both and the real one skips with an install hint when the CLI is missing",
+   "why": "a real board serve per test means a Node start for about 500 tests",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "A Board behavior Pastor relies on is not in the contract cases"
+  },
+  {
+   "id": "D38",
+   "date": "2026-11-21",
+   "about": [
+    "delivery"
+   ],
+   "question": "Does the hub still keep message text?",
+   "decision": "Yes, as a delivery cache for delivery, frames and hosted agents; Board is the thread store. D2's never stores message text is not met yet",
+   "why": "reading text from Board on every inbox call is too slow for now",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Phase 3, when the daemon reads through the adapter"
+  },
+  {
+   "id": "D39",
+   "date": "2026-11-21",
+   "about": [
+    "hub-api"
+   ],
+   "question": "How are path parameters routed?",
+   "decision": "Path parameters in hub routes (/v1/tasks/{id}) are matched after exact paths",
+   "why": "bodies naming the task differ from Board's own task routes",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D40",
+   "date": "2026-11-21",
+   "about": [
+    "contract"
+   ],
+   "question": "What happens to schemas for deleted routes?",
+   "decision": "owner_action@1 lost its part choices, tool.pastor_task@1 was redefined (action, task, text, record), and tool.pastor_decide@1 lost part and handover, since the task parts, the bridge, board intake and board handover are deleted",
+   "why": "new schema versions for removed routes keep dead shapes alive; Jan's bridge code that sent part choices breaks",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D41",
+   "date": "2026-11-21",
+   "about": [
+    "delivery",
+    "f-task-thread"
+   ],
+   "question": "Where does the thread model live?",
+   "decision": "In src/hub/delivery/threads.py. A thread is a Board thread whose root is posted in the space's channel; the hub keeps its own t_ id, the Board root and the participants as routing",
+   "why": "Board root ids as Pastor ids would leak Board ids to every caller; one mapping column is cheaper",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "herdctrl needs Pastor ids on every message"
+  },
+  {
+   "id": "D42",
+   "date": "2026-11-21",
+   "about": [
+    "delivery",
+    "follower",
+    "m-follow"
+   ],
+   "question": "How do messages enter the hub?",
+   "decision": "One path. /v1/send and hub notices post to Board, then read Board's log up to their own message and store everything before it in Board's order. The follower reads the same log from a stored cursor in a loop. A message is stored once, keyed by its Board id, so a replay changes nothing",
+   "why": "storing the hub's own sends first orders them differently on Board and in the hub; the cost is a send holding the write lock across two Board calls",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Send latency matters more than one order"
+  },
+  {
+   "id": "D43",
+   "date": "2026-11-21",
+   "about": [
+    "follower",
+    "network"
+   ],
+   "question": "How does a space map to Board?",
+   "decision": "A space is a Board channel: github.com/acme/payments is repo/acme/payments. The network space is the network channel, created when the follower starts, and checks membership only",
+   "why": "one Board per repository multiplies servers",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Two hosts hold the same owner/name"
+  },
+  {
+   "id": "D44",
+   "date": "2026-11-21",
+   "about": [
+    "delivery",
+    "m-identity"
+   ],
+   "question": "How does a Board author map to a Pastor identity?",
+   "decision": "By profile: jesus/claude is profile jesus-claude, the person jan is jan, the hub is pastor. An unknown author's message is logged and not delivered",
+   "why": "mapping by Board principal needs herdctrl to sign each person in as their own principal (PENDING-JAN)",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "herdctrl signs each person in as their own Board principal"
+  },
+  {
+   "id": "D45",
+   "date": "2026-11-21",
+   "about": [
+    "follower",
+    "f-task-claim"
+   ],
+   "question": "What is the task model and its chart?",
+   "decision": "src/hub/board/tasks.py with src/hub/board/chart.py: ready, working, checkin (slice used up), blocked (waiting for a person), paused with a reason, offered, completed. It is statecharts/task plus checkin, which the model writes as slice = SliceMax",
+   "why": "Board's task states alone cannot express pause, offer and check-in",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Phase 6, when offered gets its moves"
+  },
+  {
+   "id": "D46",
+   "date": "2026-11-21",
+   "about": [
+    "follower",
+    "f-task-claim"
+   ],
+   "question": "Who claims the Board task?",
+   "decision": "The hub. Agents claim through the hub; the hub claims the Board task as the agent's profile, keeps Board's claim token, and gives the agent its own claim. Writes are accepted only while the task is working or checking in, from its controller, with the matching claim. The hub renews the Board claim, so the daemon no longer renews Board leases",
+   "why": "agents holding Board claims on laptops would need Board credentials per daemon",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "supersedes": "D11",
+   "reconsider_when": "Daemons get their own Board credentials"
+  },
+  {
+   "id": "D47",
+   "date": "2026-11-21",
+   "about": [
+    "follower",
+    "watcher",
+    "f-pause"
+   ],
+   "question": "Who holds the Board claim while a task is paused?",
+   "decision": "The hub keeps holding it under the paused controller's profile, renewing it, and labels it pastor.paused=<reason>",
+   "why": "releasing and re-claiming as pastor opens a window where another Board client takes the task",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Phase 6 moves claims at handoff"
+  },
+  {
+   "id": "D48",
+   "date": "2026-11-21",
+   "about": [
+    "watcher",
+    "f-watcher",
+    "f-pause"
+   ],
+   "question": "What does the watcher do in phase 2?",
+   "decision": "Its first rules: pause a task whose lease lapsed (lease_lapsed, with a hub-written paused record), move a used-up slice to checkin, return a paused task to ready at its 2 hour park deadline, and renew held Board claims",
+   "why": "lapse back to ready loses the link to the work (D25)",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Phase 6 tunes the numbers"
+  },
+  {
+   "id": "D49",
+   "date": "2026-11-21",
+   "about": [
+    "f-work-record",
+    "f-task-claim"
+   ],
+   "question": "What moves a task at check-in, completion or pause?",
+   "decision": "A work record. POST /v1/tasks/{id}/records with kind checkin, completed or paused moves the task; without a record it is 409 record_required. /pause names the latest record's seq",
+   "why": "a check-in flag without a record leaves the next agent nothing to read",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D50",
+   "date": "2026-11-21",
+   "about": [
+    "contract",
+    "f-work-record"
+   ],
+   "question": "Where is the record schema and who checks it?",
+   "decision": "contract/schemas/work_record@1.schema.json, registered on Board as pastor.work_record@1; contract.records.check_work_record checks the limits at the hub. In phase 2 the caller supplies the diff",
+   "why": "building the diff in the hub needs the repository; nothing checks the diff against it until phase 3's snapshots",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Phase 3"
+  },
+  {
+   "id": "D51",
+   "date": "2026-11-21",
+   "about": [
+    "follower",
+    "f-work-record"
+   ],
+   "question": "What if a record does not fit a Board message?",
+   "decision": "Board refuses messages over 10,000 characters, so the record is posted with its inline diff cut and diff_truncated set, with the full record attached as work_record-<seq>.json; GET /v1/tasks/{id}/records returns full records",
+   "why": "splitting a record over several messages breaks one record per message",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Board raises its limit"
+  },
+  {
+   "id": "D52",
+   "date": "2026-11-21",
+   "about": [
+    "network",
+    "f-pause",
+    "f-remove"
+   ],
+   "question": "What happens to a removed member's running tasks?",
+   "decision": "They pause with member_removed and a hub-written record",
+   "why": "leaving the lease to lapse, phase 1's choice, delays the pause by a lease",
+   "by": "phase 2 builder",
+   "source": "DECISIONS.md, Phase 2",
+   "reconsider_when": "Never"
   }
  ],
  "build_first": [
@@ -3767,7 +4027,7 @@
    "kind": "table",
    "owner": "follower",
    "names": [
-    "board_cursor"
+    "board_follow"
    ],
    "rules": [
     "advances only after the event's effects commit, in the same transaction"
@@ -3967,6 +4227,97 @@
    ],
    "tests": [
     "src/tests/test_flow_work_record.py"
+   ]
+  },
+  {
+   "id": "tasks",
+   "name": "Hub task index",
+   "kind": "table",
+   "owner": "follower",
+   "names": [
+    "tasks"
+   ],
+   "rules": [
+    "one row per Board task: the hub's t_ id, the Board task id, the Board claim token while held",
+    "state moves only along the task chart (src/hub/board/chart.py), by a conditional update on state and epoch",
+    "a write is accepted only from the controller holding the matching claim while working or checkin"
+   ],
+   "states": {
+    "initial": "ready",
+    "states": {
+     "ready": {
+      "on": {
+       "CLAIM": "working"
+      }
+     },
+     "working": {
+      "on": {
+       "SLICE_END": "checkin",
+       "CHECKIN": "working",
+       "COMPLETE": "completed",
+       "ASK_HUMAN": "blocked",
+       "PAUSE": "paused",
+       "LEASE_LAPSED": "paused",
+       "MEMBER_REMOVED": "paused"
+      }
+     },
+     "checkin": {
+      "on": {
+       "CHECKIN": "working",
+       "COMPLETE": "completed",
+       "PAUSE": "paused",
+       "LEASE_LAPSED": "paused",
+       "MEMBER_REMOVED": "paused"
+      }
+     },
+     "blocked": {
+      "on": {
+       "ANSWERED": "ready"
+      }
+     },
+     "paused": {
+      "on": {
+       "RESUME": "working",
+       "OFFER": "offered",
+       "PARK_DEADLINE": "ready"
+      }
+     },
+     "offered": {
+      "on": {
+       "CLAIM_HANDOFF": "working",
+       "RESUME": "working",
+       "VETO": "paused",
+       "OFFER_EXPIRED": "paused"
+      }
+     },
+     "completed": {
+      "final": true
+     }
+    },
+    "field": "state"
+   },
+   "tests": [
+    "src/tests/test_flow_task_claim.py"
+   ]
+  },
+  {
+   "id": "threads",
+   "name": "Hub thread index and delivery cache",
+   "kind": "table",
+   "owner": "delivery",
+   "names": [
+    "threads",
+    "participants",
+    "messages"
+   ],
+   "rules": [
+    "one thread row per Board root",
+    "a message is stored once, keyed by its Board id, so a replay changes nothing",
+    "message text is a delivery cache of the Board thread (D38)"
+   ],
+   "tests": [
+    "src/tests/test_threads.py",
+    "src/tests/test_follower.py"
    ]
   }
  ],

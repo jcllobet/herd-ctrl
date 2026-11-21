@@ -1,9 +1,10 @@
+from .records import BLOCK_SCHEMA, check_work_record, diff_sha256
 from .schema import SCHEMAS, parse
 from .types import (ACTS_BY_MODE, AgentCard, Budget, DataItem, Decision, DecisionRecord, Envelope, Message,
-                    Participant, PastorEvent, PlanStep, Reach, Receipt, Recipient, TaskPart, Thread, Wake)
+                    Participant, PastorEvent, PlanStep, Reach, Receipt, Recipient, Thread, Wake)
 
 __all__ = [
-    "ACTS_BY_MODE", "SCHEMAS", "parse",
+    "ACTS_BY_MODE", "BLOCK_SCHEMA", "SCHEMAS", "check_work_record", "diff_sha256", "parse",
     "AgentCard", "Budget", "DataItem", "Decision", "DecisionRecord", "Envelope", "Message", "Participant",
-    "PastorEvent", "PlanStep", "Reach", "Receipt", "Recipient", "TaskPart", "Thread", "Wake",
+    "PastorEvent", "PlanStep", "Reach", "Receipt", "Recipient", "Thread", "Wake",
 ]

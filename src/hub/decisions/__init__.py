@@ -4,7 +4,7 @@ import os
 from typing import Callable, Dict, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from contract import ACTS_BY_MODE, Decision, DecisionRecord, Envelope, Thread, parse
-from hub import delivery, registry, threads
+from hub import delivery, registry
 from hub.db import transaction
 from hub.decisions import engine, rules
 from hub.decisions.rules import Act, DecisionState, Facts
@@ -13,14 +13,12 @@ from contract.platform import PastorError, new_id, now_ms
 
 DECISION_ACTS = frozenset(act for acts in ACTS_BY_MODE.values() for act in acts) | {"step_done"}
 DECISION_CHOICES = ("decide", "veto", "reopen", "mode")
-PART_CHOICES = ("unblock", "drop", "lift")
 SLOW_REPLIES = 10
 COLUMNS = ("id, thread, question, mode, mode_set_by, controller, phase, per_party_messages, rounds, deadline_ms, "
            "quota_used, standing, vetoes, mode_changes, escalated_ms, state")
 
 Subscriber = Callable[[object, dict], None]
 _subscribers: Dict[str, Subscriber] = {}
-_part_choices: Dict[str, Callable[[object, object, dict], dict]] = {}
 
 
 class Policy(NamedTuple):
@@ -61,10 +59,6 @@ def subscribe(name: str, callback: Subscriber) -> None:
     _subscribers[name] = callback
 
 
-def handle_part_choices(handler: Callable[[object, object, dict], dict]) -> None:
-    _part_choices["handler"] = handler
-
-
 def _state(row) -> DecisionState:
     return rules.from_row(row, json.loads(row["quota_used"]), json.loads(row["standing"]), json.loads(row["state"]))
 
@@ -85,7 +79,7 @@ def _current(tx, thread: str, *, recorded: bool = False) -> Optional[DecisionSta
 
 
 def _parties(tx, thread: str) -> Tuple[str, ...]:
-    return tuple(p["agent"] for p in threads.participants(tx, thread) if p["role"] == "party")
+    return tuple(p["agent"] for p in delivery.participants(tx, thread) if p["role"] == "party")
 
 
 def _deadline(tx, parties: Tuple[str, ...], now: int, pol: Policy) -> int:
@@ -182,7 +176,7 @@ def _synced(tx, d: DecisionState, facts: Facts) -> DecisionState:
 
 def open_decision(tx, *, thread: str, question: str, mode: str = "peers", mode_set_by: str = "default",
                   controller: Optional[str] = None, shared: Sequence[str] = ()) -> Decision:
-    view = threads.thread_view(tx, thread)
+    view = delivery.thread_view(tx, thread)
     current = _current(tx, thread)
     if current is not None and current.phase not in engine.FINAL:
         raise PastorError("invalid_state", f"{thread} already has the decision {current.id} in progress",
@@ -208,10 +202,6 @@ def _plan_from(value: dict, where: str) -> Optional[rules.Plan]:
     try:
         if "steps" in value:
             return tuple(parse("plan@1", value)["steps"])
-        if "parts" in value:
-            parts = parse("task_plan@1", value)["parts"]
-            return tuple({"step": i, "agent": part.get("assignee") or "unassigned", "does": part["goal"],
-                          **({"refs": part["areas"]} if part.get("areas") else {})} for i, part in enumerate(parts, 1))
     except PastorError as exc:
         raise PastorError("invalid_input", where + exc.message[1:], exc.hint) from None
     return None
@@ -243,7 +233,7 @@ def _party(tx, caller, d: Optional[DecisionState], thread: str) -> DecisionState
     if d is None or d.space != caller.space:
         raise PastorError("not_found", f"no decision on thread {thread}",
                           "Open one with /v1/threads/open, or read the thread with /v1/threads/show.")
-    role = next((p["role"] for p in threads.participants(tx, thread) if p["agent"] == caller.agent), None)
+    role = next((p["role"] for p in delivery.participants(tx, thread) if p["agent"] == caller.agent), None)
     if role != "party":
         raise PastorError("forbidden", f"{caller.agent} is {'an observer' if role else 'not a participant'} of {thread}",
                           "Only the thread's parties act in its decision; observers never decide.")
@@ -310,7 +300,7 @@ def _owner_value(choice: str, value) -> Tuple[Optional[rules.Plan], Optional[str
 
 def owner_choice(tx, *, owner: str, decision: str, choice: str, value=None) -> Decision:
     if choice not in DECISION_CHOICES:
-        raise PastorError("invalid_input", f"$.choice: {choice} applies to a part, not a decision",
+        raise PastorError("invalid_input", f"$.choice: {choice} is not a decision choice",
                           f"A decision takes {', '.join(DECISION_CHOICES)}.")
     d = _get(tx, decision)
     facts = _facts(tx, d, policy())
@@ -330,7 +320,7 @@ def join(tx, *, thread: str, agent: str, role: str = "party", consenting=()) -> 
     parties = _parties(tx, thread)
     if live and role == "party" and agent not in parties:
         rules.check_limit(d.mode, parties + (agent,))
-    joined = threads.join(tx, thread=thread, agent=agent, role=role, consenting=consenting)
+    joined = delivery.join(tx, thread=thread, agent=agent, role=role, consenting=consenting)
     if live:
         _synced(tx, d, _facts(tx, d, policy()))
     return joined
@@ -376,7 +366,7 @@ def _open_thread(ctx, body: dict) -> dict:
         raise PastorError("invalid_input", "$.mode: a chat thread has no decision", "Leave out mode, or use app discuss.")
     mode_set_by = "default" if "mode" not in body else ("owners" if ctx.caller.role == "owner" else "parties")
     with transaction(ctx.db) as tx:
-        thread = threads.open_with(tx, ctx.caller, app=app, topic=body["topic"], names=body["with"])
+        thread = delivery.open_with(tx, ctx.caller, app=app, topic=body["topic"], names=body["with"])
         decision = None if app == "chat" else open_decision(
             tx, thread=thread["id"], question=body["topic"], mode=body.get("mode", "peers"), mode_set_by=mode_set_by)
     return {"thread": {**thread, "decision": decision["id"] if decision else None}, "decision": decision}
@@ -388,18 +378,6 @@ def _decide(ctx, envelope: dict) -> Decision:
 
 
 def _owner(ctx, body: dict) -> dict:
-    if ("decision" in body) == ("part" in body):
-        raise PastorError("invalid_input", "$: name a decision or a part, not both or neither",
-                          "Send {\"decision\": ..., \"choice\": ...} or {\"part\": ..., \"choice\": ...}.")
-    if "part" in body:
-        if body["choice"] not in PART_CHOICES:
-            raise PastorError("invalid_input", f"$.choice: {body['choice']} applies to a decision, not a part",
-                              f"A part takes {', '.join(PART_CHOICES)}.")
-        handler = _part_choices.get("handler")
-        if handler is None:
-            raise NotImplementedError("owner choices on a task part are built in lane L4")
-        with transaction(ctx.db) as tx:
-            return handler(tx, ctx.caller, body)
     with transaction(ctx.db) as tx:
         return owner_choice(tx, owner=ctx.caller.owner, decision=body["decision"], choice=body["choice"],
                             value=body.get("value"))

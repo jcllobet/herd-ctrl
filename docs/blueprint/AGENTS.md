@@ -61,3 +61,9 @@ When one fails, fix the code, or change the map with `flows.py decide`. Do not p
 Change it only through its commands: `decide`, `learn`, `built`, `contract`. When you build a step, record its function with `flows.py built <map> <flow> <step> <file#symbol>`. Picking up work: run `flows.py status` and do its first step.
 
 When the user corrects you, add a guard that fails on the mistake, prove it fires, and record it with `flows.py learn`.
+
+## Tests: fewer, anchored to behavior
+
+Jesus: "Make sure please do not abuse the amount of test that you create, okay? That is a common issue that you have."
+
+Write the fewest tests that guard each behavior. Before a phase goes to its verifier, read /Users/jesusmanuelrg/.claude/skills/prune-tests/SKILL.md and apply it to the tests that phase added or touched: delete tests that guard the past, nothing, or the implementation, and duplicates. Report how many were pruned.

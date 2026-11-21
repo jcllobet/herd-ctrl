@@ -1,0 +1,13 @@
+{
+  "valid": [
+    {
+      "claim": "tc_01JDA0"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.claim",
+      "value": {}
+    }
+  ]
+}

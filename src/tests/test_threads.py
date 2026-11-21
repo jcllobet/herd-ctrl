@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 from contract import parse
-from hub import decisions, threads
+from hub import decisions, delivery
 from hub.db import transaction
 from hub.events import append
 from hub.registry import record_signal
@@ -73,7 +73,7 @@ class ThreadsTest(unittest.TestCase):
 
     def join(self, thread, agent, role="party", consenting=()):
         with transaction(self.hub.db) as tx:
-            return threads.join(tx, thread=thread, agent=agent, role=role, consenting=consenting)
+            return delivery.join(tx, thread=thread, agent=agent, role=role, consenting=consenting)
 
     def assertRefused(self, code, call, *args, **kwargs):
         with self.assertRaises(PastorError) as raised:

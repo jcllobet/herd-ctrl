@@ -1,7 +1,7 @@
 from typing import Dict, List, Mapping, Optional
 
 from contract import DecisionRecord
-from hub import decisions, delivery, registry, threads
+from hub import decisions, delivery, registry
 from hub.events import append
 from contract.platform import PastorError, log_event, new_id, now_ms
 
@@ -78,7 +78,7 @@ def report_for(tx, *, record: DecisionRecord, thread: str, owner: str, kind: str
                         (record["id"], owner, kind)).fetchone()
     if stored is not None:
         return _event_data(record, owner, kind, thread, stored["text"])
-    view = threads.thread_view(tx, thread)
+    view = delivery.thread_view(tx, thread)
     agents = _parties_by_owner(tx, view).get(owner)
     if not agents:
         raise PastorError("invalid_input", f"{owner} has no agent among the parties of {thread}",
@@ -105,7 +105,7 @@ def _on_decision(tx, event: dict) -> None:
     kind = event["type"]
     if kind != "decision.made" and kind not in NOTICES:
         return
-    thread = threads.thread_view(tx, event["thread"])
+    thread = delivery.thread_view(tx, event["thread"])
     parties = _parties_by_owner(tx, thread)
     if kind in NOTICES:
         if parties:

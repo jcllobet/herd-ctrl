@@ -231,18 +231,6 @@ class AnswerTest(NegotiatorCase):
         self.assertIsNone(self.next_act(d, act_event(d, JAN, "share_context", "m1")))
         self.assertTrue(self.calls())
 
-    def test_a_task_plan_proposal_carries_task_plan_parts(self):
-        d = decision(phase="resolving")
-        shown = {"thread": {"id": "t_1", "app": "task", "topic": "refunds CSV export"}, "decision": d,
-                 "messages": [{"id": "m0", "from": JESUS, "act": "share_context", "text": "jesus context"},
-                              {"id": "m1", "from": JAN, "act": "share_context", "text": "jan context"}]}
-        self.control("answer", answer("propose", parts=[{"goal": "CSV writer", "done_means": "tests pass",
-                                                          "assignee": "jan"}]))
-        sent = self.next_act(d, act_event(d, JAN, "share_context", "m1"), thread=shown)
-        self.assertEqual(sent["data"], [{"schema": "task_plan@1", "value": {"parts": [
-            {"goal": "CSV writer", "done_means": "tests pass", "assignee": JAN}]}}])
-
-
 class TurnTest(NegotiatorCase):
     def test_no_model_call_while_it_is_not_this_partys_move(self):
         self.control("answer", answer("share_context"))
@@ -427,23 +415,6 @@ class ThroughTheHubTest(NegotiatorCase):
                                                (jan, "accept")]))
         self.assertEqual((record["decided_by"], [s["agent"] for s in record["plan"]]), ("parties", [jesus, jan]))
         self.assertEqual({r["record"] for r in reports}, {record["id"]})
-
-    def test_a_task_thread_is_proposed_as_a_task_plan_split_into_parts(self):
-        jesus, jan = self.agents["jesus"], self.agents["jan"]
-        status, body = self.hub.post("/v1/threads/open", {"app": "task", "topic": "refunds CSV export",
-                                                          "with": [jesus, jan], "mode": "peers"},
-                                     self.hub.owner_tokens["jesus"])
-        self.assertEqual(status, 200, body)
-
-        def proposal():
-            acts = [json.loads(row["data"]) for row in self.rows(
-                "SELECT data FROM events WHERE type = 'decision.act' AND thread = ? ORDER BY id", (body["thread"]["id"],))]
-            return next((a for a in acts if a["act"] == "propose"), None)
-
-        self.wait(proposal)
-        self.assertEqual([(b["schema"], sorted(p["assignee"] for p in b["value"]["parts"])) for b in proposal()["data"]],
-                         [("task_plan@1", sorted([jesus, jan]))])
-
 
 class OwnActTest(NegotiatorCase):
 

@@ -1,9 +1,13 @@
 import json
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
-from hub import network, registry, threads
+import boardlink
+from hub import network, registry
 from hub.db import transaction
 from hub.delivery import receipts as chart
+from hub.delivery import threads
+from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, index_thread, join, join_rule,
+                                  open_thread, open_with, participants, thread_view)
 from hub.events import append
 from contract.platform import PastorError, log_event, new_id, now_ms
 
@@ -290,12 +294,15 @@ def _compose(tx, *, id: str, space: str, thread: str, sender: str, to: List[dict
     return message
 
 
-def _store(tx, message: dict, recipients: Sequence[str]) -> dict:
+def _store(tx, message: dict, recipients: Sequence[str], board_id: Optional[str]) -> dict:
+    last = tx.execute("SELECT max(seq), max(sent_ms) FROM messages WHERE thread = ?", (message["thread"],)).fetchone()
+    message["seq"] = (last[0] or 0) + 1
+    message["sent_ms"] = max(message["sent_ms"], last[1] or 0)
     tx.execute("INSERT INTO messages(id, space, thread, seq, sender, act, urgency, in_reply_to, reply_by_ms, ttl_ms, "
-               "sent_ms, body) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               "sent_ms, body, board_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                (message["id"], message["space"], message["thread"], message["seq"], message["from"], message["act"],
                 message["urgency"], message["in_reply_to"], message["reply_by_ms"], message["ttl_ms"],
-                message["sent_ms"], json.dumps(message, ensure_ascii=False)))
+                message["sent_ms"], json.dumps(message, ensure_ascii=False), board_id))
     tx.executemany("INSERT INTO receipts(message, recipient, state, updated_ms) VALUES (?, ?, ?, ?)",
                    [(message["id"], name, SENT, message["sent_ms"]) for name in recipients])
     append(tx, space=message["space"], type="message.sent", actor=message["from"], data=message,
@@ -345,7 +352,7 @@ def send(tx, caller, envelope: dict) -> dict:
                        urgency=envelope.get("urgency") or "normal", data=envelope.get("data"), reply_by_ms=None,
                        ttl_ms=envelope.get("ttl_ms"), in_reply_to=envelope.get("in_reply_to"))
     message["reply_by_ms"] = _reply_by(tx, envelope, recipients, message["sent_ms"])
-    result = _store(tx, message, recipients)
+    result = _post(tx, message, recipients)
     if original is not None:
         held = _find(tx, caller, original["id"])
         if held is not None and held.state in CHAIN:
@@ -360,7 +367,94 @@ def notify(tx, *, thread: str, to: Sequence[str], text: str, data: Optional[list
     message = _compose(tx, id=new_id(), space=threads.thread_view(tx, thread)["space"], thread=thread, sender=HUB,
                        to=[_address(name) for name in recipients], act="system", text=text, urgency=urgency,
                        data=data, reply_by_ms=reply_by_ms, ttl_ms=None, in_reply_to=None)
-    return _store(tx, message, recipients)
+    return _post(tx, message, recipients)
+
+
+def _post(tx, message: dict, recipients: Sequence[str]) -> dict:
+    root = tx.execute("SELECT board_root FROM threads WHERE id = ?", (message["thread"],)).fetchone()["board_root"]
+    posted = call(tx, "post", re=root, text=message["text"] or f"({message['act']})", id=message["id"],
+                  profile=registry.board_profile(tx, message["from"]))
+    tx.board_pending[posted["id"]] = (message, list(recipients))
+    catch_up(tx, posted["id"])
+    if posted["id"] in tx.board_pending:
+        return _store(tx, *tx.board_pending.pop(posted["id"]), posted["id"])
+    return {"message": _stored(tx, message["id"]), "receipts": _receipts(tx, message["id"])}
+
+
+def follow_cursor(tx) -> Optional[str]:
+    row = tx.execute("SELECT cursor FROM board_follow WHERE id = 1").fetchone()
+    return row["cursor"] if row else None
+
+
+def catch_up(tx, until: str) -> None:
+    after = follow_cursor(tx)
+    while after is not None:
+        events, cursor = call(tx, "events", after=after)
+        for event in events:
+            if event.get("type") == "message.posted":
+                ingest(tx, event)
+                if event["message"]["id"] == until:
+                    return
+        if not events or cursor == after:
+            return
+        after = cursor
+
+
+def space_of(tx, channel: str) -> Optional[str]:
+    if channel == network.SPACE:
+        return network.SPACE
+    rows = tx.execute("SELECT space FROM agents WHERE space IS NOT NULL UNION SELECT space FROM threads")
+    return next((row["space"] for row in rows if network.channel_of(row["space"]) == channel), None)
+
+
+def identity_of_actor(tx, actor: Optional[str]) -> Optional[str]:
+    if not actor or "+" not in actor:
+        return None
+    return registry.identity_of_profile(tx, actor.split("+", 1)[1])
+
+
+def _thread_of(tx, board_message: dict, space: str, author: str) -> Optional[str]:
+    root = board_message.get("re") or board_message["id"]
+    row = by_board_root(tx, root)
+    if row is not None:
+        return None if root == board_message["id"] else row["id"]
+    text = board_message["text"] if root == board_message["id"] else call(tx, "message", root)["text"]
+    topic = (text.strip().splitlines() or [""])[0][:200] or "thread"
+    return index_thread(tx, space=space, app="chat", topic=topic, opened_by=author, board_root=root)["id"]
+
+
+def ingest(tx, event: dict) -> Optional[dict]:
+    board_message = event["message"]
+    board_id = board_message["id"]
+    if board_id in tx.board_pending:
+        return _store(tx, *tx.board_pending.pop(board_id), board_id)
+    if board_message.get("task") or tx.execute("SELECT 1 FROM messages WHERE board_id = ?", (board_id,)).fetchone():
+        return None
+    space = space_of(tx, board_message.get("channel", ""))
+    author = identity_of_actor(tx, (board_message.get("by") or {}).get("actor"))
+    if space is None or author is None:
+        log_event("board.message_skipped", board_id=board_id, why="unknown space" if space is None else "unknown author")
+        return None
+    thread = _thread_of(tx, board_message, space, author)
+    if thread is None:
+        return None
+    named = [name for name in (identity_of_actor(tx, actor) for actor in boardlink.decode_mentions(board_message["text"]))
+             if name]
+    for name in [author] + [name for name in named if "/" in name]:
+        try:
+            join(tx, thread=thread, agent=name, role="party")
+        except PastorError as exc:
+            log_event("board.join_skipped", thread=thread, agent=name, error=exc.code)
+    controller = tx.execute("SELECT controller FROM tasks WHERE id = ?", (thread,)).fetchone()
+    found = [p["agent"] for p in participants(tx, thread) if p["role"] == "party"] + named
+    if controller is not None and controller["controller"]:
+        found.append(controller["controller"])
+    recipients = [name for name in dict.fromkeys(found) if name != author]
+    message = _compose(tx, id=f"b_{board_id}", space=space, thread=thread, sender=author,
+                       to=[{"kind": "thread", "id": thread}], act="say", text=board_message["text"][:4000],
+                       urgency="normal", data=None, reply_by_ms=None, ttl_ms=None, in_reply_to=None)
+    log_event("thread.delivered", thread=thread, board_id=board_id, recipients=len(recipients))
+    return _store(tx, message, recipients, board_id)
 
 
 def frame(message: dict, owner: str, repeat: bool = False) -> str:
@@ -513,7 +607,7 @@ def _receipts_route(ctx, body: dict) -> dict:
         return mark(tx, ctx.caller, body["message"], body["state"], body.get("via"))
 
 
-ROUTES = [
+ROUTES = THREAD_ROUTES + [
     {"method": "POST", "path": "/v1/send", "roles": ("agent", "hosted"), "schema": "envelope@1", "handler": _send_route},
     {"method": "POST", "path": "/v1/inbox", "roles": ("agent", "hosted"), "schema": "inbox_request@1",
      "handler": _inbox_route},

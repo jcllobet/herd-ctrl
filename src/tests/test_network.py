@@ -220,14 +220,6 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual((status, body["error"]), (403, "forbidden"))
         self.assertIn(f"jan cannot read {REPO}", body["message"])
 
-    def test_a_task_about_a_repository_a_party_cannot_read_is_refused_with_the_reason(self):
-        self.bring_in_jan(repos=[REPO])
-        jesus, _ = self.agents()
-        self.access("jan", [OTHER])
-        status, body = self.hub.post("/v1/tasks/post", {"with": [JAN], "goal": "Ship the export"}, jesus)
-        self.assertEqual((status, body["error"]), (403, "forbidden"))
-        self.assertIn(f"jan cannot read {REPO}", body["message"])
-
     def test_access_lost_after_sending_drops_the_message_at_delivery_and_tells_the_sender(self):
         self.bring_in_jan(repos=[REPO])
         jesus, jan = self.agents()
@@ -238,14 +230,6 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(self.receipt(sent["message"]["id"], JAN), "dropped")
         notices = [m["framed"] for m in self.inbox(jesus)]
         self.assertTrue(any(f"jan cannot read {REPO}" in text for text in notices), notices)
-
-    def test_a_task_notice_reaches_a_party_only_while_its_owner_can_read_the_repository(self):
-        self.bring_in_jan(repos=[REPO])
-        jesus, jan = self.agents()
-        status, body = self.hub.post("/v1/tasks/post", {"with": [JAN], "goal": "Ship the export"}, jesus)
-        self.assertEqual(status, 200, body)
-        self.access("jan", [OTHER])
-        self.assertEqual(self.inbox(jan), [])
 
     def test_the_network_lists_members_with_their_agents_and_repositories(self):
         self.bring_in_jan(repos=[OTHER, REPO])

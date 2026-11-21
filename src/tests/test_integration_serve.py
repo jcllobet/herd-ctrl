@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 
 from contract.platform import new_id
+from tests.support import board_env
 from tests.test_integration_guard import wait_for
 
 MAIN = Path(__file__).resolve().parents[1] / "pastor.py"
@@ -49,6 +50,7 @@ class ServeTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
+        board_env(self)
 
     def serve(self, db):
         hub = ServedHub(self.folder, db)

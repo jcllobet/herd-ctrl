@@ -28,7 +28,6 @@
         "decide",
         "change_mode",
         "claim",
-        "handover",
         "renew",
         "release",
         "block",
@@ -44,15 +43,10 @@
     },
     "proposal": {
       "type": "object"
-    },
-    "part": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 200
     }
   },
   "additionalProperties": false,
-  "description": "Act in a decision or on a task part: propose, accept, argue, concede, suggest, claim, finish a step, and so on.",
+  "description": "Act in a decision: propose, accept, argue, concede, suggest, decide, and so on.",
   "required": [
     "thread",
     "act",

@@ -312,21 +312,6 @@ class OwnerRouteTest(HubCase):
             with self.subTest(body=body):
                 self.refused(self.hub.post("/v1/owner", body, token), 400, "invalid_input")
 
-    def test_a_part_choice_is_501_until_tasks_registers_its_handler_then_goes_to_it(self):
-        token = self.hub.owner_tokens["jesus"]
-        with mock.patch.dict(decisions._part_choices, clear=True):
-            self.refused(self.hub.post("/v1/owner", {"part": "p_1", "choice": "drop"}, token), 501, "not_built")
-        calls = []
-
-        def handler(tx, caller, body):
-            calls.append((caller.owner, body))
-            return {"part": body["part"], "status": "dropped"}
-
-        with mock.patch.dict(decisions._part_choices, {"handler": handler}):
-            self.assertEqual(self.hub.post("/v1/owner", {"part": "p_1", "choice": "drop", "value": {"cascade": True}}, token),
-                             (200, {"part": "p_1", "status": "dropped"}))
-        self.assertEqual(calls, [("jesus", {"part": "p_1", "choice": "drop", "value": {"cascade": True}})])
-
     def test_owners_set_the_mode_before_resolving_and_the_stricter_wins(self):
         _, decision = self.table.open()
         status, body = self.table.owner("jan", decision["id"], "mode", "first_come")
@@ -361,21 +346,6 @@ class SeamsTest(HubCase):
             self.refused(self.table.act(JESUS, "share_context", thread), 409, "invalid_state")
         self.assertEqual(self.table.show(thread)["decision"]["phase"], "open")
         self.assertEqual(self.table.events("decision.act", thread), [])
-
-    def test_proposal_of_returns_the_agreed_split_and_the_record_holds_one_step_per_part(self):
-        thread, decision = self.table.open(app="task")
-        self.table.shared(thread)
-        split = {"schema": "task_plan@1", "value": {"parts": [
-            {"goal": "endpoint", "done_means": "test passes", "assignee": JESUS, "areas": ["src/api.py"]},
-            {"goal": "CSV writer", "done_means": "rows match", "assignee": JAN, "needs": [0]}]}}
-        proposal = self.table.envelope(JAN, "propose", thread, data=[split])
-        self.hub.post("/v1/decide", proposal, self.table.tokens[JAN])
-        self.table.ok(JESUS, "accept", thread)
-        with transaction(self.hub.db, write=False) as tx:
-            self.assertEqual(decisions.proposal_of(tx, decision["id"]), proposal)
-        record = self.recorded(thread)["record"]
-        self.assertEqual(record["plan"], [{"step": 1, "agent": JESUS, "does": "endpoint", "refs": ["src/api.py"]},
-                                          {"step": 2, "agent": JAN, "does": "CSV writer"}])
 
     def test_steps_are_done_in_plan_order_by_their_own_agent(self):
         thread, _ = self.table.open()

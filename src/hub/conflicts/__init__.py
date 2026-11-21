@@ -1,7 +1,7 @@
 import json
 from typing import Iterable, List, NamedTuple, Optional, Tuple
 
-from hub import decisions, threads
+from hub import decisions, delivery
 from hub.conflicts import detector
 from hub.db import transaction
 from hub.events import append
@@ -112,7 +112,7 @@ def _move(tx, c: Conflict, target: str) -> Conflict:
 
 def _open(tx, space: str, file: str, symbol: str, first: str, second: str) -> Conflict:
     now = now_ms()
-    thread = threads.open_thread(tx, space=space, app="coding.conflict", topic=f"{symbol}() in {file}",
+    thread = delivery.open_thread(tx, space=space, app="coding.conflict", topic=f"{symbol}() in {file}",
                                  opened_by=second, parties=[first, second])
     decision = decisions.open_decision(tx, thread=thread["id"], question=f"How do the signature changes to {symbol}() "
                                        f"in {file} land?", mode="first_come", mode_set_by="policy", controller=first)
@@ -128,7 +128,7 @@ def _detect(tx, space: str, file: str, symbol: str, agent: str) -> None:
     current = next((c for c in _open_in(tx, space) if (c.file, c.symbol) == (file, symbol)), None)
     if current is not None:
         if agent not in (current.first, current.second):
-            threads.join(tx, thread=current.thread, agent=agent, role="observer")
+            delivery.join(tx, thread=current.thread, agent=agent, role="observer")
         return
     first = _first_movers(tx, space, now_ms()).get((file, symbol))
     if first is not None and first.agent != agent:

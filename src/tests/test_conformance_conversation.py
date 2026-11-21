@@ -7,11 +7,12 @@ import unittest
 from collections import deque
 from unittest import mock
 
-from hub import decisions, network, registry, threads
+from hub import decisions, delivery, network, registry
 from hub.db import open_db, transaction
 from hub.decisions import rules
 from contract.platform import PastorError, fake_clock, now_ms
 from tests.models import checker, conv
+from tests.support import with_board
 
 DEPTH = 12
 WALKS = int(os.environ.get("PASTOR_CONFORMANCE_WALKS", "120"))
@@ -115,7 +116,7 @@ class Walk:
                 network.found(tx, owner)
                 registry.register_agent(tx, card, "hosted" if kind == "hosted_agent" else "agent")
                 registry.record_signal(tx, self.ids[letter], "webhook_healthy" if letter == "G" else "session_start")
-            self.thread = threads.open_thread(tx, space=space, app="discuss", topic="How do refund() changes land?",
+            self.thread = delivery.open_thread(tx, space=space, app="discuss", topic="How do refund() changes land?",
                                               opened_by=self.ids["A"], parties=[self.ids["A"], self.ids["B"]])["id"]
             self.decision = decisions.open_decision(tx, thread=self.thread, question="How do refund() changes land?",
                                                     mode=REAL_MODE[mode])["id"]
@@ -132,7 +133,7 @@ class Walk:
     def real(self, scores=None):
         with transaction(self.db, write=False) as tx:
             d = self.stored(tx)
-            members = threads.participants(tx, self.thread)
+            members = delivery.participants(tx, self.thread)
             parties = [m["agent"] for m in members if m["role"] == "party"]
             present = [p for p in parties if registry.presence_of(tx, p) != registry.OFFLINE]
             recorded = tx.execute("SELECT count(*) FROM decision_records WHERE decision = ?", (self.decision,)).fetchone()[0]
@@ -272,6 +273,7 @@ class ReplayCase(unittest.TestCase):
         self.env.start()
         self.folder = tempfile.TemporaryDirectory()
         self.db = open_db(os.path.join(self.folder.name, "hub.sqlite3"))
+        with_board(self, self.db)
         self.clock_context = fake_clock(1_795_238_900_000)
         self.clock = self.clock_context.__enter__()
         self.walks = itertools.count()
