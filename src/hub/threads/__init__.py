@@ -22,6 +22,7 @@ class Activity(NamedTuple):
     decision: Optional[Decision]
     record: Optional[DecisionRecord]
     messages: List[dict]
+    parts: List[dict]
 
 
 def _no_thread(thread: str) -> PastorError:
@@ -52,13 +53,16 @@ def _decision(data: dict) -> Decision:
 
 
 def _activity(tx, thread: str, space: str) -> Activity:
-    decision, record, messages = None, None, []
+    decision, record, messages, parts = None, None, [], {}
     rows = tx.execute("SELECT type, data FROM events WHERE space = ? AND thread = ? "
-                      "AND (type = 'message.sent' OR type LIKE 'decision.%') ORDER BY id", (space, thread))
+                      "AND (type = 'message.sent' OR type LIKE 'decision.%' OR type LIKE 'task.part_%') ORDER BY id",
+                      (space, thread))
     for row in rows:
         kind, data = row["type"], json.loads(row["data"])
         if kind == "message.sent":
             messages.append(data)
+        elif kind.startswith("task.part_"):
+            parts[data["id"]] = data
         elif kind == "decision.opened":
             decision, record = _decision(data), None
         elif decision is None:
@@ -67,7 +71,7 @@ def _activity(tx, thread: str, space: str) -> Activity:
             decision = _decision(data)
         elif kind in RECORD_EVENTS and data.get("decision") == decision["id"]:
             record = data
-    return Activity(decision, record, messages)
+    return Activity(decision, record, messages, list(parts.values()))
 
 
 def participants(tx, thread: str) -> List[dict]:
@@ -163,8 +167,9 @@ def _show(ctx, body: dict) -> dict:
         if ctx.caller.space not in (None, row["space"]):
             raise _no_thread(body["thread"])
         activity = _activity(tx, row["id"], row["space"])
-        return {"thread": _view(tx, row, activity.decision), "decision": activity.decision,
-                "messages": activity.messages, "record": activity.record}
+        shown = {"thread": _view(tx, row, activity.decision), "decision": activity.decision,
+                 "messages": activity.messages, "record": activity.record}
+        return {**shown, "parts": activity.parts} if row["app"] == "task" else shown
 
 
 ROUTES = [

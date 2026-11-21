@@ -314,7 +314,8 @@ class OwnerRouteTest(HubCase):
 
     def test_a_part_choice_is_501_until_tasks_registers_its_handler_then_goes_to_it(self):
         token = self.hub.owner_tokens["jesus"]
-        self.refused(self.hub.post("/v1/owner", {"part": "p_1", "choice": "drop"}, token), 501, "not_built")
+        with mock.patch.dict(decisions._part_choices, clear=True):
+            self.refused(self.hub.post("/v1/owner", {"part": "p_1", "choice": "drop"}, token), 501, "not_built")
         calls = []
 
         def handler(tx, caller, body):
