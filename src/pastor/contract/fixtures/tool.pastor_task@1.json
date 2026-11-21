@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {
+      "with": [
+        "jan",
+        "jesus/grok"
+      ],
+      "goal": "Export refunds as CSV",
+      "mode": "peers"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.mode",
+      "value": {
+        "with": "jan",
+        "goal": "x",
+        "mode": "vote"
+      }
+    }
+  ]
+}

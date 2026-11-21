@@ -1,0 +1,17 @@
+{
+  "valid": [
+    {},
+    {
+      "after_seq": 3,
+      "thread": "t_01JDA0"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.after_seq",
+      "value": {
+        "after_seq": -1
+      }
+    }
+  ]
+}

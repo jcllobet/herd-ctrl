@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool.pastor_task@1",
+  "type": "object",
+  "properties": {
+    "with": {
+      "type": [
+        "string",
+        "array"
+      ],
+      "minLength": 1,
+      "maxLength": 200,
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "constraints": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 4000
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "peers",
+        "debate",
+        "first_come",
+        "pareto"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "description": "Hand a task to several agents. They agree on a split into parts before anyone claims one.",
+  "required": [
+    "with",
+    "goal"
+  ]
+}

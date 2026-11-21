@@ -1,0 +1,30 @@
+{
+  "valid": [
+    {
+      "event": "pastor.wake",
+      "agent": "jesus/grok",
+      "threads": [
+        "t_01JDA0"
+      ],
+      "messages": [
+        "01JDA0"
+      ],
+      "reply_by_ms": 1795239600000,
+      "instructions": "Call pastor_inbox on the Pastor MCP server, then answer with pastor_send or pastor_decide."
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.text",
+      "value": {
+        "event": "pastor.wake",
+        "agent": "jesus/grok",
+        "threads": [],
+        "messages": [],
+        "reply_by_ms": null,
+        "instructions": "x",
+        "text": "a message body never travels in a wake"
+      }
+    }
+  ]
+}

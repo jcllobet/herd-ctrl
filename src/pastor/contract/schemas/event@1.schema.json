@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "event@1",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "space": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "at_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "agent.joined",
+        "agent.left",
+        "agent.presence",
+        "thread.opened",
+        "thread.participant_joined",
+        "thread.participant_left",
+        "thread.closed",
+        "message.sent",
+        "receipt.updated",
+        "decision.opened",
+        "decision.act",
+        "decision.mode_changed",
+        "decision.escalated",
+        "decision.vetoed",
+        "decision.reopened",
+        "decision.timed_out",
+        "decision.closed",
+        "decision.made",
+        "decision.step_done",
+        "owner.decision",
+        "report.delivered",
+        "task.posted",
+        "task.plan_reported",
+        "task.plan_vetoed",
+        "task.part_opened",
+        "task.part_claimed",
+        "task.part_started",
+        "task.part_renewed",
+        "task.part_released",
+        "task.part_lease_lapsed",
+        "task.part_blocked",
+        "task.part_cleared",
+        "task.part_escalated",
+        "task.part_unblocked",
+        "task.part_done",
+        "task.part_dropped",
+        "task.amended",
+        "task.closed",
+        "coding.touch",
+        "coding.edit_denied",
+        "coding.conflict_opened",
+        "coding.conflict_state",
+        "escalation.asked",
+        "escalation.answered",
+        "escalation.applied",
+        "escalation.decided_by_policy",
+        "wake.sent",
+        "wake.failed"
+      ]
+    },
+    "actor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "thread": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "data": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "space",
+    "at_ms",
+    "type",
+    "actor",
+    "thread",
+    "data"
+  ]
+}

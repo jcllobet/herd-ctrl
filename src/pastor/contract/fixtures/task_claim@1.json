@@ -1,0 +1,15 @@
+{
+  "valid": [
+    {
+      "part": "p_01JDA0"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.part",
+      "value": {
+        "part": ""
+      }
+    }
+  ]
+}

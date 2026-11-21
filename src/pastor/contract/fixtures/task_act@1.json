@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {
+      "part": "p_01JDA0",
+      "claim": "pst_claim",
+      "epoch": 1,
+      "act": "step_done",
+      "result": "CSV writer done"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.act",
+      "value": {
+        "part": "p_01JDA0",
+        "claim": "pst_claim",
+        "epoch": 1,
+        "act": "finish"
+      }
+    }
+  ]
+}

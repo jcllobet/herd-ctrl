@@ -1,0 +1,16 @@
+{
+  "valid": [
+    {},
+    {
+      "thread": "t_01JDA0"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.limit",
+      "value": {
+        "limit": 5
+      }
+    }
+  ]
+}

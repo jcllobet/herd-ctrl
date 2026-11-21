@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {
+      "message": "01JDA0",
+      "state": "delivered",
+      "via": "linger_hook"
+    },
+    {
+      "message": "01JDA0",
+      "state": "read"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.state",
+      "value": {
+        "message": "01JDA0",
+        "state": "expired"
+      }
+    }
+  ]
+}

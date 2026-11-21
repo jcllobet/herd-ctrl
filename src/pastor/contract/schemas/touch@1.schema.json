@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "touch@1",
+  "type": "object",
+  "properties": {
+    "file": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "symbol": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 500
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "body",
+        "signature",
+        "create",
+        "delete_or_rename"
+      ]
+    },
+    "base_hash": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 200
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "file",
+    "symbol",
+    "kind",
+    "base_hash"
+  ]
+}
