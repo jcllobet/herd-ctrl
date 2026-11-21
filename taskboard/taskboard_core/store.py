@@ -91,24 +91,39 @@ REQUESTS = """SELECT r.note_id AS id, n.task_id, n.author AS worker, n.text AS q
 
 ACTOR_TYPES = ("agent", "human", "automation")
 
-MIGRATIONS = (
-    SCHEMA,
-    (REQUEST_TABLE, """CREATE INDEX pending_deliveries ON human_requests(destination, next_notify_ms, note_id)
-                       WHERE answer_note_id IS NULL AND notified_ms IS NULL"""),
-    ("UPDATE tasks SET state = 'open' WHERE state = 'waiting_for_human'",
-     """CREATE VIEW board_tasks AS
+TASK_VIEW = """CREATE VIEW board_tasks AS
         SELECT t.id, t.instruction,
                CASE WHEN t.state = 'open' AND EXISTS (
                    SELECT 1 FROM notes n JOIN human_requests r ON r.note_id = n.id
                    WHERE n.task_id = t.id AND r.answer_note_id IS NULL
                ) THEN 'waiting_for_human' ELSE t.state END AS state,
-               t.worker, t.deadline_ms, t.result FROM tasks t"""),
+               t.worker, t.deadline_ms, t.result{target} FROM tasks t"""
+
+MIGRATIONS = (
+    SCHEMA,
+    (REQUEST_TABLE, """CREATE INDEX pending_deliveries ON human_requests(destination, next_notify_ms, note_id)
+                       WHERE answer_note_id IS NULL AND notified_ms IS NULL"""),
+    ("UPDATE tasks SET state = 'open' WHERE state = 'waiting_for_human'",
+     TASK_VIEW.format(target="")),
     ("""ALTER TABLE notes ADD COLUMN actor_type TEXT
         CHECK(actor_type IN ('human','agent','automation'))""",
      "ALTER TABLE notes ADD COLUMN via TEXT CHECK(via IN ('cli','api','t3'))",
      """CREATE TRIGGER require_note_actor BEFORE INSERT ON notes WHEN NEW.actor_type IS NULL
         BEGIN SELECT RAISE(ABORT, 'new notes require an actor type'); END"""),
-
+    ("ALTER TABLE tasks ADD COLUMN target TEXT",
+     "CREATE INDEX targeted_tasks ON tasks(target) WHERE target IS NOT NULL",
+     "DROP VIEW board_tasks",
+     TASK_VIEW.format(target=", t.target"),
+     """CREATE TABLE wakes (
+          id INTEGER PRIMARY KEY,
+          task_id INTEGER NOT NULL REFERENCES tasks(id),
+          queued_ms INTEGER NOT NULL,
+          retry_ms INTEGER NOT NULL DEFAULT 0,
+          delivered_ms INTEGER,
+          claimed_ms INTEGER
+     )""",
+     "CREATE UNIQUE INDEX pending_wake ON wakes(task_id) WHERE claimed_ms IS NULL",
+     "CREATE INDEX wake_history ON wakes(task_id, id)"),
 )
 
 READY = """
@@ -198,20 +213,23 @@ class Board:
                              f"Stop this attempt. Run taskboard show {task} --json on the same board.")
         return row["worker"]
 
-    def add(self, instruction, needs=()):
+    def add(self, instruction, needs=(), target=None):
         """Create a task from instruction and return its public fields, including its ID.
 
         needs is a list or tuple of existing prerequisite IDs. Duplicate IDs
-        count once. An unknown prerequisite leaves the board untouched.
+        count once. target reserves the task for a named worker on every attempt.
+        An unknown prerequisite leaves the board untouched.
         """
         required_text(instruction, "instruction")
         if not isinstance(needs, (list, tuple)):
             raise BoardError("invalid_input", "needs must be a list of task IDs")
+        if target is not None:
+            required_text(target, "target worker")
         prerequisites = sorted({positive_integer(value, "prerequisite") for value in needs})
         with self.transaction() as db:
             for prerequisite in prerequisites:
                 self._task(db, prerequisite)
-            task = db.execute("INSERT INTO tasks(instruction) VALUES (?)", (instruction,)).lastrowid
+            task = db.execute("INSERT INTO tasks(instruction, target) VALUES (?, ?)", (instruction, target)).lastrowid
             db.executemany("INSERT INTO needs VALUES (?, ?)", [(task, p) for p in prerequisites])
             return self._task(db, task)
 
@@ -265,11 +283,16 @@ class Board:
             row["ready"] = bool(db.execute(
                 f"SELECT ({READY}) FROM board_tasks t WHERE t.id = :id", {"id": task, "now": now_ms()}
             ).fetchone()[0])
+            if row["target"] is not None:
+                wake = db.execute("SELECT id, queued_ms, delivered_ms, claimed_ms FROM wakes "
+                                  "WHERE task_id = ? ORDER BY id DESC LIMIT 1", (task,)).fetchone()
+                row["wake"] = dict(wake) if wake else None
             return {**row, **self._history(db, task)}
 
-    def claim(self, worker, lease=300, via="api", task=None):
+    def claim(self, worker, lease=300, via="api", wake=None, task=None):
         """Atomically claim one eligible task for the named worker.
 
+        A wake ID restricts the claim to that pending dispatch and its target.
         Supply a task ID to claim only that row, or omit it to take the oldest match.
         lease is the lifetime in seconds. Return None if no task matches, otherwise
         return the task with its fresh claim token and deadline_ms (Unix milliseconds).
@@ -277,13 +300,19 @@ class Board:
         required_text(worker, "worker")
         if task is not None:
             positive_integer(task, "task")
+        if wake is not None:
+            positive_integer(wake, "wake")
         lifetime = lease_ms(lease)
         with self.transaction() as db:
             now = now_ms()
             row = db.execute(
                 f"""SELECT t.id FROM board_tasks t WHERE {READY}
                     AND (:task IS NULL OR t.id = :task)
-                    ORDER BY t.id LIMIT 1""", {"now": now, "task": task}
+                    AND (t.target IS NULL OR t.target = :worker)
+                    AND (:wake IS NULL OR EXISTS (
+                        SELECT 1 FROM wakes w WHERE w.id = :wake AND w.task_id = t.id
+                        AND w.claimed_ms IS NULL AND t.target = :worker))
+                    ORDER BY t.id LIMIT 1""", {"now": now, "task": task, "worker": worker, "wake": wake}
             ).fetchone()
             if row is None:
                 return None
@@ -293,6 +322,8 @@ class Board:
                 """UPDATE tasks SET state = 'running', worker = ?, claim_hash = ?, deadline_ms = ?
                    WHERE id = ?""", (worker, token_hash(token), now + lifetime, task)
             )
+            db.execute("UPDATE wakes SET claimed_ms = ? WHERE task_id = ? AND claimed_ms IS NULL",
+                       (now, task))
             self._note(db, task, worker, "Claimed task.", "agent", via)
             return {**self._task(db, task), "claim": token}
 
@@ -377,6 +408,44 @@ class Board:
             note = self._note(db, task, author, text, actor_type, via)
             db.execute("UPDATE human_requests SET answer_note_id = ? WHERE note_id = ?", (note, request))
             return self._task(db, task)
+
+    def queue_wakes(self):
+        """Persist one wake per ready, addressed task. Repeated scans and server restarts are safe."""
+        with self.connection() as db:
+            db.execute(f"""INSERT INTO wakes(task_id, queued_ms)
+                           SELECT t.id, :now FROM board_tasks t WHERE t.target IS NOT NULL
+                           AND {READY} AND NOT EXISTS (
+                               SELECT 1 FROM wakes w WHERE w.task_id = t.id AND w.claimed_ms IS NULL
+                           )""", {"now": now_ms()})
+
+    def next_wake(self, destination):
+        """Reserve one ready wake for this listener, with a minute to send it and acknowledge."""
+        required_text(destination, "agent")
+        with self.transaction() as db:
+            now = now_ms()
+            row = db.execute(f"""SELECT w.id, w.task_id FROM wakes w
+                                 JOIN board_tasks t ON t.id = w.task_id
+                                 WHERE t.target = :agent AND w.claimed_ms IS NULL
+                                 AND w.retry_ms <= :now AND {READY}
+                                 ORDER BY w.retry_ms, w.id LIMIT 1""",
+                             {"agent": destination, "now": now}).fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE wakes SET retry_ms = ? WHERE id = ?", (now + 60_000, row["id"]))
+            return dict(row)
+
+    def ack_wake(self, request, destination):
+        """Record the listener's acceptance. Retry after fifteen minutes if the wake is unclaimed."""
+        positive_integer(request, "wake")
+        required_text(destination, "agent")
+        now = now_ms()
+        with self.connection() as db:
+            updated = db.execute("""UPDATE wakes SET delivered_ms = coalesce(delivered_ms, ?), retry_ms = ?
+                                    WHERE id = ? AND retry_ms > 0 AND task_id IN (
+                                        SELECT id FROM tasks WHERE target = ?)""",
+                                 (now, now + 900_000, request, destination))
+            if not updated.rowcount:
+                raise BoardError("invalid_state", "no matching wake delivery")
 
     def next_notification(self, destination):
         """Reserve one unanswered question for delivery, or return None.

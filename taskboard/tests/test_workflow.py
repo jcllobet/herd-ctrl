@@ -333,7 +333,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.cli("show", 1)["notes"][0], {"at_ms": 123, "author": "maya",
                              "text": "Existing note", "actor_type": "unspecified", "via": None})
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_slack_retries_after_restart(self):
@@ -374,6 +374,99 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(deliveries.get(timeout=10)[0], body)
                 self.wait_for_delivery(task)
                 self.cli("answer", asked["id"], "Use local dates.", "--as", "human")
+
+    def test_offline_agent_dispatch_survives_restart_and_resumes_after_answer(self):
+        directory = Path(self.db).parent
+        log = directory / "deliveries"
+        fake = directory / "t3"
+        fake.write_text(f"#!{sys.executable}\nimport json, sys\n"
+                        f"with open({str(log)!r}, 'a') as out:\n"
+                        "    print(json.dumps([sys.argv[1:], sys.stdin.read()]), file=out)\n")
+        fake.chmod(0o755)
+        self.env["PATH"] = str(directory) + os.pathsep + self.env["PATH"]
+
+        def wait_wake(task, field, previous=None):
+            deadline = time.monotonic() + 12
+            while time.monotonic() < deadline:
+                wake = self.cli("show", task)["wake"]
+                if wake and wake["id"] != previous and wake[field] is not None:
+                    return wake["id"]
+                time.sleep(.1)
+            self.fail(f"Task {task} did not reach {field}")
+
+        with self.server():
+            task = self.cli("add", "Read a private task instruction", "--to", "jan-dev")["id"]
+            review = self.cli("add", "Review", "--needs", task, "--to", "reviewer")["id"]
+            self.assertIsNone(self.cli("claim", "--worker", "reviewer", "--task", task))
+            wake = wait_wake(task, "queued_ms")
+            self.assertIsNone(self.cli("show", task)["wake"]["delivered_ms"])
+            self.assertIsNone(self.cli("show", review)["wake"])
+            self.assertIsNone(self.cli("claim", "--worker", "other"))
+        with self.server():
+            listener = subprocess.Popen([CLI, "listen", "--agent", "jan-dev", "--thread", "jan-thread"],
+                                        env=self.env)
+            try:
+                self.assertEqual(wait_wake(task, "delivered_ms"), wake)
+                args, prompt = json.loads(log.read_text().splitlines()[0])
+                self.assertEqual(args, ["thread", "send", "--", "jan-thread", "-"])
+                self.assertNotIn(self.env["TASKBOARD_TOKEN"], prompt)
+                self.assertNotIn("private task instruction", prompt)
+                self.assertIn(f"claim --worker=jan-dev --wake {wake} --json", prompt)
+                self.assertIsNone(self.cli("claim", "--worker", "reviewer", "--wake", wake))
+                with concurrent.futures.ThreadPoolExecutor(2) as workers:
+                    attempts = list(workers.map(lambda _: self.cli("claim", "--worker", "jan-dev", "--wake", wake),
+                                                range(2)))
+                winners = [attempt for attempt in attempts if attempt]
+                self.assertEqual(len(winners), 1)
+                self.assertEqual(winners[0]["id"], task)
+                question = self.cli("ask", task, "Ship?", "--claim", winners[0]["claim"])["request"]
+                self.assertIsNone(self.cli("claim", "--worker", "jan-dev"))
+                self.cli("answer", question["id"], "Yes", "--as", "human")
+                again = wait_wake(task, "delivered_ms", previous=wake)
+                self.assertIsNone(self.cli("claim", "--worker", "jan-dev", "--wake", wake))
+                resumed = self.cli("claim", "--worker", "jan-dev", "--wake", again)
+                self.cli("done", task, "--result", "Shipped", "--claim", resumed["claim"])
+                self.assertEqual(len(log.read_text().splitlines()), 2)
+                self.assertIsNotNone(wait_wake(review, "queued_ms"))
+                self.assertIsNone(self.cli("claim", "--worker", "jan-dev"))
+            finally:
+                listener.terminate()
+                listener.wait(timeout=5)
+
+    def test_wake_retry_and_expired_claim_never_reuse_an_old_dispatch(self):
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from taskboard_core.store import Board, BoardError
+
+        board = Board(self.db)
+        task = board.add("Investigate", target="worker")["id"]
+        with patch("taskboard_core.store.now_ms") as clock:
+            clock.return_value = 1000
+            board.queue_wakes()
+            first = board.next_wake("worker")["id"]
+            self.assertIsNone(board.next_wake("worker"))
+            clock.return_value += 60_000
+            self.assertEqual(board.next_wake("worker")["id"], first)
+            board.ack_wake(first, "worker")
+            clock.return_value += 899_999
+            self.assertIsNone(board.next_wake("worker"))
+            clock.return_value += 1
+            self.assertEqual(board.next_wake("worker")["id"], first)
+            old = board.claim("worker", wake=first, lease=1)["claim"]
+            clock.return_value += 1000
+            board.queue_wakes()
+            second = board.next_wake("worker")["id"]
+            self.assertNotEqual(first, second)
+            board.ack_wake(first, "worker")
+            self.assertIsNone(board.show(task)["wake"]["delivered_ms"])
+            self.assertIsNone(board.claim("worker", wake=first))
+            new = board.claim("worker", wake=second)["claim"]
+            with self.assertRaises(BoardError) as lost:
+                board.done(task, old, "late")
+            self.assertEqual(lost.exception.code, "claim_lost")
+            board.done(task, new, "finished")
+            board.queue_wakes()
+            self.assertIsNone(board.next_wake("worker"))
 
     def test_named_session_receives_question_and_answers(self):
         with self.server() as url:

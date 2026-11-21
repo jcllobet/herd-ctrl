@@ -42,6 +42,7 @@ def make_parser():
     add = command("add", "create a task")
     add.add_argument("instruction")
     add.add_argument("--needs", type=int, nargs="+", action="extend", default=[], metavar="ID")
+    add.add_argument("--to", dest="target", default=argparse.SUPPRESS, help="reserve this task for a named worker")
     listing = command("list", "list tasks in creation order")
     filters = listing.add_mutually_exclusive_group()
     filters.add_argument("--ready", action="store_true")
@@ -51,6 +52,7 @@ def make_parser():
     claim.add_argument("--worker", required=True)
     claim.add_argument("--task", type=int, default=argparse.SUPPRESS, metavar="ID",
                        help="claim only this task if it is eligible")
+    claim.add_argument("--wake", type=int, default=argparse.SUPPRESS, help="claim only this shepherd wake ID")
     renew = command("renew", "extend a live lease")
     for sub in (claim, renew):
         sub.add_argument("--lease", type=int, default=300, metavar="SECONDS")
@@ -85,8 +87,10 @@ def make_parser():
     for sub in (claim, ask, done, fail, note, reopen):
         sub.set_defaults(via="cli")
     command("commands", "list commands and their arguments")
-    listener = command("listen", "forward a named session's questions to an existing T3 thread")
-    listener.add_argument("--session", required=True, help="session name used by ask --session")
+    listener = command("listen", "forward work or human questions to an existing T3 thread")
+    route = listener.add_mutually_exclusive_group(required=True)
+    route.add_argument("--agent", help="forward work addressed to this agent")
+    route.add_argument("--session", help="session name used by ask --session")
     listener.add_argument("--thread", help="local T3 thread ID (default: T3CODE_THREAD_ID)")
     serve = command("serve", "serve a local database to authenticated HTTP clients")
     serve.add_argument("--bind", default="127.0.0.1")
@@ -120,6 +124,8 @@ def display(task):
     if task.get("ready") and state == "running":
         state = "ready, previous lease expired"
     line = f"#{task['id']} [{state}] {task['instruction']}"
+    if task.get("target"):
+        line += f"  → {task['target']}"
     if task.get("worker"):
         line += f"  ({task['worker']}, lease until {timestamp(task['deadline_ms'])})"
     if task.get("request"):
@@ -134,6 +140,12 @@ def human_output(value):
     if isinstance(value, list):
         return "\n".join(display(row) for row in value) or "No matching tasks."
     lines = [display(value)]
+    wake = value.get("wake")
+    if wake:
+        for field, label in (("queued_ms", "queued"), ("delivered_ms", "delivered to worker"),
+                             ("claimed_ms", "claimed")):
+            if wake[field] is not None:
+                lines.append(f"Wake {wake['id']} {label}: {timestamp(wake[field])}")
     if value.get("claim"):
         lines.append(f"Claim: {value['claim']}")
     if "ready" in value:
@@ -197,7 +209,8 @@ def main(argv=None):
             with board.connection():
                 pass
             webhook = os.environ.get("TASKBOARD_SLACK_WEBHOOK_URL")
-            with create_server(board, args["bind"], args["port"], token) as server:
+            from .shepherd import running_shepherd
+            with create_server(board, args["bind"], args["port"], token) as server, running_shepherd(board):
                 host, port = server.server_address
                 print(f"http://{host}:{port}", flush=True)
                 if webhook:
@@ -211,7 +224,8 @@ def main(argv=None):
             from .notifications import listen
             command = [sys.executable, str(Path(sys.argv[0]).resolve())]
             command += ["--url", url] if url else ["--db", str(Path(board.db).resolve())]
-            listen(args["session"], args["thread"] or os.environ.get("T3CODE_THREAD_ID"), operation, command)
+            listen(args["session"], args["thread"] or os.environ.get("T3CODE_THREAD_ID"), operation, command,
+                   agent=args["agent"])
             return 0
         value = operation(action, **args)
         print(json.dumps(value, ensure_ascii=False) if as_json else human_output(value))

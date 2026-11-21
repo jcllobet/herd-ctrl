@@ -41,6 +41,36 @@ unset TASKBOARD_CLAIM
 
 Task 2 is now ready. To report a failure, use `fail ID --reason TEXT` with the current claim. An operator can use `reopen ID --as human` to retry. Notes and previous results stay in the task history. Reopening finished work requires all its direct dependents to be open, so an operator cannot silently invalidate work already underway or finished.
 
+## Assign work to a named agent
+
+Assign a task with `add --to jan-dev`. SQLite keeps it available while the worker is offline. For listeners that deliver to an existing session, the shepherd runs inside `taskboard serve` and queues a durable wake with the task ID and wake ID. The worker machine chooses the checkout, executable, and session.
+
+Any worker that can call the taskboard CLI or HTTP API can claim work today. The bundled listener also wakes an existing T3 thread. These instructions describe the shepherd in this checkout.
+
+### Existing T3 thread
+
+On the worker machine, start T3 and choose a thread in the intended checkout. Give the listener and the receiving thread the same board URL and token (see “Connect to the shared Render board”). Keep this command running:
+
+```sh
+./taskboard listen --agent jan-dev --thread THREAD_ID
+```
+
+From another client of the same board:
+
+```sh
+./taskboard add "Reproduce the checkout timeout and report what you find" --to jan-dev
+./taskboard show 42 --json
+```
+
+Replace 42 with the returned ID. `target` names the assigned worker. The most recent `wake` records when the server queued it, when T3 accepted delivery, and when the worker claimed it. An idle thread starts a turn. A busy thread queues the message. The agent claims that specific wake, reads the task and notes, renews its lease while working, and uses the usual `ask`, `done`, or `fail` command.
+
+For another session host, poll `POST /v1/next_wake` with `{"destination":"jan-dev"}`. Forward the returned task and wake IDs to the session. Once the host accepts delivery, send `{"destination":"jan-dev","request":17}` to `POST /v1/ack_wake`, replacing 17 with the wake ID. The session runs `claim --worker jan-dev --wake 17` when its turn starts. A stale wake returns `null` in JSON mode.
+
+- Use `--needs ID` to wake a second worker after a prerequisite finishes. A human answer, a reopen, or an expired lease makes the original target eligible for a fresh wake. Tasks without `--to` still use the shared queue.
+- A failed delivery retries after one minute. An accepted wake still awaiting a claim is eligible for redelivery after fifteen minutes. Duplicate messages can reach T3, but only one claim can win each wake ID.
+- Choose a unique worker name on the board. Connect a listener only to a board whose operators you trust to assign work in that checkout. The shared board token lets its holder submit work or use any worker name. The thread's credentials and tool approvals govern execution.
+- For a local trial, run `TASKBOARD_TOKEN=local-demo ./taskboard --db demo.sqlite3 serve`. Set `TASKBOARD_URL=http://127.0.0.1:8100` and `TASKBOARD_TOKEN=local-demo` in the clients and the receiving agent's environment. Human-question listeners continue to use `listen --session`.
+
 ## Ask a human
 
 A worker with a live claim can pause a task for a decision. Choose one of these routes.
@@ -100,7 +130,7 @@ Board errors can include a `hint` on stderr. A lost lease yields the same recove
 - `claim --json` returns one object or `null` when the queue has no eligible work. An idle worker can sleep briefly before polling again. Each live worker should renew before its deadline and use the returned deadline for its next renewal. The default lease is 300 seconds. Accepted durations are 1–86,400 seconds.
 - A process that dies leaves its task available for takeover after the deadline. A new claim gets a fresh token. Renewing, settling, or posting a worker note with an invalid or expired token returns `claim_lost`. Stop processing that attempt. External work that can run twice, such as opening a pull request, needs its own idempotency check.
 - `show ID --json` includes the instruction, state, current lease, result or failure reason, each prerequisite and its state, and chronological notes. Workers can read the previous attempt's notes after takeover. Only the winning claim response contains the token.
-- `list --ready` uses the same eligibility rule as `claim`. The board reports `open`, `running`, `waiting_for_human`, `done`, and `failed`. An expired task can still have state `running` and `ready: true` until a new worker takes it. Every prerequisite must be `done`. Failed prerequisites hold dependent work until retried successfully.
+- `list --ready` shows readiness across all workers. A claim also checks that an addressed task belongs to the requesting worker. The board reports `open`, `running`, `waiting_for_human`, `done`, and `failed`. An expired task can still have state `running` and `ready: true` until a new worker takes it. Every prerequisite must be `done`. Failed prerequisites hold dependent work until retried successfully.
 - `--claim TOKEN` overrides `TASKBOARD_CLAIM`. Worker notes with a claim are attributed to its holder. For unclaimed notes, answers, and reopens, declare `--as human`, `--as agent --name NAME`, or `--as automation --name NAME`. Humans can supply a name with `--name` (alias `--author`), otherwise the display name is `operator`. These declarations describe the event; the shared-token board does not verify personal identities. Access to the local file or shared server token grants board-wide operator access.
 - Add `--json` to any task command for one JSON result on stdout. Board errors exit with status 1 and write a JSON object containing `error` and `message` to stderr. To install the command on PATH, use `pip install .` in a virtual environment.
 

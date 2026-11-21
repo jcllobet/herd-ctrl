@@ -11,7 +11,7 @@ from .store import BoardError
 
 
 ACTIONS = frozenset(("add", "list", "show", "claim", "note", "ask", "answer", "renew", "done", "fail",
-                     "reopen", "next_notification", "ack_notification"))
+                     "reopen", "next_notification", "ack_notification", "next_wake", "ack_wake"))
 USER_AGENT = "OpenAI File Downloader, XaiImageApiFetch/1.0"
 
 
