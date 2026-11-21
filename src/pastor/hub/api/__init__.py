@@ -1,0 +1,241 @@
+import json
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Tuple
+from urllib.parse import parse_qs, urlsplit
+
+from pastor.contract import SCHEMAS, parse
+from pastor.hub import (board, conflicts, decisions, delivery, events, mcp, registry, reports, tasks, threads,
+                        webhooks)
+from pastor.hub.db import transaction
+from pastor.platform import PastorError, log_event
+
+ROLES = frozenset({"owner", "agent", "hosted", "frontend"})
+MAX_BODY = 1024 * 1024
+STATUS = {
+    "invalid_input": 400, "unauthorized": 401, "forbidden": 403, "not_found": 404,
+    "claim_lost": 409, "part_claimed": 409, "reserved": 409, "act_not_allowed": 409, "invalid_state": 409,
+    "internal_error": 500, "not_built": 501, "database_error": 503,
+}
+PING = b": ping\n\n"
+
+
+class Route(NamedTuple):
+    method: str
+    path: str
+    roles: FrozenSet[str]
+    schema: Optional[str]
+    handler: Callable[..., Any]
+    raw: bool
+
+
+class Context(NamedTuple):
+    db: Any
+    caller: Any
+    query: Dict[str, str]
+
+
+def _route(entry: dict, owner: str) -> Route:
+    where = f"{owner} route {entry.get('method')} {entry.get('path')}"
+    unknown = set(entry) - set(Route._fields)
+    if unknown:
+        raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
+    route = Route(entry.get("method"), entry.get("path"), frozenset(entry.get("roles", ())), entry.get("schema"),
+                  entry.get("handler"), bool(entry.get("raw", False)))
+    if route.method not in ("GET", "POST") or not str(route.path).startswith("/"):
+        raise ValueError(f"{where}: method must be GET or POST and path must start with /")
+    if not route.roles or not route.roles <= ROLES:
+        raise ValueError(f"{where}: roles must be a non-empty subset of {sorted(ROLES)}")
+    if route.schema is not None and route.schema not in SCHEMAS:
+        raise ValueError(f"{where}: schema {route.schema} is not in pastor/contract/schemas")
+    if not route.raw and (route.method == "POST") != (route.schema is not None):
+        raise ValueError(f"{where}: a JSON POST route names the schema of its body, and a GET route names none")
+    if not callable(route.handler):
+        raise ValueError(f"{where}: handler is not callable")
+    return route
+
+
+def _route_table(sources: Iterable[Tuple[str, List[dict]]]) -> Dict[Tuple[str, str], Route]:
+    table: Dict[Tuple[str, str], Route] = {}
+    owners: Dict[Tuple[str, str], str] = {}
+    for owner, entries in sources:
+        for entry in entries:
+            route = _route(entry, owner)
+            key = (route.method, route.path)
+            if key in table:
+                raise ValueError(f"{route.method} {route.path} is defined by both {owners[key]} and {owner}")
+            table[key], owners[key] = route, owner
+    return table
+
+
+def component_routes() -> List[Tuple[str, List[dict]]]:
+    return [("hub-api", ROUTES), ("registry", registry.ROUTES), ("threads", threads.ROUTES),
+            ("delivery", delivery.ROUTES), ("decisions", decisions.ROUTES), ("tasks", tasks.ROUTES),
+            ("conflicts", conflicts.ROUTES), ("webhooks", webhooks.ROUTES), ("remote-mcp", mcp.ROUTES),
+            ("board-bridge", board.ROUTES), ("reports", reports.ROUTES)]
+
+
+def component_ticks() -> List[Tuple[str, Callable[[Any], None]]]:
+    return [("delivery.expire_due", delivery.expire_due), ("tasks.expire_leases", tasks.expire_leases),
+            ("decisions.tick", decisions.tick), ("webhooks.deliver_wakes", webhooks.deliver_wakes),
+            ("board.poll_answers", board.poll_answers)]
+
+
+class HubServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: Tuple[str, int], db, routes: Dict[Tuple[str, str], Route],
+                 ticks: List[Tuple[str, Callable[[Any], None]]], ping_s: float):
+        super().__init__(address, _Handler)
+        self.db, self.routes, self.ticks, self.ping_s = db, routes, ticks, ping_s
+        self.stop = threading.Event()
+
+    def tick(self) -> None:
+        for name, front_door in self.ticks:
+            try:
+                front_door(self.db)
+            except NotImplementedError:
+                pass
+            except Exception as exc:
+                log_event("tick.failed", front_door=name, error=repr(exc), trace=traceback.format_exc())
+
+    def start_ticker(self, interval_s: float = 1.0) -> threading.Thread:
+        def run() -> None:
+            while not self.stop.wait(interval_s):
+                self.tick()
+
+        thread = threading.Thread(target=run, name="pastor-ticker", daemon=True)
+        thread.start()
+        return thread
+
+    def shutdown(self) -> None:
+        self.stop.set()
+        super().shutdown()
+
+
+def create_server(db, host: str, port: int, *, ping_s: float = 15.0,
+                  routes: Optional[Iterable[Tuple[str, List[dict]]]] = None,
+                  ticks: Optional[Iterable[Tuple[str, Callable[[Any], None]]]] = None) -> HubServer:
+    table = _route_table(component_routes() if routes is None else routes)
+    return HubServer((host, port), db, table, list(component_ticks() if ticks is None else ticks), ping_s)
+
+
+def _reject_constant(name: str) -> None:
+    raise ValueError(f"{name} is not JSON")
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server: HubServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    def send_response(self, code: int, message: Optional[str] = None) -> None:
+        self.responded = True
+        super().send_response(code, message)
+
+    def _handle(self) -> None:
+        self.responded = False
+        began = time.monotonic()
+        path = urlsplit(self.path).path
+        try:
+            status = self._dispatch(path)
+        except PastorError as exc:
+            status = self._fail(STATUS.get(exc.code, 500), exc.as_dict())
+        except NotImplementedError as exc:
+            status = self._fail(501, PastorError("not_built", str(exc) or f"{path} is not built yet",
+                                                 "This part of Pastor lands with a later build lane.").as_dict())
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as exc:
+            log_event("http.failed", method=self.command, path=path, error=repr(exc), trace=traceback.format_exc())
+            status = self._fail(500, {"error": "internal_error", "message": "the hub failed on this request",
+                                      "hint": "The hub log has the details."})
+        log_event("http.request", method=self.command, path=path, status=status,
+                  ms=round((time.monotonic() - began) * 1000, 1))
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _handle
+
+    def _dispatch(self, path: str) -> int:
+        caller = self._authenticate()
+        route = self.server.routes.get((self.command, path))
+        if route is None:
+            raise PastorError("not_found", f"no route {self.command} {path}",
+                              "See the Hub HTTP API table in pastor/contract/CONTRACT.md.")
+        if caller.role not in route.roles:
+            raise PastorError("forbidden", f"a {caller.role} token cannot call {self.command} {path}",
+                              f"This route takes a token with role {', '.join(sorted(route.roles))}.")
+        query = {key: values[-1] for key, values in parse_qs(urlsplit(self.path).query).items()}
+        ctx = Context(self.server.db, caller, query)
+        if route.raw:
+            route.handler(ctx, self)
+            return 200
+        body = parse(route.schema, self._read_json()) if route.schema else None
+        self._send_json(200, route.handler(ctx, body))
+        return 200
+
+    def _authenticate(self):
+        scheme, _, token = self.headers.get("Authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token.strip():
+            raise PastorError("unauthorized", "missing bearer token", "Send the header Authorization: Bearer <token>.")
+        with transaction(self.server.db, write=False) as tx:
+            caller = registry.authenticate(tx, token.strip())
+        if caller is None:
+            raise PastorError("unauthorized", "unknown token", "Use a token from pastor serve "
+                              "--bootstrap-owner-tokens or from POST /v1/agents/register.")
+        return caller
+
+    def _read_json(self) -> Any:
+        length = self.headers.get("Content-Length", "")
+        size = int(length) if length.isdigit() else -1
+        if not 0 < size <= MAX_BODY:
+            raise PastorError("invalid_input", "the body must be JSON of 1 byte to 1 MiB with a Content-Length",
+                              "Send one JSON object of at most 1 MiB.")
+        try:
+            return json.loads(self.rfile.read(size), parse_constant=_reject_constant)
+        except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise PastorError("invalid_input", f"the body is not JSON: {exc}", "Send one JSON object encoded as UTF-8.")
+
+    def _send_json(self, status: int, payload: Any) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _fail(self, status: int, payload: dict) -> int:
+        if self.responded:
+            log_event("http.failed_after_response", path=self.path, error=payload.get("error"))
+        else:
+            self._send_json(status, payload)
+        return status
+
+
+def _events(ctx: Context, request: _Handler) -> None:
+    space = ctx.query.get("space")
+    if ctx.caller.space is not None:
+        if space not in (None, ctx.caller.space):
+            raise PastorError("forbidden", f"{ctx.caller.agent} reads only space {ctx.caller.space}",
+                              "Leave out space, or name your own.")
+        space = ctx.caller.space
+    request.send_response(200)
+    request.send_header("Content-Type", "text/event-stream")
+    request.send_header("Cache-Control", "no-store")
+    request.send_header("X-Accel-Buffering", "no")
+    request.end_headers()
+    request.wfile.write(PING)
+    server = request.server
+    for event in events.stream(ctx.db, space, request.headers.get("Last-Event-ID"), server.ping_s, server.stop):
+        if event is None:
+            request.wfile.write(PING)
+        else:
+            request.wfile.write(f"id: {event['id']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n".encode())
+
+
+ROUTES = [
+    {"method": "GET", "path": "/v1/events", "roles": tuple(ROLES), "raw": True, "handler": _events},
+]
