@@ -15,12 +15,13 @@ import jwt
 from .github import GitHubApp
 from .remote import ACTIONS
 from .store import Board, BoardError, positive_integer
-from .web import FILES, failure, redirect, reply, static, viewer_api
+from .web import FILES, UI, failure, redirect, reply, static, viewer_api
 
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 BOARD_PAGE = re.compile(r"/boards/([1-9][0-9]{0,18})(/.*)?")
 COOKIE = "HttpOnly; Secure; SameSite=Lax"
+HOME = UI / "home.html"
 DEFAULT_JWT_MINUTES = 12 * 60
 
 
@@ -170,18 +171,20 @@ class RepositoryBoards:
             return self.web_callback(query, headers)
         if method == "GET" and path == "/auth/signout":
             return self.web_signout(headers)
+        if method == "GET" and path == "/":
+            return 200, [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store")], HOME.read_bytes()
         match = BOARD_PAGE.fullmatch(path)
-        if method == "GET" and match and not (match[2] or "").startswith("/v1/"):
-            return redirect("/")
-        if path != "/" and not path.startswith("/api/"):
+        if method == "GET" and (path == "/dashboard/" or match and not (match[2] or "").startswith("/v1/")):
+            return redirect("/dashboard")
+        if path != "/dashboard" and not path.startswith("/api/"):
             return None
         viewer = self.viewer(headers)
-        if path == "/":
+        if path == "/dashboard":
             if method != "GET":
                 return None
             return static("") if viewer else self.web_login()
         if viewer is None:
-            return reply(401, {"error": "unauthorized", "message": "sign in again", "signin": "/"})
+            return reply(401, {"error": "unauthorized", "message": "sign in again", "signin": "/dashboard"})
         repos = {repo["id"]: repo["name"] for repo in viewer["repos"]}
         listed = [{"id": rid, "name": name, "board": self.has_board(rid)} for rid, name in repos.items()]
         me = {"login": viewer["login"], "at": self.origin.removeprefix("https://"), "readonly": True, "repos": listed}
@@ -242,14 +245,14 @@ class RepositoryBoards:
             db.execute("INSERT INTO viewers VALUES (?,?,?,?,?)",
                        (self.digest(session), user["id"], user["login"], json.dumps(repos), now + self.jwt_seconds))
         cookie = ("Set-Cookie", f"tb_viewer={session}; Path=/; Max-Age={self.jwt_seconds}; {COOKIE}")
-        return redirect("/", [clear, cookie])
+        return redirect("/dashboard", [clear, cookie])
 
     def web_signout(self, headers):
         token = self.cookie(headers, "tb_viewer")
         if token:
             with self.sessions() as db:
                 db.execute("DELETE FROM viewers WHERE hash=?", (self.digest(token),))
-        body = b'<!doctype html><meta charset="utf-8"><title>taskboard</title><p>Signed out. <a href="/">Sign in again</a></p>'
+        body = b'<!doctype html><meta charset="utf-8"><title>taskboard</title><p>Signed out. <a href="/dashboard">Sign in again</a></p>'
         return 200, [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"),
                      ("Set-Cookie", f"tb_viewer=; Path=/; Max-Age=0; {COOKIE}")], body
 

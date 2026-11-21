@@ -57,9 +57,9 @@ The page polls the board every two seconds with one `snapshot` request, which re
 
 ### Hosted viewer
 
-The Render service serves the viewer at <https://pastor-taskboard.onrender.com/>. Opening it signs you in through the `herd-ctrl` GitHub App, the same app `taskboard login` uses. The viewer lists every repository where the app is installed and that you can access: private repositories you can read, and public ones you collaborate on. Choose which ones to show with **edit** next to **repos** in the sidebar; the choice is saved in your browser. Tasks from the shown repositories appear together, and clicking a repository shows only its tasks. A repository has a board once someone uses it from the CLI; until then it shows **no board**.
+The Render service serves a public home page at <https://herdctrl.com/> and the viewer at <https://herdctrl.com/dashboard>. Opening the dashboard signs you in through the `herd-ctrl` GitHub App, the same app `taskboard login` uses. The viewer lists every repository where the app is installed and that you can access: private repositories you can read, and public ones you collaborate on. Choose which ones to show with **edit** next to **repos** in the sidebar; the choice is saved in your browser. Tasks from the shown repositories appear together, and clicking a repository shows only its tasks. A repository has a board once someone uses it from the CLI; until then it shows **no board**.
 
-The sign-in lasts as long as a CLI token (`TASKBOARD_JWT_TTL_MINUTES`, 12 hours by default). Your repository list is read at sign-in, so sign out and in again after an app installation changes. The server keeps the session in `sessions.db`; the browser holds only a random HttpOnly cookie. The hosted viewer is read-only. The GitHub App needs the redirect URI `https://pastor-taskboard.onrender.com/auth/callback`.
+The sign-in lasts as long as a CLI token (`TASKBOARD_JWT_TTL_MINUTES`, 12 hours by default). Your repository list is read at sign-in, so sign out and in again after an app installation changes. The server keeps the session in `sessions.db`; the browser holds only a random HttpOnly cookie. The hosted viewer is read-only. The GitHub App needs the redirect URI `https://herdctrl.com/auth/callback`.
 
 ## Assign work to a named agent
 
