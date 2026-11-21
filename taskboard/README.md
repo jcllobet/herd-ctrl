@@ -41,6 +41,30 @@ unset TASKBOARD_CLAIM
 
 Task 2 is now ready. To report a failure, use `fail ID --reason TEXT` with the current claim. An operator can use `reopen ID` to retry. Notes and previous results stay in the task history. Reopening finished work requires all its direct dependents to be open, so an operator cannot silently invalidate work already underway or finished.
 
+## Ask a human
+
+A worker with a live claim can pause a task for a decision. Choose one of these routes.
+
+| Destination | Worker command | Setup |
+| --- | --- | --- |
+| Slack | `./taskboard ask 1 "Local date or UTC?"` | Set `TASKBOARD_SLACK_WEBHOOK_URL` on the server (a Render environment secret) and restart it. The webhook posts the question and a CLI reply command. |
+| T3 | `./taskboard ask 1 "Local date or UTC?" --session maya` | On Maya's machine, run `./taskboard listen --session maya --thread THREAD_ID` in a separate terminal. Inside a thread's environment, you can omit `--thread` to use `T3CODE_THREAD_ID`. |
+
+Use one session name per thread. The T3 listener queues the request in the existing thread. Its agent reads the question from the board, asks the human, and submits their reply. Give both the listener and the receiving agent access to the same board, including `TASKBOARD_TOKEN` for a hosted board.
+
+To answer manually, use the **request ID** printed by `ask` or `list --waiting`. For example, to answer request 7:
+
+```sh
+./taskboard list --waiting
+./taskboard answer 7 "Use the customer's local date." --author Maya
+```
+
+An unanswered request makes the task `waiting_for_human` and releases its lease. Answering that request makes the task claimable again. The next worker reads the decision with `show ID --json`. The question and answer notes carry the same `request_id`. Ordinary notes have no effect on readiness.
+
+The board stores outstanding requests in SQLite, including when their destination is offline. A sender retries failed deliveries. A crash after sending can cause a duplicate notification. Only the first answer to a request takes effect. While waiting, `show` exposes the destination, attempt count and delivery time in `request`.
+
+Other session hosts can use the authenticated JSON API. Poll `POST /v1/next_notification` with `{"destination":"session:maya"}`. A result of `null` means there is nothing to deliver. Present the question, then send its ID as `request` and the same `destination` to `POST /v1/ack_notification`. Submit the human's `text`, `author` and `request` to `POST /v1/answer`.
+
 ## Agent CLI
 
 Run `./taskboard commands --json` to discover global options, subcommands, arguments, and required alternatives. The catalog comes from the CLI parser and works offline. For example, the `done` entry exposes the choice between `--result` and `--result-file` and the `TASKBOARD_CLAIM` fallback for `--claim`.
@@ -66,7 +90,7 @@ Board errors can include a `hint` on stderr. A lost lease yields the same recove
 - `claim --json` returns one object or `null` when the queue has no eligible work. An idle worker can sleep briefly before polling again. Each live worker should renew before its deadline and use the returned deadline for its next renewal. The default lease is 300 seconds. Accepted durations are 1–86,400 seconds.
 - A process that dies leaves its task available for takeover after the deadline. A new claim gets a fresh token. Renewing, settling, or posting a worker note with an invalid or expired token returns `claim_lost`. Stop processing that attempt. External work that can run twice, such as opening a pull request, needs its own idempotency check.
 - `show ID --json` includes the instruction, state, current lease, result or failure reason, each prerequisite and its state, and chronological notes. Workers can read the previous attempt's notes after takeover. Only the winning claim response contains the token.
-- `list --ready` uses the same eligibility rule as `claim`. Stored states are `open`, `running`, `done`, and `failed`. An expired task can still have stored state `running` and `ready: true` until a new worker takes it. Every prerequisite must be `done`. Failed prerequisites hold dependent work until retried successfully.
+- `list --ready` uses the same eligibility rule as `claim`. The board reports `open`, `running`, `waiting_for_human`, `done`, and `failed`. An expired task can still have state `running` and `ready: true` until a new worker takes it. Every prerequisite must be `done`. Failed prerequisites hold dependent work until retried successfully.
 - `--claim TOKEN` overrides `TASKBOARD_CLAIM`. Worker notes with a claim are attributed to its holder. Operators can append a note without a claim using `--author NAME`. Names identify participants for the log. Access to the local file or shared server token grants board-wide operator access.
 - Add `--json` to any task command for one JSON result on stdout. Board errors exit with status 1 and write a JSON object containing `error` and `message` to stderr. To install the command on PATH, use `pip install .` in a virtual environment.
 
@@ -119,6 +143,6 @@ Give each trusted worker the same `TASKBOARD_TOKEN` through its environment. Wit
 
 ## Implementation and verification
 
-[store.py](taskboard_core/store.py) contains the schema and all state transitions. Claim selection and assignment use a short SQLite write transaction. Renewal and settlement check task ID, running state, token hash, and deadline inside the write. The database owner's clock determines expiry. Prerequisites can only reference existing tasks when a new task is created, so cycles cannot form. The HTTP server and CLI call the same operations.
+[store.py](taskboard_core/store.py) contains the schema and all state transitions. Claim selection and assignment use a short SQLite write transaction. Claimed operations validate ownership and expiry under the same write lock as the change. The database owner's clock determines expiry. Prerequisites can only reference existing tasks when a new task is created, so cycles cannot form. The HTTP server and CLI call the same operations.
 
 The suite races twenty CLI processes, kills a worker, waits for real lease expiry, rejects its stale writes after takeover, and verifies dependent readiness. It also exercises failure and retry, rollback of invalid dependencies, and authenticated HTTP workers sharing a queue with local workers.

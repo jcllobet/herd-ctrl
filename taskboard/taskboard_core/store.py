@@ -75,6 +75,34 @@ SCHEMA = (
     "CREATE INDEX dependents ON needs(prerequisite_id, task_id)",
 )
 
+REQUEST_TABLE = """CREATE TABLE human_requests (
+    note_id INTEGER PRIMARY KEY REFERENCES notes(id),
+    answer_note_id INTEGER UNIQUE REFERENCES notes(id),
+    destination TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_notify_ms INTEGER NOT NULL DEFAULT 0,
+    notified_ms INTEGER
+)"""
+
+REQUESTS = """SELECT r.note_id AS id, n.task_id, n.author AS worker, n.text AS question,
+                     r.destination, r.attempts AS notification_attempts, r.notified_ms
+              FROM human_requests r JOIN notes n ON n.id = r.note_id
+              WHERE r.answer_note_id IS NULL"""
+
+MIGRATIONS = (
+    SCHEMA,
+    (REQUEST_TABLE, """CREATE INDEX pending_deliveries ON human_requests(destination, next_notify_ms, note_id)
+                       WHERE answer_note_id IS NULL AND notified_ms IS NULL"""),
+    ("UPDATE tasks SET state = 'open' WHERE state = 'waiting_for_human'",
+     """CREATE VIEW board_tasks AS
+        SELECT t.id, t.instruction,
+               CASE WHEN t.state = 'open' AND EXISTS (
+                   SELECT 1 FROM notes n JOIN human_requests r ON r.note_id = n.id
+                   WHERE n.task_id = t.id AND r.answer_note_id IS NULL
+               ) THEN 'waiting_for_human' ELSE t.state END AS state,
+               t.worker, t.deadline_ms, t.result FROM tasks t"""),
+)
+
 READY = """
     (t.state = 'open' OR (t.state = 'running' AND t.deadline_ms <= :now))
     AND NOT EXISTS (
@@ -82,7 +110,6 @@ READY = """
         WHERE n.task_id = t.id AND p.state <> 'done'
     )
 """
-PUBLIC = "t.id, t.instruction, t.state, t.worker, t.deadline_ms, t.result"
 LIVE_CLAIM = "id = ? AND state = 'running' AND claim_hash = ? AND deadline_ms > ?"
 
 
@@ -94,24 +121,21 @@ class Board:
 
     @contextmanager
     def connection(self):
-        """Yield a SQLite connection to this board and close it on exit.
-
-        On first use, initialize the schema under a write lock. Concurrent
-        openers recheck the schema version after acquiring that lock.
-        """
+        """Open the board and apply missing schema migrations under one write lock."""
         db = sqlite3.connect(self.db, timeout=15, isolation_level=None)
         try:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
-            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            if db.execute("PRAGMA user_version").fetchone()[0] != len(MIGRATIONS):
                 db.execute("BEGIN IMMEDIATE")
-                if db.execute("PRAGMA user_version").fetchone()[0] == 0:
-                    for statement in SCHEMA:
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if not 0 <= version <= len(MIGRATIONS):
+                    raise BoardError("schema_version", "unsupported taskboard database version")
+                for migration in MIGRATIONS[version:]:
+                    for statement in migration:
                         db.execute(statement)
-                    db.execute("PRAGMA user_version = 1")
+                db.execute(f"PRAGMA user_version = {len(MIGRATIONS)}")
                 db.commit()
-            if db.execute("PRAGMA user_version").fetchone()[0] != 1:
-                raise BoardError("schema_version", "unsupported taskboard database version")
             yield db
         finally:
             db.close()
@@ -129,22 +153,33 @@ class Board:
             db.commit()
 
     def _note(self, db, task, author, text):
-        db.execute("INSERT INTO notes(task_id, at_ms, author, text) VALUES (?, ?, ?, ?)",
-                   (task, now_ms(), author, text))
+        return db.execute("INSERT INTO notes(task_id, at_ms, author, text) VALUES (?, ?, ?, ?)",
+                          (task, now_ms(), author, text)).lastrowid
+
+    def _public_task(self, db, row):
+        task = dict(row)
+        if task["state"] == "waiting_for_human":
+            task["request"] = dict(db.execute(REQUESTS + " AND n.task_id = ?", (task["id"],)).fetchone())
+        return task
 
     def _task(self, db, task):
-        row = db.execute(f"SELECT {PUBLIC} FROM tasks t WHERE id = ?",
+        row = db.execute("SELECT * FROM board_tasks WHERE id = ?",
                          (positive_integer(task, "task"),)).fetchone()
         if row is None:
             raise BoardError("not_found", f"task {task} does not exist",
                              "Run taskboard list --json on the same board to find the task ID.")
-        return dict(row)
+        return self._public_task(db, row)
 
-    def _check_write(self, cursor, task):
-        """Raise claim_lost for task if the claim-guarded SQL in cursor changed no row."""
-        if cursor.rowcount != 1:
+    def _claim_owner(self, db, task, claim):
+        """Return the live claim's worker while the caller holds the SQLite write lock."""
+        positive_integer(task, "task")
+        row = db.execute(f"SELECT worker FROM tasks WHERE {LIVE_CLAIM}",
+                         (task, token_hash(claim), now_ms())).fetchone()
+        if row is None:
+            self._task(db, task)
             raise BoardError("claim_lost", f"claim on task {task} is invalid or expired",
                              f"Stop this attempt. Run taskboard show {task} --json on the same board.")
+        return row["worker"]
 
     def add(self, instruction, needs=()):
         """Create a task from instruction and return its public fields, including its ID.
@@ -163,22 +198,24 @@ class Board:
             db.executemany("INSERT INTO needs VALUES (?, ?)", [(task, p) for p in prerequisites])
             return self._task(db, task)
 
-    def list(self, ready=False):
+    def list(self, ready=False, waiting=False):
         """Return task dictionaries in ID order, each with a computed ready flag.
 
         With ready=True, all prerequisites must be done and the task must be
         open or have an expired lease. An expired lease can therefore make a
         running task ready to claim.
         """
-        if type(ready) is not bool:
-            raise BoardError("invalid_input", "ready must be true or false")
+        if type(ready) is not bool or type(waiting) is not bool or (ready and waiting):
+            raise BoardError("invalid_input", "ready and waiting must be boolean; select at most one")
         condition = "WHERE ready" if ready else ""
+        if waiting:
+            condition = "WHERE state = 'waiting_for_human'"
         with self.transaction(write=False) as db:
             rows = db.execute(
-                f"SELECT * FROM (SELECT {PUBLIC}, ({READY}) AS ready FROM tasks t) "
+                f"SELECT * FROM (SELECT t.*, ({READY}) AS ready FROM board_tasks t) "
                 f"{condition} ORDER BY id", {"now": now_ms()}
             )
-            return [{**row, "ready": bool(row["ready"])} for row in rows]
+            return [{**self._public_task(db, row), "ready": bool(row["ready"])} for row in rows]
 
     def show(self, task):
         """Return one snapshot for task by ID, including readiness, prerequisites
@@ -188,15 +225,24 @@ class Board:
             row = self._task(db, task)
             row["needs"] = [dict(p) for p in db.execute(
                 """SELECT p.id, p.instruction, p.state FROM needs n
-                   JOIN tasks p ON p.id = n.prerequisite_id WHERE n.task_id = ? ORDER BY p.id""",
+                   JOIN board_tasks p ON p.id = n.prerequisite_id WHERE n.task_id = ? ORDER BY p.id""",
                 (task,),
             )]
             row["ready"] = bool(db.execute(
-                f"SELECT ({READY}) FROM tasks t WHERE t.id = :id", {"id": task, "now": now_ms()}
+                f"SELECT ({READY}) FROM board_tasks t WHERE t.id = :id", {"id": task, "now": now_ms()}
             ).fetchone()[0])
-            row["notes"] = [dict(n) for n in db.execute(
-                "SELECT at_ms, author, text FROM notes WHERE task_id = ? ORDER BY id", (task,)
-            )]
+            row["notes"] = []
+            for note in db.execute(
+                """SELECT n.at_ms, n.author, n.text, q.note_id AS question, a.note_id AS answer
+                   FROM notes n LEFT JOIN human_requests q ON q.note_id = n.id
+                   LEFT JOIN human_requests a ON a.answer_note_id = n.id
+                   WHERE n.task_id = ? ORDER BY n.id""", (task,),
+            ):
+                entry = {key: note[key] for key in ("at_ms", "author", "text")}
+                if note["question"] or note["answer"]:
+                    entry.update(kind="question" if note["question"] else "answer",
+                                 request_id=note["question"] or note["answer"])
+                row["notes"].append(entry)
             return row
 
     def claim(self, worker, lease=300):
@@ -211,12 +257,12 @@ class Board:
         with self.transaction() as db:
             now = now_ms()
             row = db.execute(
-                f"SELECT t.id FROM tasks t WHERE {READY} ORDER BY t.id LIMIT 1", {"now": now}
+                f"SELECT t.id FROM board_tasks t WHERE {READY} ORDER BY t.id LIMIT 1", {"now": now}
             ).fetchone()
             if row is None:
                 return None
             task = row["id"]
-            token = secrets.token_urlsafe(32)
+            token = "tb_" + secrets.token_urlsafe(32)
             db.execute(
                 """UPDATE tasks SET state = 'running', worker = ?, claim_hash = ?, deadline_ms = ?
                    WHERE id = ?""", (worker, token_hash(token), now + lifetime, task)
@@ -232,13 +278,9 @@ class Board:
         """
         lifetime = lease_ms(lease)
         with self.transaction() as db:
-            self._task(db, task)
-            now = now_ms()
-            updated = db.execute(
-                f"UPDATE tasks SET deadline_ms = max(deadline_ms, ?) WHERE {LIVE_CLAIM}",
-                (now + lifetime, task, token_hash(claim), now),
-            )
-            self._check_write(updated, task)
+            self._claim_owner(db, task, claim)
+            db.execute("UPDATE tasks SET deadline_ms = max(deadline_ms, ?) WHERE id = ?",
+                       (now_ms() + lifetime, task))
             return self._task(db, task)
 
     def note(self, task, text, author="operator", claim=None):
@@ -251,33 +293,22 @@ class Board:
         required_text(author, "author")
         with self.transaction() as db:
             row = self._task(db, task)
-            if claim is None:
-                self._note(db, task, author, text)
-            else:
-                now = now_ms()
-                inserted = db.execute(
-                    "INSERT INTO notes(task_id, at_ms, author, text) "
-                    f"SELECT id, ?, worker, ? FROM tasks WHERE {LIVE_CLAIM}",
-                    (now, text, task, token_hash(claim), now),
-                )
-                self._check_write(inserted, task)
+            if claim is not None:
+                author = self._claim_owner(db, task, claim)
+            self._note(db, task, author, text)
             return row
 
-    def _settle(self, task, claim, state, result):
-        """Finish task by ID using its live claim token and return its updated record.
+    def _release(self, db, task, claim, state, result=None):
+        """End the claimed attempt within the caller's transaction and return the worker for its note."""
+        worker = self._claim_owner(db, task, claim)
+        db.execute("""UPDATE tasks SET state = ?, result = ?, worker = NULL, claim_hash = NULL,
+                      deadline_ms = NULL WHERE id = ?""", (state, result, task))
+        return worker
 
-        state is 'done' or 'failed'. Store result as the outcome, append it to
-        the task history under the worker's name, and release the lease atomically.
-        """
+    def _settle(self, task, claim, state, result):
         required_text(result, "result")
         with self.transaction() as db:
-            worker = self._task(db, task)["worker"]
-            updated = db.execute(
-                "UPDATE tasks SET state = ?, result = ?, worker = NULL, "
-                f"claim_hash = NULL, deadline_ms = NULL WHERE {LIVE_CLAIM}",
-                (state, result, task, token_hash(claim), now_ms()),
-            )
-            self._check_write(updated, task)
+            worker = self._release(db, task, claim, state, result)
             self._note(db, task, worker, f"{state.capitalize()}: {result}")
             return self._task(db, task)
 
@@ -286,6 +317,77 @@ class Board:
 
     def fail(self, task, claim, reason):
         return self._settle(task, claim, "failed", reason)
+
+    def ask(self, task, claim, question, session=None):
+        """Pause a live attempt and return the task with its outstanding request ID.
+
+        The question note, notification record, and release of claim are atomic.
+        The task stays ineligible until an operator answers that specific request.
+        """
+        required_text(question, "question")
+        destination = "slack" if session is None else "session:" + required_text(session, "session")
+        with self.transaction() as db:
+            worker = self._release(db, task, claim, "open")
+            note = self._note(db, task, worker, question)
+            db.execute("INSERT INTO human_requests(note_id, destination) VALUES (?, ?)", (note, destination))
+            return self._task(db, task)
+
+    def answer(self, request, text, author="operator"):
+        """Answer a specific pending request and return its newly open task.
+
+        request is the question note ID returned by ask. Matching this ID keeps
+        delayed or duplicated replies from reopening a later request on the task.
+        """
+        positive_integer(request, "request")
+        required_text(text, "text")
+        required_text(author, "author")
+        with self.transaction() as db:
+            row = db.execute(REQUESTS + " AND r.note_id = ?", (request,)).fetchone()
+            if row is None:
+                raise BoardError("invalid_state", f"no pending human-input request {request}",
+                                 "Run taskboard list --waiting to see outstanding requests.")
+            task = row["task_id"]
+            note = self._note(db, task, author, text)
+            db.execute("UPDATE human_requests SET answer_note_id = ? WHERE note_id = ?", (note, request))
+            return self._task(db, task)
+
+    def next_notification(self, destination):
+        """Reserve one unanswered question for delivery, or return None.
+
+        Readers can poll without taking a write lock on an empty queue. A
+        conditional update gives one sender 60 seconds to acknowledge delivery
+        before another can retry, including after a sender restart.
+        """
+        required_text(destination, "destination")
+        now = now_ms()
+        with self.connection() as db:
+            row = db.execute(
+                REQUESTS + " AND r.destination = ? AND r.notified_ms IS NULL AND r.next_notify_ms <= ? "
+                "ORDER BY r.next_notify_ms, r.note_id LIMIT 1", (destination, now),
+            ).fetchone()
+            if row is None:
+                return None
+            reserved = db.execute(
+                "UPDATE human_requests SET next_notify_ms = ?, attempts = attempts + 1 "
+                "WHERE note_id = ? AND answer_note_id IS NULL AND notified_ms IS NULL AND next_notify_ms <= ?",
+                (now + 60_000, row["id"], now),
+            )
+            if reserved.rowcount:
+                return {**row, "notification_attempts": row["notification_attempts"] + 1}
+            return None
+
+    def ack_notification(self, request, destination):
+        """Record successful delivery without changing whether a human has answered."""
+        positive_integer(request, "request")
+        required_text(destination, "destination")
+        with self.connection() as db:
+            updated = db.execute(
+                "UPDATE human_requests SET notified_ms = coalesce(notified_ms, ?) "
+                "WHERE note_id = ? AND destination = ? AND attempts > 0",
+                (now_ms(), request, destination),
+            )
+            if not updated.rowcount:
+                raise BoardError("invalid_state", "no matching notification delivery")
 
     def reopen(self, task):
         """Reopen a done or failed task by ID and return it with its result cleared.
@@ -299,7 +401,7 @@ class Board:
                 raise BoardError("invalid_state", "only done or failed tasks can be reopened",
                                  f"Run taskboard show {task} --json to inspect its current state.")
             started = db.execute(
-                """SELECT d.id FROM needs n JOIN tasks d ON d.id = n.task_id
+                """SELECT d.id FROM needs n JOIN board_tasks d ON d.id = n.task_id
                    WHERE n.prerequisite_id = ? AND d.state <> 'open' LIMIT 1""", (task,)
             ).fetchone()
             if started:
