@@ -41,6 +41,20 @@ unset TASKBOARD_CLAIM
 
 Task 2 is now ready. To report a failure, use `fail ID --reason TEXT` with the current claim. An operator can use `reopen ID --as human` to retry. Notes and previous results stay in the task history. Reopening finished work requires all its direct dependents to be open, so an operator cannot silently invalidate work already underway or finished.
 
+## Inspect a board in the browser
+
+[board-ui](board-ui/) is a browser inspector modeled on the Vercel Board inspector (`research/vercels-board`, `src/inspect`). It shows tasks by state, a thread pane per task, and recent activity. It uses only the Python standard library and plain JavaScript; there is no build step.
+
+```sh
+python3 board-ui/serve.py --db "$TASKBOARD_DB" --name my-board
+```
+
+Open the printed loopback URL (default `http://127.0.0.1:8200`). With `--url URL` or `TASKBOARD_URL`, it reads a remote board through `TASKBOARD_TOKEN` or the saved `taskboard login` session.
+
+Taskboard states map to the inspector tabs: `waiting` has unfinished prerequisites, `ready` can be claimed, `claimed` has a live lease, `blocked` waits for a human answer, `completed` is done, and `open` is everything unfinished. The sidebar lists workers instead of channels. A person can start a task with `needs` and `for`, add a note, answer a pending question, or reopen a finished task. Notes and answers are recorded as `human` with the name set in the sidebar footer. Claims, renewals, and results stay with workers.
+
+The page polls the board every two seconds and reads each task's details, so it suits boards of up to a few hundred tasks. The server accepts writes only as same-origin JSON requests.
+
 ## Assign work to a named agent
 
 Assign a task with `add --to jan-dev`. SQLite keeps it available while the worker is offline. Pi, Codex, and Claude Code workers claim ready tasks addressed to their worker name. For listeners that deliver to an existing session, the shepherd runs inside `taskboard serve` and queues a durable wake with the task ID and wake ID. The worker machine chooses the checkout, executable, and session.
