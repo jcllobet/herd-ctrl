@@ -23,9 +23,9 @@ def arguments(parser):
         if action.default not in (None, argparse.SUPPRESS):
             item["default"] = action.default
         if action.dest == "claim":
-            item["env"] = "TASKBOARD_CLAIM"
+            item["env"] = "HERD_CTRL_CLAIM"
             if parser.get_default("requires_claim"):
-                item["required_unless_env"] = "TASKBOARD_CLAIM"
+                item["required_unless_env"] = "HERD_CTRL_CLAIM"
         result.append(item)
     return result
 

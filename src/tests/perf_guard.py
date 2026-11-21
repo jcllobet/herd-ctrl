@@ -12,7 +12,7 @@ from local import guard
 from contract.platform import now_ms
 
 ROOT = os.path.dirname(SRC)
-TARGET = "taskboard/taskboard_core/store.py"
+TARGET = "herd-ctrl/herd_ctrl/store.py"
 RESULTS = os.path.join(SRC, "tests", "budget_results.json")
 EDITS, ROUNDS = 100, 3
 

@@ -10,7 +10,7 @@ from .discovery import command_catalog
 from .store import Board, BoardError
 
 
-class TaskboardParser(argparse.ArgumentParser):
+class HerdCtrlParser(argparse.ArgumentParser):
     def _match_arguments_partial(self, actions, pattern):
         """Return argument counts for the positional actions matched in this pass.
 
@@ -26,10 +26,10 @@ class TaskboardParser(argparse.ArgumentParser):
 
 
 def make_parser():
-    parser = TaskboardParser(prog="taskboard", description="A SQLite task queue for agents.")
+    parser = HerdCtrlParser(prog="herd-ctrl", description="A SQLite task queue for agents.")
     storage = parser.add_mutually_exclusive_group()
-    storage.add_argument("--db", help="local SQLite path (default: TASKBOARD_DB or .taskboard.sqlite3)")
-    storage.add_argument("--url", help="remote board URL (default: TASKBOARD_URL)")
+    storage.add_argument("--db", help="local SQLite path (default: HERD_CTRL_DB or .herd-ctrl.sqlite3)")
+    storage.add_argument("--url", help="remote board URL (default: HERD_CTRL_URL)")
     output = argparse.ArgumentParser(add_help=False)
     output.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                         help="write machine-readable output")
@@ -65,7 +65,7 @@ def make_parser():
         sub.add_argument("task", type=int, metavar="ID")
     for sub in (renew, note, ask, done, fail):
         sub.set_defaults(requires_claim=sub is not note)
-        sub.add_argument("--claim", help="worker claim token (default: TASKBOARD_CLAIM)")
+        sub.add_argument("--claim", help="worker claim token (default: HERD_CTRL_CLAIM)")
     for sub, field, file_flag in ((note, "text", "--file"), (ask, "question", "--file"),
                                   (answer, "text", "--file"), (done, "result", "--result-file"),
                                   (fail, "reason", "--reason-file")):
@@ -98,10 +98,22 @@ def read_input(path):
         raise BoardError("invalid_input", f"cannot read {source} as UTF-8: {exc}") from exc
 
 
+def setting(name):
+    """Read the herd-ctrl setting, falling back to the old name only when unset."""
+    return os.environ.get(f"HERD_CTRL_{name}", os.environ.get(f"TASKBOARD_{name}"))
+
+
+def default_database():
+    """Reuse an existing local board when the renamed default file does not yet exist."""
+    current = Path(".herd-ctrl.sqlite3")
+    legacy = Path(".taskboard.sqlite3")
+    return legacy if legacy.is_file() and not current.exists() else current
+
+
 def board_token():
-    token = os.environ.get("TASKBOARD_TOKEN")
+    token = setting("TOKEN")
     if not token or not token.isascii() or not token.isprintable():
-        raise BoardError("invalid_input", "set TASKBOARD_TOKEN to a nonempty printable ASCII secret")
+        raise BoardError("invalid_input", "set HERD_CTRL_TOKEN to a nonempty printable ASCII secret")
     return token
 
 
@@ -145,7 +157,7 @@ def human_output(value):
 def main(argv=None):
     """Run the CLI with argv, defaulting to sys.argv[1:], and print its output.
 
-    An explicit --db selects a local board even when TASKBOARD_URL is set.
+    An explicit --db selects a local board even when HERD_CTRL_URL is set.
     Return 0 on success, 1 on a handled error, or 130 on interruption during
     dispatch. Argument parsing uses argparse's normal SystemExit behavior.
     """
@@ -154,7 +166,7 @@ def main(argv=None):
     action = args.pop("action")
     as_json = args.pop("json")
     db = args.pop("db")
-    url = args.pop("url") or (None if db else os.environ.get("TASKBOARD_URL"))
+    url = args.pop("url") or (None if db else setting("URL"))
     try:
         if action == "commands":
             if as_json:
@@ -164,16 +176,16 @@ def main(argv=None):
             return 0
         requires_claim = args.pop("requires_claim", False)
         if "claim" in args and args["claim"] is None:
-            args["claim"] = os.environ.get("TASKBOARD_CLAIM")
+            args["claim"] = setting("CLAIM")
         if requires_claim and not args["claim"]:
-            raise BoardError("invalid_input", "supply --claim or set TASKBOARD_CLAIM",
+            raise BoardError("invalid_input", "supply --claim or set HERD_CTRL_CLAIM",
                              "Use the claim token returned when this worker acquired the task.")
         field = args.pop("body_field", None)
         if field:
             path = args.pop("input_file")
             if path is not None:
                 args[field] = read_input(path)
-        board = Board(db or os.environ.get("TASKBOARD_DB") or ".taskboard.sqlite3")
+        board = Board(db or setting("DB") or default_database())
 
         def operation(name, **params):
             if url:
@@ -188,7 +200,7 @@ def main(argv=None):
             token = board_token()
             with board.connection():
                 pass
-            webhook = os.environ.get("TASKBOARD_SLACK_WEBHOOK_URL")
+            webhook = setting("SLACK_WEBHOOK_URL")
             with create_server(board, args["bind"], args["port"], token) as server:
                 host, port = server.server_address
                 print(f"http://{host}:{port}", flush=True)

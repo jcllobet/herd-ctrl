@@ -222,6 +222,6 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-/taskboard/research/
+/herd-ctrl/research/
 
 src/tests/budget_results.json

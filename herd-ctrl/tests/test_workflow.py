@@ -18,7 +18,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = str(ROOT / "taskboard")
+CLI = str(ROOT / "herd-ctrl")
 
 
 class Workflow(unittest.TestCase):
@@ -26,8 +26,8 @@ class Workflow(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.db = str(Path(directory.name) / "board.sqlite3")
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith("TASKBOARD_")}
-        self.env["TASKBOARD_DB"] = self.db
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("HERD_CTRL_", "TASKBOARD_"))}
+        self.env["HERD_CTRL_DB"] = self.db
 
     def cli(self, *args, error=None, stdin=None):
         run = subprocess.run([sys.executable, CLI, *map(str, args), "--json"], env=self.env,
@@ -40,13 +40,33 @@ class Workflow(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads(run.stdout)
 
+    def test_renamed_cli_reuses_existing_board_and_prefers_new_settings(self):
+        directory = Path(self.db).parent
+        env = self.env.copy()
+        del env["HERD_CTRL_DB"]
+
+        def run(*args):
+            return json.loads(subprocess.check_output([CLI, *args, "--json"], cwd=directory, env=env))
+
+        run("--db", ".taskboard.sqlite3", "add", "Existing task")
+        self.assertEqual(run("list")[0]["instruction"], "Existing task")
+        self.assertFalse((directory / ".herd-ctrl.sqlite3").exists())
+        env["TASKBOARD_DB"] = self.db
+        run("add", "Configured board")
+        env["HERD_CTRL_DB"] = ".herd-ctrl.sqlite3"
+        run("add", "Renamed board")
+        del env["HERD_CTRL_DB"]
+        self.assertEqual(run("list")[0]["instruction"], "Configured board")
+        del env["TASKBOARD_DB"]
+        self.assertEqual(run("list")[0]["instruction"], "Renamed board")
+
     def test_command_discovery_works_offline_without_exposing_credentials(self):
-        self.env["TASKBOARD_URL"] = "http://127.0.0.1:1"
-        self.env["TASKBOARD_CLAIM"] = secrets.token_urlsafe()
-        self.env["TASKBOARD_TOKEN"] = secrets.token_urlsafe()
+        self.env["HERD_CTRL_URL"] = "http://127.0.0.1:1"
+        self.env["HERD_CTRL_CLAIM"] = secrets.token_urlsafe()
+        self.env["HERD_CTRL_TOKEN"] = secrets.token_urlsafe()
         catalog = self.cli("commands")
         self.assertFalse(Path(self.db).exists())
-        for key in ("TASKBOARD_CLAIM", "TASKBOARD_TOKEN"):
+        for key in ("HERD_CTRL_CLAIM", "HERD_CTRL_TOKEN"):
             self.assertNotIn(self.env[key], json.dumps(catalog))
         commands = catalog["commands"]
         for name, flag, field in (("note", "--file", "text"), ("done", "--result-file", "result"),
@@ -56,13 +76,13 @@ class Workflow(unittest.TestCase):
             self.assertIn({"required": True, "members": [field, "input_file"]},
                           commands[name]["exclusive_groups"])
             self.assertEqual(arguments["claim"].get("required_unless_env"),
-                             None if name == "note" else "TASKBOARD_CLAIM")
+                             None if name == "note" else "HERD_CTRL_CLAIM")
         self.assertIn("serve", commands)
         self.assertIn("commands", commands)
 
     def test_multiline_inputs_and_recovery_hints(self):
         task = self.cli("add", "Capture diagnostics")["id"]
-        self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "A")["claim"]
+        self.env["HERD_CTRL_CLAIM"] = self.cli("claim", "--worker", "A")["claim"]
         path = Path(self.db).with_name("worker output.txt")
         body = "1. Résumé\r\n\r\n  `$HOME`\n"
         path.write_bytes(body.encode())
@@ -74,18 +94,18 @@ class Workflow(unittest.TestCase):
         self.assertEqual(detail["result"], "checkout\n  AssertionError\n")
         self.assertEqual([n["text"] for n in detail["notes"][1:3]], [body, "second note\n"])
         stale = self.cli("done", task, "--result-file", path, error="claim_lost")
-        self.assertIn(f"taskboard show {task} --json", stale["hint"])
+        self.assertIn(f"herd-ctrl show {task} --json", stale["hint"])
         human = subprocess.run([sys.executable, CLI, "renew", str(task)], env=self.env,
                                capture_output=True, text=True, timeout=10)
         self.assertEqual(human.returncode, 1)
         self.assertIn(stale["hint"], human.stderr)
         self.cli("reopen", task)
-        self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "B")["claim"]
+        self.env["HERD_CTRL_CLAIM"] = self.cli("claim", "--worker", "B")["claim"]
         self.assertEqual(self.cli("done", task, "--result-file", path)["result"], body)
 
     def test_invalid_inputs_leave_the_task_untouched(self):
         task = self.cli("add", "Keep claim live")["id"]
-        self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "A")["claim"]
+        self.env["HERD_CTRL_CLAIM"] = self.cli("claim", "--worker", "A")["claim"]
         path = Path(self.db).with_name("body.txt")
         self.cli("done", task, "--result-file", path, error="invalid_input")
         path.write_bytes(b"\xff")
@@ -119,7 +139,7 @@ class Workflow(unittest.TestCase):
         second = self.cli("add", "Review fix", "--needs", first)["id"]
         worker = subprocess.Popen(
             [sys.executable, "-u", "-c",
-             "import time; from taskboard_core.cli import main; "
+             "import time; from herd_ctrl.cli import main; "
              "raise SystemExit(main(['claim','--worker','A','--lease','2','--json']) "
              "or time.sleep(60))"],
             cwd=ROOT, env=self.env, stdout=subprocess.PIPE, text=True,
@@ -167,13 +187,13 @@ class Workflow(unittest.TestCase):
 
     @contextmanager
     def server(self):
-        self.env.setdefault("TASKBOARD_TOKEN", secrets.token_urlsafe())
+        self.env.setdefault("HERD_CTRL_TOKEN", secrets.token_urlsafe())
         with subprocess.Popen([sys.executable, CLI, "--db", self.db, "serve", "--port", "0"], env=self.env,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as server:
             try:
                 url = server.stdout.readline().strip()
                 self.assertTrue(url.startswith("http://127.0.0.1:"))
-                self.env["TASKBOARD_URL"] = url
+                self.env["HERD_CTRL_URL"] = url
                 yield url
             finally:
                 server.terminate()
@@ -185,8 +205,8 @@ class Workflow(unittest.TestCase):
             renewed = self.cli("renew", task, "--claim", lease["claim"], "--lease", 60)
             self.assertGreater(renewed["deadline_ms"], lease["deadline_ms"])
             error = self.cli("done", task, "--claim", "wrong", "--result", "bad", error="claim_lost")
-            self.assertIn(f"taskboard show {task} --json", error["hint"])
-            self.env["TASKBOARD_CLAIM"] = lease["claim"]
+            self.assertIn(f"herd-ctrl show {task} --json", error["hint"])
+            self.env["HERD_CTRL_CLAIM"] = lease["claim"]
             self.cli("note", task, "--file", "-", stdin="Testing")
             result_file = Path(self.db).with_suffix(".md")
             result_file.write_text("Done remotely\n", encoding="utf-8")
@@ -196,14 +216,14 @@ class Workflow(unittest.TestCase):
             self.assertEqual(result["notes"][1]["author"], "local")
             self.assertNotIn("claim_hash", result)
             bad = Request(url + "/v1/claim", data=b'{"worker":"x","lease":false}', headers={
-                "Authorization": "Bearer " + self.env["TASKBOARD_TOKEN"],
+                "Authorization": "Bearer " + self.env["HERD_CTRL_TOKEN"],
                 "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0",
             })
             with self.assertRaises(HTTPError) as rejected:
                 urlopen(bad, timeout=5)
             self.assertEqual(rejected.exception.code, 400)
             rejected.exception.close()
-            self.env["TASKBOARD_TOKEN"] = "incorrect"
+            self.env["HERD_CTRL_TOKEN"] = "incorrect"
             self.cli("list", error="unauthorized")
 
     def test_wait_answer_fencing_and_dependency_readiness(self):
@@ -289,7 +309,7 @@ class Workflow(unittest.TestCase):
             thread = Thread(target=endpoint.serve_forever, daemon=True)
             thread.start()
             self.addCleanup(endpoint.shutdown)
-            self.env["TASKBOARD_SLACK_WEBHOOK_URL"] = f"http://127.0.0.1:{endpoint.server_port}/hook"
+            self.env["HERD_CTRL_SLACK_WEBHOOK_URL"] = f"http://127.0.0.1:{endpoint.server_port}/hook"
             with self.server():
                 task = self.cli("add", "Fix export")["id"]
                 first = self.cli("claim", "--worker", "maya")
@@ -320,7 +340,7 @@ class Workflow(unittest.TestCase):
             for destination in ("slack", "session:leo"):
                 poll = Request(url + "/v1/next_notification",
                                data=json.dumps({"destination": destination}).encode(), headers={
-                                   "Authorization": "Bearer " + self.env["TASKBOARD_TOKEN"],
+                                   "Authorization": "Bearer " + self.env["HERD_CTRL_TOKEN"],
                                    "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0",
                                })
                 with urlopen(poll, timeout=5) as response:
@@ -340,7 +360,7 @@ class Workflow(unittest.TestCase):
                 self.assertIn(f"show {task} --json", prompt)
                 self.assertIn(f"answer {request['id']} --author maya --file -", prompt)
                 self.assertNotIn(private_question, prompt)
-                self.assertNotIn(self.env["TASKBOARD_TOKEN"], prompt)
+                self.assertNotIn(self.env["HERD_CTRL_TOKEN"], prompt)
                 reopened = self.cli("answer", request["id"], "--author", "maya", "--file", "-", stdin="Yes.")
                 self.assertEqual(reopened["state"], "open")
             finally:

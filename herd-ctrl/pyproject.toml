@@ -3,14 +3,14 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pastor-taskboard"
+name = "herd-ctrl"
 version = "0.1.0"
 description = "A SQLite task queue for independent workers"
 requires-python = ">=3.9"
 dependencies = []
 
 [project.scripts]
-taskboard = "taskboard_core.cli:main"
+herd-ctrl = "herd_ctrl.cli:main"
 
 [tool.setuptools]
-packages = ["taskboard_core"]
+packages = ["herd_ctrl"]

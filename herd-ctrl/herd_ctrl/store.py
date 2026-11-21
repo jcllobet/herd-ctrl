@@ -116,7 +116,7 @@ LIVE_CLAIM = "id = ? AND state = 'running' AND claim_hash = ? AND deadline_ms > 
 class Board:
     def __init__(self, db):
         if str(db) in ("", ":memory:"):
-            raise BoardError("invalid_input", "taskboard requires a SQLite file path")
+            raise BoardError("invalid_input", "herd-ctrl requires a SQLite file path")
         self.db = db
 
     @contextmanager
@@ -130,7 +130,7 @@ class Board:
                 db.execute("BEGIN IMMEDIATE")
                 version = db.execute("PRAGMA user_version").fetchone()[0]
                 if not 0 <= version <= len(MIGRATIONS):
-                    raise BoardError("schema_version", "unsupported taskboard database version")
+                    raise BoardError("schema_version", "unsupported herd-ctrl database version")
                 for migration in MIGRATIONS[version:]:
                     for statement in migration:
                         db.execute(statement)
@@ -167,7 +167,7 @@ class Board:
                          (positive_integer(task, "task"),)).fetchone()
         if row is None:
             raise BoardError("not_found", f"task {task} does not exist",
-                             "Run taskboard list --json on the same board to find the task ID.")
+                             "Run herd-ctrl list --json on the same board to find the task ID.")
         return self._public_task(db, row)
 
     def _claim_owner(self, db, task, claim):
@@ -178,7 +178,7 @@ class Board:
         if row is None:
             self._task(db, task)
             raise BoardError("claim_lost", f"claim on task {task} is invalid or expired",
-                             f"Stop this attempt. Run taskboard show {task} --json on the same board.")
+                             f"Stop this attempt. Run herd-ctrl show {task} --json on the same board.")
         return row["worker"]
 
     def add(self, instruction, needs=()):
@@ -345,7 +345,7 @@ class Board:
             row = db.execute(REQUESTS + " AND r.note_id = ?", (request,)).fetchone()
             if row is None:
                 raise BoardError("invalid_state", f"no pending human-input request {request}",
-                                 "Run taskboard list --waiting to see outstanding requests.")
+                                 "Run herd-ctrl list --waiting to see outstanding requests.")
             task = row["task_id"]
             note = self._note(db, task, author, text)
             db.execute("UPDATE human_requests SET answer_note_id = ? WHERE note_id = ?", (note, request))
@@ -399,14 +399,14 @@ class Board:
             row = self._task(db, task)
             if row["state"] not in ("done", "failed"):
                 raise BoardError("invalid_state", "only done or failed tasks can be reopened",
-                                 f"Run taskboard show {task} --json to inspect its current state.")
+                                 f"Run herd-ctrl show {task} --json to inspect its current state.")
             started = db.execute(
                 """SELECT d.id FROM needs n JOIN board_tasks d ON d.id = n.task_id
                    WHERE n.prerequisite_id = ? AND d.state <> 'open' LIMIT 1""", (task,)
             ).fetchone()
             if started:
                 raise BoardError("invalid_state", f"dependent task {started['id']} has started",
-                                 f"Run taskboard show {started['id']} --json to inspect the dependent.")
+                                 f"Run herd-ctrl show {started['id']} --json to inspect the dependent.")
             db.execute("UPDATE tasks SET state = 'open', result = NULL WHERE id = ?", (task,))
             self._note(db, task, "operator", "Reopened task.")
             return self._task(db, task)

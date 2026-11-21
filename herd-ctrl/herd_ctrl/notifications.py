@@ -38,9 +38,9 @@ def post_question(webhook, request):
     """Send Slack a plain-text question and its reply command, without board credentials."""
     question = request["question"]
     if len(question) > 2400:
-        question = question[:2400] + f"… (full question: taskboard show {request['task_id']})"
+        question = question[:2400] + f"… (full question: herd-ctrl show {request['task_id']})"
     text = (f"Task #{request['task_id']} needs human input (request {request['id']}).\n"
-            f"{question}\n\nReply on the board: taskboard answer {request['id']} \"your answer\"")
+            f"{question}\n\nReply on the board: herd-ctrl answer {request['id']} \"your answer\"")
     message = {"text": text, "mrkdwn": False, "unfurl_links": False, "unfurl_media": False,
                "blocks": [{"type": "section", "text": {"type": "plain_text", "text": text}}]}
     call = Request(webhook, data=json.dumps(message).encode(), headers={
@@ -55,7 +55,7 @@ def serve_with_slack(server, webhook, operation):
     """Keep accepting board requests while this process delivers Slack notifications."""
     url = urlsplit(webhook)
     if url.scheme not in ("http", "https") or not url.hostname:
-        raise BoardError("invalid_input", "TASKBOARD_SLACK_WEBHOOK_URL must be an HTTP(S) URL")
+        raise BoardError("invalid_input", "HERD_CTRL_SLACK_WEBHOOK_URL must be an HTTP(S) URL")
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         dispatch("slack", operation, lambda request: post_question(webhook, request))

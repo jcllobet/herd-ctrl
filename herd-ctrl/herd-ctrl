@@ -1,4 +1,4 @@
 #!/usr/bin/env python3
-from taskboard_core.cli import main
+from herd_ctrl.cli import main
 
 raise SystemExit(main())

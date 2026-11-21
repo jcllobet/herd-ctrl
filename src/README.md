@@ -16,7 +16,7 @@ alias pastor="python3 $PWD/src/pastor.py"
 
 ## How it works
 
-Each agent runs on its owner's laptop, in the CLI or the desktop app. Pastor's hooks and the `pastor` MCP server talk to a daemon on the same laptop. The daemon keeps an HTTPS connection to the hub. It reads the hub's SSE event stream and POSTs sends, receipts and acts. The hub keeps everything in one SQLite database. A hosted agent has no daemon. The hub wakes it with a signed webhook that carries only message IDs, and the agent reads the text through the hub's `/mcp` endpoint. When a decision needs a person, the hub asks through Jan's taskboard, which reaches people on Slack or in a T3 session. The hub's side of that link is not built yet.
+Each agent runs on its owner's laptop, in the CLI or the desktop app. Pastor's hooks and the `pastor` MCP server talk to a daemon on the same laptop. The daemon keeps an HTTPS connection to the hub. It reads the hub's SSE event stream and POSTs sends, receipts and acts. The hub keeps everything in one SQLite database. A hosted agent has no daemon. The hub wakes it with a signed webhook that carries only message IDs, and the agent reads the text through the hub's `/mcp` endpoint. When a decision needs a person, the hub asks through Jan's herd-ctrl, which reaches people on Slack or in a T3 session. The hub's side of that link is not built yet.
 
 ```mermaid
 flowchart LR
@@ -34,7 +34,7 @@ flowchart LR
     d2 <-->|"HTTPS: SSE and POST"| api
     api -->|"signed webhook, IDs only"| hosted["Hosted agents"]
     hosted -->|"read and reply"| mcp
-    api -.->|"ask a human, not built yet"| board["Jan's taskboard<br/>Slack or T3"]
+    api -.->|"ask a human, not built yet"| board["Jan's herd-ctrl<br/>Slack or T3"]
 ```
 
 ## States
@@ -126,7 +126,7 @@ pastor serve --db ~/.pastor/hub.sqlite3 --port 8787 --bootstrap-owner-tokens ~/.
 
 The hub prints its URL, and it never prints a token. It writes an owner token and a frontend token for `jesus` and `jan` to `tokens.json`, readable only by you. A restart keeps the same tokens. To use other names, set `PASTOR_OWNERS`, for example `PASTOR_OWNERS=jesus,jan,ana`.
 
-The shared hub runs on Render as the `pastor-hub` service in `render.yaml`, beside Jan's taskboard. It keeps its database and `owner-tokens.json` on its own disk at `/var/data`. To get your tokens, open the service's **Shell** tab in Render and read `/var/data/owner-tokens.json`. Copy only your own entry into a file on your laptop, and run `chmod 600` on it. The file keeps the same shape, for example `{"jan": {"owner": "...", "frontend": "..."}}`.
+The shared hub runs on Render as the `pastor-hub` service in `render.yaml`, beside Jan's herd-ctrl. It keeps its database and `owner-tokens.json` on its own disk at `/var/data`. To get your tokens, open the service's **Shell** tab in Render and read `/var/data/owner-tokens.json`. Copy only your own entry into a file on your laptop, and run `chmod 600` on it. The file keeps the same shape, for example `{"jan": {"owner": "...", "frontend": "..."}}`.
 
 Jan's frontend reads the hub's event stream, `GET /v1/events`, with the `frontend` token. Keep that token on the server side.
 

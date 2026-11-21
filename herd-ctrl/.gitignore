@@ -1,3 +1,4 @@
+.herd-ctrl.sqlite3*
 .taskboard.sqlite3*
 __pycache__/
 build/

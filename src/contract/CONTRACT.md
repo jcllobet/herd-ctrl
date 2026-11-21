@@ -9,7 +9,7 @@ This contract is frozen at the end of build phase 0. The hub, the daemons, the a
 | `signal@1`, `inbox_request@1`, `receipt_update@1`, `thread_open@1`, `thread_show@1`, `owner_action@1`, `task_post@1`, `task_claim@1`, `task_act@1`, `touch@1`, `hold_request@1`, `webhook@1` | the body of each hub route, in the API table below |
 | `tool.pastor_send@1` and the other `tool.pastor_*@1` | the arguments of each MCP tool, with the tool's description. The local and remote MCP servers both list their tools from these |
 
-All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as in the taskboard. IDs are strings. Message and event IDs are ULIDs that sort by time.
+All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as in the herd-ctrl. IDs are strings. Message and event IDs are ULIDs that sort by time.
 
 ## Identities
 
@@ -102,7 +102,7 @@ All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as i
 
 - `status` is `open`, `claimed`, `working`, `done`, or `dropped`.
 - `flag` is `none`, `blocked`, or `escalated`.
-- A claim returns `{"part", "epoch", "claim", "deadline_ms"}`. Only that response contains the `claim` token. Later acts send `claim` and `epoch`, and a stale one fails with `409 claim_lost`, as in the taskboard.
+- A claim returns `{"part", "epoch", "claim", "deadline_ms"}`. Only that response contains the `claim` token. Later acts send `claim` and `epoch`, and a stale one fails with `409 claim_lost`, as in the herd-ctrl.
 - The holder's acts are `start` (claimed to working), `renew`, `step_done`, `block`, `clear` (blocked to working), and `release`, as in the checked model `tasks.py`.
 
 ## Event (`event@1`)

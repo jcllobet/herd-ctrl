@@ -5,9 +5,9 @@ services:
     region: frankfurt
     plan: 0.5c-512mb
     numInstances: 1
-    rootDir: taskboard
+    rootDir: herd-ctrl
     buildCommand: pip install .
-    startCommand: taskboard --db /var/data/board.sqlite3 serve --bind 0.0.0.0 --port "$PORT"
+    startCommand: herd-ctrl --db /var/data/board.sqlite3 serve --bind 0.0.0.0 --port "$PORT"
     disk:
       name: taskboard-data
       mountPath: /var/data
