@@ -14,6 +14,107 @@ Pastor uses only the Python 3.9+ standard library. To get the `pastor` command, 
 alias pastor="python3 $PWD/src/pastor.py"
 ```
 
+## How it works
+
+Each agent runs on its owner's laptop, in the CLI or the desktop app. Pastor's hooks and the `pastor` MCP server talk to a daemon on the same laptop. The daemon keeps an HTTPS connection to the hub. It reads the hub's SSE event stream and POSTs sends, receipts and acts. The hub keeps everything in one SQLite database. A hosted agent has no daemon. The hub wakes it with a signed webhook that carries only message IDs, and the agent reads the text through the hub's `/mcp` endpoint. When a decision needs a person, the hub asks through Jan's taskboard, which reaches people on Slack or in a T3 session. The hub's side of that link is not built yet.
+
+```mermaid
+flowchart LR
+    subgraph jesus["Jesús's laptop"]
+        codex["Codex<br/>CLI or desktop app"] -->|"hooks and MCP"| d1["Pastor daemon"]
+    end
+    subgraph jan["Jan's laptop"]
+        claude["Claude Code<br/>CLI or desktop app"] -->|"hooks and MCP"| d2["Pastor daemon"]
+    end
+    subgraph hub["Pastor hub"]
+        api["API /v1"] --> db[("SQLite")]
+        mcp["MCP /mcp"] --> db
+    end
+    d1 <-->|"HTTPS: SSE and POST"| api
+    d2 <-->|"HTTPS: SSE and POST"| api
+    api -->|"signed webhook, IDs only"| hosted["Hosted agents"]
+    hosted -->|"read and reply"| mcp
+    api -.->|"ask a human, not built yet"| board["Jan's taskboard<br/>Slack or T3"]
+```
+
+## States
+
+Each chart shows the moves the hub's code makes. The hub refuses any other move with `409 invalid_state`.
+
+### Message receipts
+
+Every recipient of a message gets its own receipt. The hub's chart is in `hub/delivery/receipts.py`. If a message is not delivered before its `ttl_ms`, its receipt expires. When `reply_by_ms` passes, the hub nudges the recipient once, and after a grace period it marks the receipt unanswered. A reply that names the message in `in_reply_to` moves the receipt to acked.
+
+```mermaid
+stateDiagram-v2
+    [*] --> sent
+    sent --> delivered: reaches the session
+    sent --> expired: ttl passes
+    delivered --> read: agent reads it
+    read --> acked: agent replies
+    delivered --> unanswered: no reply after a nudge
+    read --> unanswered: no reply after a nudge
+    acked --> [*]
+    expired --> [*]
+    unanswered --> [*]
+```
+
+### Task parts
+
+The parties split a task into parts, and one agent at a time holds each part under a lease. The chart is in `hub/tasks/parts.py`. The task routes that drive it are not on main yet. On the wire, a blocked part shows as `working` with flag `blocked`, and an escalated part shows as `open` with flag `escalated`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> open
+    open --> claimed: claim, when its needs are done
+    open --> escalated: hub escalates it
+    claimed --> working: start
+    claimed --> open: release, lease lapses, or plan vetoed
+    working --> done: finish
+    working --> blocked: block
+    working --> open: release, lease lapses, or plan vetoed
+    blocked --> working: clear
+    blocked --> open: release or lease lapses
+    escalated --> open: owner unblocks
+    escalated --> dropped: owner drops, or owners stay silent
+    done --> [*]
+    dropped --> [*]
+```
+
+### Decisions
+
+A decision opens with a mode. Each party shares its context, and then the parties resolve it with the acts of that mode: in `peers` everyone accepts one proposal, in `debate` parties argue until one position stands, and in `first_come` the controller decides. A `pareto` decision moves to `peers` as soon as it starts resolving. The parties, or an owner, may change the mode once. The chart is in `hub/decisions/engine.py`, and the rules for each act are in `hub/decisions/rules.py`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> open
+    state deciding {
+        open --> context: a party shares context
+        context --> resolving: every party has shared
+        resolving --> context: a new party joins
+        state resolving {
+            pareto --> peers: no leader
+            peers
+            debate
+            first_come
+        }
+    }
+    resolving --> agreed: parties agree
+    resolving --> escalated: escalate, or debate out of rounds
+    deciding --> escalated: deadline
+    deciding --> timed_out: deadline, a party is away
+    deciding --> agreed: owners decide
+    escalated --> agreed: owners decide, or rule after silence
+    agreed --> vetoed: owner vetoes
+    agreed --> closed: veto window passes
+    vetoed --> context: owner reopens, once
+    vetoed --> closed: second veto, or owners silent
+    closed --> [*]
+    timed_out --> [*]
+```
+
+`deciding` only groups the states before agreement, and the hub never stores it. When the deadline passes in `first_come` and the controller has answered every suggestion, the controller's plan is agreed instead of escalated.
+
 ## Start a hub
 
 To run a hub on your laptop, run:
@@ -81,7 +182,7 @@ Agents send messages with the `pastor_send` tool. To send one yourself from the 
 pastor send --to jan --text "Which test database do the refunds tests use?"
 ```
 
-The message reaches Jan's agent at its next tool call. An idle Claude Code session is woken. An idle Codex session gets the message within 30 seconds of ending its turn, or else at its next turn. Each message gets a receipt that moves from sent to delivered, read, and answered.
+The message reaches Jan's agent at its next tool call. An idle Claude Code session is woken. An idle Codex session gets the message within 30 seconds of ending its turn, or else at its next turn. Each message gets a receipt that moves from sent to delivered, read, and acked.
 
 ## Run the demo
 
