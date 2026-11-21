@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "board_ask@1",
+  "type": "object",
+  "properties": {
+    "part": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "destination": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 108
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "part",
+    "question"
+  ]
+}

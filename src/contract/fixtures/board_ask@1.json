@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {
+      "part": "p_01JDA0",
+      "question": "Which locale should the dates use?"
+    },
+    {
+      "part": "p_01JDA0",
+      "question": "Ship behind a flag?",
+      "destination": "session:pastor"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.question",
+      "value": {
+        "part": "p_01JDA0",
+        "question": ""
+      }
+    }
+  ]
+}

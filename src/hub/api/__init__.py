@@ -80,7 +80,7 @@ def component_routes() -> List[Tuple[str, List[dict]]]:
 def component_ticks() -> List[Tuple[str, Callable[[Any], None]]]:
     return [("delivery.expire_due", delivery.expire_due), ("tasks.expire_leases", tasks.expire_leases),
             ("decisions.tick", decisions.tick), ("conflicts.tick", conflicts.tick),
-            ("webhooks.deliver_wakes", webhooks.deliver_wakes), ("board.poll_answers", board.poll_answers)]
+            ("webhooks.deliver_wakes", webhooks.deliver_wakes), ("board.sync", board.sync)]
 
 
 class HubServer(ThreadingHTTPServer):
