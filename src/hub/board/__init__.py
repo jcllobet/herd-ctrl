@@ -432,7 +432,8 @@ def handover(tx, caller, part: str, why: str) -> dict:
     delivery.notify(tx, thread=room, to=[deciding], data=[{"schema": NOTICE, "value": {"notice": "handover_asked", **data}}],
                     text=f"{caller.agent} asks to move board task part {part} ({row['goal']}) from {giver} to {taker}. "
                          f"Why: {why}\nTo agree: pastor_decide(thread=\"{room}\", act=\"decide\", text=\"your reason\"). "
-                         "To refuse, do nothing; the request lapses at its deadline.")
+                         "To refuse, do nothing; the request lapses at its deadline. Nobody releases the part by hand: "
+                         "once the owners' veto window passes, Pastor moves it and tells both agents.")
     return data
 
 
@@ -445,13 +446,20 @@ def _on_handover(tx, event: dict) -> None:
         return
     row = tasks._row(tx, ask["part"])
     task = tasks._task(tx, row["task"])
-    moved = row["status"] in rules.HELD and row["holder"] == ask["giver"]
+    held = row["status"] in rules.HELD and row["holder"] == ask["giver"]
+    moved = held or row["status"] == rules.OPEN
     tx.execute("UPDATE board_handovers SET state = ? WHERE decision = ?", ("moved" if moved else "stale", ask["decision"]))
     if not moved:
+        append(tx, space=task.space, type="task.part_handover", actor=delivery.HUB, thread=task.id,
+               data={"id": ask["part"], "text": f"Handover to {ask['taker']} agreed too late: the part is "
+                                                f"{row['status']}{' by ' + row['holder'] if row['holder'] else ''}."})
         return
-    now = now_ms()
-    tasks._move(tx, task, row, "RELEASE", delivery.HUB, holder=None, claim_hash=None, deadline_ms=None,
-                assignee=ask["taker"], reserved_until_ms=now + rules.reservation_ms(rules.policy(), 0))
+    reserve = {"assignee": ask["taker"], "reserved_until_ms": now_ms() + rules.reservation_ms(rules.policy(), 0)}
+    if held:
+        tasks._move(tx, task, row, "RELEASE", delivery.HUB, holder=None, claim_hash=None, deadline_ms=None, **reserve)
+    else:
+        tx.execute("UPDATE task_parts SET assignee = ?, reserved_until_ms = ?, updated_ms = ? WHERE id = ?",
+                   (reserve["assignee"], reserve["reserved_until_ms"], now_ms(), ask["part"]))
     data = {"part": ask["part"], "giver": ask["giver"], "taker": ask["taker"], "why": ask["why"],
             "decision": ask["decision"]}
     append(tx, space=task.space, type="board.handover_agreed", actor=delivery.HUB, thread=task.id,

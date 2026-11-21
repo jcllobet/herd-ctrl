@@ -173,6 +173,33 @@ class HandoverTest(IntakeCase):
         self.tick()
         self.assertEqual(self.board_row(task)["worker"], JAN)
 
+    def test_a_giver_releasing_during_the_veto_window_still_hands_it_to_the_taker(self):
+        (task,) = self.add("Write the FAQ")
+        _, part = self.offered()[task]
+        self.claim(JESUS, part)
+        status, asked = self.handover(JESUS, part, "Jan owns the docs")
+        self.desk.ok(JAN, "decide", asked["thread"])
+        self.assertEqual(self.desk.do(JESUS, part, "release")[0], 200)
+        self.tick(11)
+        self.tick()
+        self.assertEqual(len(self.desk.notices(JAN, "handover_done")), 1)
+        self.refused(self.claim(JESUS, part), 409, "reserved")
+        self.assertEqual(self.claim(JAN, part)[0], 200)
+        self.tick()
+        self.assertEqual(self.board_row(task)["worker"], JAN)
+
+    def test_a_handover_agreed_after_the_part_is_done_leaves_a_visible_note(self):
+        (task,) = self.add("Quick fix")
+        _, part = self.offered()[task]
+        self.claim(JESUS, part)
+        status, asked = self.handover(JAN, part)
+        self.desk.ok(JESUS, "decide", asked["thread"])
+        self.assertEqual(self.desk.do(JESUS, part, "step_done", "fixed")[0], 200)
+        self.tick(11)
+        self.tick()
+        self.assertEqual(self.desk.notices(JAN, "handover_done"), [])
+        self.assertIn("agreed too late", self.board_row(task)["notes"][-1]["text"])
+
     def test_without_agreement_the_holder_keeps_it(self):
         (task,) = self.add("Keep me")
         _, part = self.offered()[task]
