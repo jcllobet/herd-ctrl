@@ -1,0 +1,202 @@
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = str(ROOT / "taskboard")
+
+
+class Workflow(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.db = str(Path(directory.name) / "board.sqlite3")
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("TASKBOARD_")}
+        self.env["TASKBOARD_DB"] = self.db
+
+    def cli(self, *args, error=None, stdin=None):
+        run = subprocess.run([sys.executable, CLI, *map(str, args), "--json"], env=self.env,
+                             capture_output=True, text=True, input=stdin, timeout=20)
+        if error is not None:
+            self.assertEqual(run.returncode, 1, run.stderr)
+            payload = json.loads(run.stderr)
+            self.assertEqual(payload["error"], error)
+            return payload
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return json.loads(run.stdout)
+
+    def test_command_discovery_works_offline_without_exposing_credentials(self):
+        self.env["TASKBOARD_URL"] = "http://127.0.0.1:1"
+        self.env["TASKBOARD_CLAIM"] = secrets.token_urlsafe()
+        self.env["TASKBOARD_TOKEN"] = secrets.token_urlsafe()
+        catalog = self.cli("commands")
+        self.assertFalse(Path(self.db).exists())
+        for key in ("TASKBOARD_CLAIM", "TASKBOARD_TOKEN"):
+            self.assertNotIn(self.env[key], json.dumps(catalog))
+        commands = catalog["commands"]
+        for name, flag, field in (("note", "--file", "text"), ("done", "--result-file", "result"),
+                                  ("fail", "--reason-file", "reason")):
+            arguments = {arg["name"]: arg for arg in commands[name]["arguments"]}
+            self.assertIn(flag, arguments["input_file"]["flags"])
+            self.assertIn({"required": True, "members": [field, "input_file"]},
+                          commands[name]["exclusive_groups"])
+            self.assertEqual(arguments["claim"].get("required_unless_env"),
+                             None if name == "note" else "TASKBOARD_CLAIM")
+        self.assertIn("serve", commands)
+        self.assertIn("commands", commands)
+
+    def test_multiline_inputs_and_recovery_hints(self):
+        task = self.cli("add", "Capture diagnostics")["id"]
+        self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "A")["claim"]
+        path = Path(self.db).with_name("worker output.txt")
+        body = "1. Résumé\r\n\r\n  `$HOME`\n"
+        path.write_bytes(body.encode())
+        self.cli("note", task, "--file", path)
+        self.cli("note", task, "--file", "-", stdin="second note\n")
+        self.cli("fail", task, "--reason-file", "-",
+                 stdin="checkout\n  AssertionError\n")
+        detail = self.cli("show", task)
+        self.assertEqual(detail["result"], "checkout\n  AssertionError\n")
+        self.assertEqual([n["text"] for n in detail["notes"][1:3]], [body, "second note\n"])
+        stale = self.cli("done", task, "--result-file", path, error="claim_lost")
+        self.assertIn(f"taskboard show {task} --json", stale["hint"])
+        human = subprocess.run([sys.executable, CLI, "renew", str(task)], env=self.env,
+                               capture_output=True, text=True, timeout=10)
+        self.assertEqual(human.returncode, 1)
+        self.assertIn(stale["hint"], human.stderr)
+        self.cli("reopen", task)
+        self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "B")["claim"]
+        self.assertEqual(self.cli("done", task, "--result-file", path)["result"], body)
+
+    def test_invalid_inputs_leave_the_task_untouched(self):
+        task = self.cli("add", "Keep claim live")["id"]
+        self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "A")["claim"]
+        path = Path(self.db).with_name("body.txt")
+        self.cli("done", task, "--result-file", path, error="invalid_input")
+        path.write_bytes(b"\xff")
+        self.cli("fail", task, "--reason-file", path, error="invalid_input")
+        self.cli("note", task, "--file", "-", stdin="  \n", error="invalid_input")
+        for args in (["note", "inline", "--file", "-"], ["done", "--result", "inline", "--result-file", "-"],
+                     ["fail", "--reason", "inline", "--reason-file", "-"], ["note"], ["done"], ["fail"]):
+            with self.subTest(args=args):
+                run = subprocess.run([sys.executable, CLI, args[0], str(task), *args[1:]], env=self.env,
+                                     capture_output=True, input="duplicate", text=True, timeout=10)
+                self.assertEqual(run.returncode, 2, run.stderr)
+        detail = self.cli("show", task)
+        self.assertEqual(detail["state"], "running")
+        self.assertEqual(len(detail["notes"]), 1)
+
+    def test_twenty_worker_processes_compete(self):
+        task = self.cli("add", "Handle checkout")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as executor:
+            results = list(executor.map(lambda i: self.cli("claim", "--worker", f"worker-{i}"),
+                                        range(20)))
+        winners = [r for r in results if r is not None]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        self.assertEqual(task["id"], winner["id"])
+        self.cli("done", task["id"], "--claim", winner["claim"], "--result", "Fixed")
+        self.assertIsNone(self.cli("claim", "--worker", "later"))
+        self.assertNotIn(winner["claim"], json.dumps(self.cli("show", task["id"])))
+
+    def test_crash_restart_fencing_and_readiness(self):
+        first = self.cli("add", "Fix checkout")["id"]
+        second = self.cli("add", "Review fix", "--needs", first)["id"]
+        worker = subprocess.Popen(
+            [sys.executable, "-u", "-c",
+             "import time; from taskboard_core.cli import main; "
+             "raise SystemExit(main(['claim','--worker','A','--lease','2','--json']) "
+             "or time.sleep(60))"],
+            cwd=ROOT, env=self.env, stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            original = json.loads(worker.stdout.readline())
+            self.cli("note", first, "Reproduced failure", "--claim", original["claim"])
+            self.assertEqual(self.cli("list", "--ready"), [])
+        finally:
+            worker.kill()
+            worker.wait(timeout=5)
+            worker.stdout.close()
+        time.sleep(max(0, original["deadline_ms"] / 1000 - time.time()) + .05)
+        self.cli("renew", first, "--claim", original["claim"], error="claim_lost")
+        self.assertEqual([r["id"] for r in self.cli("list", "--ready")], [first])
+        replacement = self.cli("claim", "--worker", "B", "--lease", 60)
+        self.assertEqual(replacement["id"], first)
+        self.assertNotEqual(original["claim"], replacement["claim"])
+        for action in [("done", "--result", "Stale"), ("fail", "--reason", "Stale"),
+                       ("note", "Stale"), ("renew",)]:
+            self.cli(action[0], first, "--claim", original["claim"], *action[1:], error="claim_lost")
+        self.assertFalse(self.cli("show", second)["ready"])
+        self.assertEqual(self.cli("show", first)["notes"][1]["text"], "Reproduced failure")
+        self.cli("done", first, "--claim", replacement["claim"], "--result", "Fixed")
+        self.assertEqual(self.cli("claim", "--worker", "C")["id"], second)
+
+    def test_dependencies_failure_reopen_and_atomic_input(self):
+        a = self.cli("add", "One")["id"]
+        b = self.cli("add", "Two")["id"]
+        self.cli("add", "Bad graph", "--needs", a, 999, error="not_found")
+        self.assertEqual(len(self.cli("list")), 2)
+        child = self.cli("add", "Join", "--needs", a, b, b)["id"]
+        x = self.cli("claim", "--worker", "X")
+        y = self.cli("claim", "--worker", "Y")
+        self.cli("done", a, "--claim", x["claim"], "--result", "ok")
+        self.cli("fail", b, "--claim", y["claim"], "--reason", "test failed")
+        self.assertIsNone(self.cli("claim", "--worker", "Z"))
+        self.assertEqual([p["state"] for p in self.cli("show", child)["needs"]], ["done", "failed"])
+        self.cli("reopen", b)
+        retry = self.cli("claim", "--worker", "Y")
+        self.cli("done", b, "--claim", retry["claim"], "--result", "fixed")
+        self.assertTrue(self.cli("show", child)["ready"])
+        self.cli("claim", "--worker", "Z")
+        self.cli("reopen", a, error="invalid_state")
+
+    def test_remote_workers_share_the_local_queue(self):
+        self.env["TASKBOARD_TOKEN"] = secrets.token_urlsafe(32)
+        server = subprocess.Popen([sys.executable, CLI, "serve", "--port", "0"], env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            url = server.stdout.readline().strip()
+            self.assertTrue(url.startswith("http://127.0.0.1:"))
+            self.env["TASKBOARD_URL"] = url
+            task = self.cli("add", "From remote")["id"]
+            lease = self.cli("--db", self.db, "claim", "--worker", "local", "--lease", 5)
+            renewed = self.cli("renew", task, "--claim", lease["claim"], "--lease", 60)
+            self.assertGreater(renewed["deadline_ms"], lease["deadline_ms"])
+            error = self.cli("done", task, "--claim", "wrong", "--result", "bad", error="claim_lost")
+            self.assertIn(f"taskboard show {task} --json", error["hint"])
+            self.env["TASKBOARD_CLAIM"] = lease["claim"]
+            self.cli("note", task, "--file", "-", stdin="Testing")
+            result_file = Path(self.db).with_suffix(".md")
+            result_file.write_text("Done remotely\n", encoding="utf-8")
+            self.cli("done", task, "--result-file", result_file)
+            result = self.cli("--db", self.db, "show", task)
+            self.assertEqual(result["result"], "Done remotely\n")
+            self.assertEqual(result["notes"][1]["author"], "local")
+            self.assertNotIn("claim_hash", result)
+            bad = Request(url + "/v1/claim", data=b'{"worker":"x","lease":false}', headers={
+                "Authorization": "Bearer " + self.env["TASKBOARD_TOKEN"],
+                "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0",
+            })
+            with self.assertRaises(HTTPError) as rejected:
+                urlopen(bad, timeout=5)
+            self.assertEqual(rejected.exception.code, 400)
+            rejected.exception.close()
+            self.env["TASKBOARD_TOKEN"] = "incorrect"
+            self.cli("list", error="unauthorized")
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+            server.stdout.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
