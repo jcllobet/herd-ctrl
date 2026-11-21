@@ -1,0 +1,136 @@
+from typing import Any, Callable, Dict, List, Tuple
+
+from pastor.contract import parse
+from pastor.local.daemon.hub import HubUnreachable, Refused
+from pastor.local.daemon.model import READ, Session, parse_recipients, receipt_update, redact
+from pastor.platform import PastorError, log_event, new_id, now_ms
+
+Result = Tuple[int, Any]
+TASK_ACTS = ("renew", "step_done", "block", "release")
+STATUS = {"invalid_input": 400, "unauthorized": 401, "forbidden": 403, "not_found": 404, "claim_lost": 409,
+          "part_claimed": 409, "reserved": 409, "act_not_allowed": 409, "invalid_state": 409}
+OFFLINE = {"error": "hub_unreachable", "message": "the Pastor hub cannot be reached right now",
+           "hint": "Check the network and the hub URL the daemon was started with, then try again."}
+
+
+def _hub(d, s: Session, path: str, body: dict) -> Result:
+    try:
+        return d.hub.call_as(s, path, body)
+    except HubUnreachable:
+        return 503, OFFLINE
+    except Refused as refused:
+        return refused.status, refused.payload
+
+
+def _listed(value) -> List[str]:
+    return [value] if isinstance(value, str) else list(value)
+
+
+def send(d, s: Session, args: dict) -> Result:
+    if s.space is None:
+        s.space = d.hub.space_for(s)
+    envelope = {"id": new_id(), "space": s.space, "from": s.agent, "to": parse_recipients(args["to"]),
+                "act": args.get("act") or ("answer" if args.get("in_reply_to") else "say"),
+                "text": redact(args["text"]), "urgency": args.get("urgency") or "interrupt"}
+    for name in ("thread", "in_reply_to"):
+        if args.get(name):
+            envelope[name] = args[name]
+    if args.get("reply_by_s") is not None:
+        envelope["reply_by_ms"] = now_ms() + args["reply_by_s"] * 1000
+    parse("envelope@1", envelope)
+    if args.get("in_reply_to"):
+        for e in d.state.mark_read(s, [args["in_reply_to"]]):
+            d.hub.later(s, "/v1/receipts", receipt_update(e.id, READ))
+    status, body = _hub(d, s, "/v1/send", envelope)
+    queued = status >= 500 and status != 501
+    log_event("daemon.sent", agent=s.agent, message=envelope["id"], status=status, queued=queued)
+    if queued:
+        d.hub.later(s, "/v1/send", envelope, keep=True)
+        return 200, {"queued": True, "id": envelope["id"],
+                     "note": "the hub is unreachable; the daemon will send this with the same id when it is back"}
+    return status, body
+
+
+def inbox(d, s: Session, args: dict) -> Result:
+    status, body = _hub(d, s, "/v1/inbox", {"thread": args["thread"]} if args.get("thread") else {})
+    if status == 200:
+        ids = _message_ids(body)
+        d.state.mark_read(s, ids)
+        for mid in ids:
+            d.hub.later(s, "/v1/receipts", receipt_update(mid, READ))
+    return status, body
+
+
+def _message_ids(body: Any) -> List[str]:
+    items = body.get("messages", []) if isinstance(body, dict) else body if isinstance(body, list) else []
+    ids = []
+    for item in items:
+        if isinstance(item, dict):
+            message = item.get("message") if isinstance(item.get("message"), dict) else item
+            if isinstance(message.get("id"), str):
+                ids.append(message["id"])
+    return ids
+
+
+def discuss(d, s: Session, args: dict) -> Result:
+    body = {"app": "discuss", "topic": args["topic"], "with": _listed(args["with"])}
+    if args.get("mode"):
+        body["mode"] = args["mode"]
+    return _hub(d, s, "/v1/threads/open", body)
+
+
+def task(d, s: Session, args: dict) -> Result:
+    body = {"with": _listed(args["with"]), "goal": args["goal"]}
+    for name in ("constraints", "mode"):
+        if args.get(name):
+            body[name] = args[name]
+    return _hub(d, s, "/v1/tasks/post", body)
+
+
+def decide(d, s: Session, args: dict) -> Result:
+    act, part = args["act"], args.get("part")
+    if part and act == "claim":
+        status, body = _hub(d, s, "/v1/tasks/claim", {"part": part})
+        if status == 200 and isinstance(body, dict) and body.get("claim"):
+            s.claims[part] = {"claim": body["claim"], "epoch": body.get("epoch", 0)}
+            body = {k: v for k, v in body.items() if k != "claim"}
+        return status, body
+    if part and act in TASK_ACTS:
+        held = s.claims.get(part)
+        if held is None:
+            raise PastorError("claim_lost", f"{s.agent} holds no claim on part {part}",
+                              "Claim it first with pastor_decide(act=\"claim\", part=...).")
+        body = {"part": part, "claim": held["claim"], "epoch": held["epoch"], "act": act}
+        if args.get("text"):
+            body["result"] = args["text"]
+        status, answer = _hub(d, s, "/v1/tasks/act", body)
+        if (status == 200 and act == "release") or (isinstance(answer, dict) and answer.get("error") == "claim_lost"):
+            s.claims.pop(part, None)
+        return status, answer
+    envelope = {"id": new_id(), "from": s.agent, "to": [{"kind": "thread", "id": args["thread"]}],
+                "thread": args["thread"], "act": act, "text": redact(args["text"])}
+    if args.get("proposal") is not None:
+        schema = "task_plan@1" if "parts" in args["proposal"] else "plan@1"
+        envelope["data"] = [{"schema": schema, "value": parse(schema, args["proposal"])}]
+    parse("envelope@1", envelope)
+    return _hub(d, s, "/v1/decide", envelope)
+
+
+def status(d, s: Session, args: dict) -> Result:
+    return 200, d.session_status(s)
+
+
+TOOLS: Dict[str, Callable[..., Result]] = {
+    "pastor_send": send, "pastor_inbox": inbox, "pastor_discuss": discuss, "pastor_task": task,
+    "pastor_decide": decide, "pastor_status": status,
+}
+
+
+def handle(d, tool: str, body: dict) -> Result:
+    if tool not in TOOLS:
+        return 404, PastorError("not_found", f"no Pastor tool {tool}", f"Tools: {', '.join(sorted(TOOLS))}.").as_dict()
+    try:
+        args = parse(f"tool.{tool}@1", body.get("arguments") or {})
+        return TOOLS[tool](d, d.caller(body.get("caller") or {}), args)
+    except PastorError as exc:
+        return STATUS.get(exc.code, 400), exc.as_dict()

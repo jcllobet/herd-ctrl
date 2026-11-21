@@ -1,0 +1,267 @@
+import json
+import os
+import threading
+import time
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+from pastor.local.daemon.model import TRANSCRIPT_TAIL, Entry, Session, agent_id, frame, presence_step
+from pastor.platform import log_event, now_ms
+
+LIVE_MS = 30 * 60 * 1000
+SCAN_CAP = 1024 * 1024
+OPEN_PHASES = ("open", "context", "resolving", "escalated")
+PHASE_AFTER = {"decision.made": "agreed", "decision.vetoed": "vetoed", "decision.closed": "closed",
+               "decision.timed_out": "timed_out"}
+
+
+class Waiter:
+    def __init__(self, session_key: str, alive: Callable[[], bool]):
+        self.session_key, self.alive = session_key, alive
+        self.released = False
+
+
+class Store:
+    def __init__(self, home: str):
+        self.home = home
+        os.makedirs(home, mode=0o700, exist_ok=True)
+
+    def load(self, name: str, default):
+        try:
+            with open(os.path.join(self.home, name), encoding="utf-8") as file:
+                return json.load(file)
+        except (OSError, ValueError):
+            return default
+
+    def save(self, name: str, value) -> None:
+        path = os.path.join(self.home, name)
+        temporary = f"{path}.{os.getpid()}.tmp"
+        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as out:
+            json.dump(value, out, ensure_ascii=False)
+        os.replace(temporary, path)
+
+
+class State:
+    def __init__(self, owner: str, home: str):
+        self.owner = owner
+        self.lock = threading.RLock()
+        self.changed = threading.Condition(self.lock)
+        self.sessions: Dict[str, Session] = {}
+        self.waiters: Dict[str, Waiter] = {}
+        self.store = Store(home)
+        self._dirty = threading.Event()
+        saved = self.store.load("state.json", {})
+        self.cursor: Optional[str] = saved.get("cursor")
+        self.threads: Dict[str, Dict[str, str]] = saved.get("threads", {})
+        self.decisions: Dict[str, dict] = saved.get("decisions", {})
+        self.inbox: Dict[str, Entry] = {}
+        for item in self.store.load("inbox.json", []):
+            entry = Entry(item["message"], item.get("recipient"), item.get("deliveries", 0), item.get("last_ms", 0))
+            self.inbox[item.get("key") or _key(entry.id, entry.recipient)] = entry
+
+    def session(self, harness: str, hook: dict, ppid: Optional[int] = None) -> Session:
+        sid = str(hook.get("session_id") or "")
+        if not sid:
+            raise LookupError("the hook input has no session_id")
+        key = f"{harness}:{sid}"
+        with self.lock:
+            s = self.sessions.get(key)
+            if s is None:
+                s = self.sessions[key] = Session(key=key, agent=agent_id(self.owner, harness, sid), owner=self.owner,
+                                                 harness=harness, session_id=sid)
+            if hook.get("cwd"):
+                s.cwd = hook["cwd"]
+            path = hook.get("transcript_path")
+            if path and path != s.transcript:
+                s.transcript, s.offset, s.tail = path, _size(path), b""
+            if ppid and len(s.ppids) < 16:
+                s.ppids.add(ppid)
+            s.seen_ms = now_ms()
+            return s
+
+    def terminal(self, cwd: str) -> Session:
+        with self.lock:
+            s = self.sessions.get("cli")
+            if s is None:
+                s = self.sessions["cli"] = Session(key="cli", agent=f"{self.owner}/cli", owner=self.owner, harness=None)
+            s.cwd, s.seen_ms, s.activity = cwd, now_ms(), "idle"
+            return s
+
+    def step(self, s: Session, event: str) -> List[str]:
+        with self.lock:
+            s.activity, s.tools, signals = presence_step(s.activity, s.tools, event)
+            if event == "end":
+                self._release(s.key)
+            self.changed.notify_all()
+            return signals
+
+    def live(self, harness: Optional[str] = None) -> List[Session]:
+        cutoff = now_ms() - LIVE_MS
+        with self.lock:
+            return [s for s in self.sessions.values() if s.harness and s.activity != "offline" and s.seen_ms >= cutoff
+                    and (harness is None or s.harness == harness)]
+
+    def accept(self, message: dict, recipient: str) -> bool:
+        if recipient == self.owner:
+            taker: Optional[str] = None
+        elif recipient.startswith(self.owner + "/"):
+            taker = recipient
+        else:
+            return False
+        key = _key(message["id"], taker)
+        with self.lock:
+            if key in self.inbox:
+                return False
+            self.inbox[key] = Entry(message, taker)
+            self._dirty.set()
+            self.changed.notify_all()
+            return True
+
+    def due(self, s: Session, urgencies: Iterable[str]) -> List[Entry]:
+        now = now_ms()
+        with self.lock:
+            return [e for e in self.inbox.values()
+                    if e.message.get("urgency", "normal") in urgencies and self._fits(s, e)
+                    and (e.deliveries == 0 or (s.offset >= _size(s.transcript) and e.due(now)))]
+
+    def _fits(self, s: Session, e: Entry) -> bool:
+        if e.recipient is not None:
+            return e.recipient == s.agent
+        if s.harness is None:
+            return False
+        space = e.message.get("space")
+        if not space or s.space == space:
+            return True
+        return not any(other.space == space for other in self.live() if other is not s)
+
+    def take(self, s: Session, entries: List[Entry]) -> str:
+        now = now_ms()
+        with self.lock:
+            if not any(e.recipient == s.agent and e.deliveries for e in self.inbox.values()):
+                s.offset, s.tail = _size(s.transcript), b""
+            for e in entries:
+                e.recipient, e.deliveries, e.last_ms = s.agent, e.deliveries + 1, now
+            self._dirty.set()
+            return "\n\n".join(frame(e.message, self.owner, repeat=e.deliveries > 1) for e in entries)
+
+    def give_back(self, entries: List[Entry]) -> None:
+        with self.lock:
+            for e in entries:
+                e.deliveries = max(0, e.deliveries - 1)
+            self._dirty.set()
+            self.changed.notify_all()
+
+    def scan(self, s: Session) -> Tuple[List[Entry], List[Entry]]:
+        with self.lock:
+            unread = [e for e in self.inbox.values() if e.recipient == s.agent and e.deliveries]
+            path, offset, tail = s.transcript, s.offset, s.tail
+        if not unread:
+            return [], []
+        data = b""
+        if path:
+            try:
+                with open(path, "rb") as file:
+                    file.seek(offset)
+                    data = file.read(SCAN_CAP)
+            except OSError:
+                pass
+        with self.lock:
+            if s.offset == offset:
+                s.offset, s.tail = offset + len(data), (tail + data)[-TRANSCRIPT_TAIL:]
+            seen = tail + data
+            caught_up = s.offset >= _size(path)
+            now = now_ms()
+            read = [e for e in unread if e.id.encode() in seen]
+            spent = [e for e in unread if e not in read and caught_up and e.spent(now)]
+            self._drop(read + spent)
+        if read:
+            log_event("receipt.read", agent=s.agent, messages=[e.id for e in read])
+        return read, spent
+
+    def mark_read(self, s: Session, message_ids: Iterable[str]) -> List[Entry]:
+        ids = set(message_ids)
+        with self.lock:
+            gone = [e for e in self.inbox.values() if e.id in ids and e.recipient in (s.agent, None)]
+            self._drop(gone)
+            return gone
+
+    def unread_for(self, s: Session) -> List[Entry]:
+        with self.lock:
+            return [e for e in self.inbox.values() if e.recipient == s.agent or (e.recipient is None and self._fits(s, e))]
+
+    def _drop(self, entries: List[Entry]) -> None:
+        if entries:
+            gone = {id(e) for e in entries}
+            self.inbox = {key: e for key, e in self.inbox.items() if id(e) not in gone}
+            self._dirty.set()
+
+    def open_waiter(self, s: Session, alive: Callable[[], bool]) -> Waiter:
+        with self.lock:
+            self._release(s.key)
+            waiter = self.waiters[s.key] = Waiter(s.key, alive)
+            return waiter
+
+    def close_waiter(self, waiter: Waiter) -> None:
+        with self.lock:
+            if self.waiters.get(waiter.session_key) is waiter:
+                del self.waiters[waiter.session_key]
+            waiter.released = True
+
+    def _release(self, key: str) -> None:
+        old = self.waiters.pop(key, None)
+        if old:
+            old.released = True
+            self.changed.notify_all()
+
+    def wait(self, waiter: Waiter, s: Session, deadline: float) -> Tuple[List[Entry], str]:
+        with self.changed:
+            while not waiter.released and time.monotonic() < deadline and waiter.alive():
+                if s.activity == "idle":
+                    entries = self.due(s, ("interrupt", "normal"))
+                    if entries:
+                        return entries, self.take(s, entries)
+                self.changed.wait(min(0.25, max(0.0, deadline - time.monotonic())))
+        return [], ""
+
+    def note_thread(self, thread: str, agent: str, role: Optional[str]) -> None:
+        with self.lock:
+            members = self.threads.setdefault(thread, {})
+            if role is None:
+                members.pop(agent, None)
+            else:
+                members[agent] = role
+            self._dirty.set()
+
+    def note_decision(self, kind: str, data: dict) -> None:
+        with self.lock:
+            if "phase" in data and "id" in data:
+                self.decisions[data["id"]] = {k: data.get(k) for k in ("id", "thread", "question", "mode", "phase")}
+            elif kind in PHASE_AFTER and data.get("decision") in self.decisions:
+                self.decisions[data["decision"]]["phase"] = PHASE_AFTER[kind]
+            self._dirty.set()
+
+    def set_cursor(self, cursor: str) -> None:
+        with self.lock:
+            self.cursor = cursor
+            self._dirty.set()
+
+    def flush(self) -> None:
+        if not self._dirty.is_set():
+            return
+        with self.lock:
+            self._dirty.clear()
+            inbox = [{"key": key, **e.as_json()} for key, e in self.inbox.items()]
+            saved = {"cursor": self.cursor, "threads": self.threads, "decisions": self.decisions}
+            saved = json.loads(json.dumps(saved))
+        self.store.save("inbox.json", inbox)
+        self.store.save("state.json", saved)
+
+
+def _key(message_id: str, recipient: Optional[str]) -> str:
+    return f"{message_id}|{recipient or ''}"
+
+
+def _size(path: str) -> int:
+    try:
+        return os.path.getsize(path) if path else 0
+    except OSError:
+        return 0
