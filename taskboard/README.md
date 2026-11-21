@@ -53,7 +53,11 @@ Open the printed loopback URL (default `http://127.0.0.1:8200`). With `--url URL
 
 Taskboard states map to the inspector tabs: `waiting` has unfinished prerequisites, `ready` can be claimed, `claimed` has a live lease, `blocked` waits for a human answer, `completed` is done, and `open` is everything unfinished. The sidebar lists workers instead of channels. A person can start a task with `needs` and `for`, add a note, answer a pending question, or reopen a finished task. Notes and answers are recorded as `human` with the name set in the sidebar footer. Claims, renewals, and results stay with workers.
 
-The page polls the board every two seconds and reads each task's details, so it suits boards of up to a few hundred tasks. The server accepts writes only as same-origin JSON requests.
+The page polls the board every two seconds with one `snapshot` request, which returns every task with its prerequisites and notes. The server accepts writes only as same-origin JSON requests.
+
+### Hosted viewer
+
+The Render service also serves a read-only copy of the viewer at <https://pastor-taskboard.onrender.com/>, which redirects to the pastor-ai board at `/boards/1465931076/`. Sign in with the shared username and password in the `TASKBOARD_VIEWER` environment variable (`USER:PASSWORD`). Without that variable the viewer is off. The viewer cannot create, answer, or reopen tasks; use the CLI for those. It shows only boards that already exist. The CLI and worker API at `/boards/<repo ID>/v1/` still require a GitHub login.
 
 ## Assign work to a named agent
 
@@ -216,7 +220,7 @@ Set `TASKBOARD_JWT_TTL_MINUTES` on Render to choose how long each newly issued J
 
 Enable **Device Flow** in the GitHub App settings. Configure `TASKBOARD_CLIENT_ID` and `TASKBOARD_CLIENT_SECRET` from that app on Render. The default app slug is `herd-ctrl`. Configure another slug with `TASKBOARD_APP_SLUG`. Keep the app’s expiring user tokens enabled. The server holds GitHub App user credentials on its private persistent disk. The client keeps only board credentials in its owner-readable session file.
 
-The service installs `pip install ".[hosted]"` and starts `taskboard --db /var/data/board.sqlite3 serve --repo-auth --bind 0.0.0.0 --port "$PORT"`. Set `TASKBOARD_ORIGIN` to the public HTTPS origin and `TASKBOARD_JWT_SECRET` to a new random signing secret of at least 32 bytes. The existing shared token is unsuitable as a signing key.
+The service installs `pip install -e ".[hosted]"` (editable, so the server finds `board-ui/`) and starts `taskboard --db /var/data/board.sqlite3 serve --repo-auth --bind 0.0.0.0 --port "$PORT"`. Set `TASKBOARD_ORIGIN` to the public HTTPS origin and `TASKBOARD_JWT_SECRET` to a new random signing secret of at least 32 bytes. The existing shared token is unsuitable as a signing key.
 
 For this deployment, `TASKBOARD_LEGACY_REPO_ID=1465931076` assigns the existing database to this repo. New repo databases and the server-side session database live in the adjacent `board.sqlite3.repos/` directory. Back up the disk before cutover. For a fresh deployment, set your own origin and omit the legacy ID. Apply the build command, start command and environment together to the existing Render service. Verify GitHub login and remove the former `TASKBOARD_TOKEN` environment secret. [Render configuration](../render.yaml)
 

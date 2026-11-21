@@ -116,7 +116,7 @@ const StateMark = (state) => h('span', { class: `task-state ${state}` }, icon(st
 const Needs = (ids) => ids.map((id) => h('a', { class: 'need', href: link({ task: id }) }, `#${id}`))
 
 async function call(action, body) {
-  const response = await fetch(`/api/${action}`, {
+  const response = await fetch(`api/${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -129,7 +129,7 @@ async function call(action, body) {
 
 async function poll() {
   try {
-    const response = await fetch('/api/board', { cache: 'no-store' })
+    const response = await fetch('api/board', { cache: 'no-store' })
     const payload = await response.json()
     if (!response.ok) throw new Error(payload.message)
     view.live = true
@@ -180,7 +180,7 @@ function Sidebar(r) {
       item(link({ page: 'tasks', worker: null }), r.page === 'tasks' && !r.worker, 'tasks', open),
       workers.length > 0 && h('h2', {}, 'workers'),
       workers.map((name) => item(link({ page: 'tasks', worker: name }), r.page === 'tasks' && r.worker === name, `@${name}`))),
-    h('div', { class: 'sidebar-foot' }, whoami))
+    h('div', { class: 'sidebar-foot' }, view.board.readonly ? h('span', { class: 'whoami' }, 'read-only') : whoami))
 }
 
 function Header(title, meta, extra) {
@@ -332,7 +332,7 @@ function Pane(task, tasks) {
   const textarea = replyComposer.querySelector('textarea')
   textarea.placeholder = task.state === 'waiting_for_human' ? `answer ${task.request.worker}…` : 'reply to thread…'
   replyComposer.querySelector('.send').textContent = task.state === 'waiting_for_human' ? 'answer' : 'send'
-  const reopen = (task.state === 'done' || task.state === 'failed') &&
+  const reopen = !view.board.readonly && (task.state === 'done' || task.state === 'failed') &&
     h('div', { class: 'card-acts' }, h('button', { class: 'act', title: 'return it to the queue', onclick: () => call('reopen', { task: task.id, author: view.me }).catch((error) => alert(error.message)) }, 'reopen'))
   return [
     h('header', { class: 'header' },
@@ -357,7 +357,7 @@ function Pane(task, tasks) {
               note.kind && h('span', { class: 'kind' }, `${note.kind} ${note.request_id}`),
               Ago(note.at_ms)),
             h('div', { class: 'text' }, note.text))))),
-    replyComposer,
+    view.board.readonly ? h('p', { class: 'empty' }, 'read-only view · reply with the taskboard CLI') : replyComposer,
   ]
 }
 
@@ -370,7 +370,7 @@ function render() {
   const task = r.task ? tasks[r.task] : null
   const app = document.getElementById('app')
   app.className = `shell${task ? ' with-pane' : ''}`
-  const main = h('main', { class: 'main' }, r.page === 'activity' ? ActivityPage(r) : [...TasksPage(r), taskComposer])
+  const main = h('main', { class: 'main' }, r.page === 'activity' ? ActivityPage(r) : [...TasksPage(r), !view.board.readonly && taskComposer])
   const pageScroll = app.querySelector('.main .page')?.scrollTop ?? 0
   const threadScroll = app.querySelector('.thread')
   const atBottom = !threadScroll || threadScroll.scrollHeight - threadScroll.scrollTop - threadScroll.clientHeight < 40
