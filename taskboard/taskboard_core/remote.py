@@ -16,10 +16,17 @@ USER_AGENT = "OpenAI File Downloader, XaiImageApiFetch/1.0"
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Return None so urllib stops before forwarding the board token to newurl."""
         return None
 
 
 def call_remote(url, token, action, params):
+    """Call action at the board's base URL using token for bearer authentication.
+
+    params maps operation argument names to JSON values. Return the decoded
+    result, including None for an empty claim. Server-reported board errors
+    become BoardError with the original code, message, and optional hint.
+    """
     if urlsplit(url).scheme not in ("http", "https"):
         raise BoardError("invalid_input", "board URL must use http or https")
     request = Request(
@@ -43,6 +50,12 @@ def call_remote(url, token, action, params):
 
 
 def create_server(board, host, port, token):
+    """Bind a threaded HTTP server to host and port for operations on board.
+
+    Requests authenticate with the shared bearer token. Port 0 asks the OS
+    to choose a port. The caller gets the bound server, can read its
+    server_address, and owns its serving loop and shutdown.
+    """
     expected = f"Bearer {token}".encode()
 
     class Handler(BaseHTTPRequestHandler):

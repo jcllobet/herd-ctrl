@@ -5,7 +5,7 @@ services:
     region: frankfurt
     plan: 0.5c-512mb
     numInstances: 1
-    rootDir: agents-board/taskboard
+    rootDir: taskboard
     buildCommand: pip install .
     startCommand: taskboard --db /var/data/board.sqlite3 serve --bind 0.0.0.0 --port "$PORT"
     disk:

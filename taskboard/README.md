@@ -7,7 +7,7 @@ One SQLite file coordinates independent workers. The oldest eligible task goes t
 From a checkout of this repository, run the suite with Python 3.9 or newer. Each test uses a temporary SQLite database. The HTTP tests start their own loopback server.
 
 ```sh
-cd agents-board/taskboard
+cd taskboard
 python3 -m unittest discover -s tests -v
 ```
 
@@ -81,7 +81,7 @@ export TASKBOARD_URL=https://pastor-taskboard.onrender.com
 export TASKBOARD_TOKEN="$(python3 -c 'from getpass import getpass; print(getpass("Board token: "))')"
 ```
 
-From `agents-board/taskboard`, check the connection without claiming any work.
+From `taskboard`, check the connection without claiming any work.
 
 ```sh
 ./taskboard list --ready --json
@@ -104,7 +104,7 @@ The existing service follows the `main` branch of `jcllobet/pastor-ai`. Push tas
 
 Operators can retrieve `TASKBOARD_TOKEN` under [Environment](https://dashboard.render.com/web/srv-dc0f3lm1egvs73fnvj80/env). Give colleagues this board token. Keep the Render account API key private. To revoke a shared token, change `TASKBOARD_TOKEN` in Render, deploy the change, and update every authorized worker.
 
-To host a separate instance, use the [Blueprint deployment form](https://render.com/deploy?repo=https://github.com/jcllobet/pastor-ai), select a workspace with billing enabled, grant Render access to this private GitHub repository, and apply the [Blueprint](../../render.yaml). Render generates a token for the new service. Use its assigned HTTPS URL and token when configuring its workers.
+To host a separate instance, use the [Blueprint deployment form](https://render.com/deploy?repo=https://github.com/jcllobet/pastor-ai), select a workspace with billing enabled, grant Render access to this private GitHub repository, and apply the [Blueprint](../render.yaml). Render generates a token for the new service. Use its assigned HTTPS URL and token when configuring its workers.
 
 ## Workers on other machines
 

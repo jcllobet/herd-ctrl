@@ -94,6 +94,11 @@ class Board:
 
     @contextmanager
     def connection(self):
+        """Yield a SQLite connection to this board and close it on exit.
+
+        On first use, initialize the schema under a write lock. Concurrent
+        openers recheck the schema version after acquiring that lock.
+        """
         db = sqlite3.connect(self.db, timeout=15, isolation_level=None)
         try:
             db.row_factory = sqlite3.Row
@@ -113,6 +118,11 @@ class Board:
 
     @contextmanager
     def transaction(self, write=True):
+        """Yield a connection and commit on normal exit or roll back on error.
+
+        With write=True, acquire the SQLite write lock before reading any task.
+        With write=False, defer locking until the first database access.
+        """
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield db
@@ -131,11 +141,17 @@ class Board:
         return dict(row)
 
     def _check_write(self, cursor, task):
+        """Raise claim_lost for task if the claim-guarded SQL in cursor changed no row."""
         if cursor.rowcount != 1:
             raise BoardError("claim_lost", f"claim on task {task} is invalid or expired",
                              f"Stop this attempt. Run taskboard show {task} --json on the same board.")
 
     def add(self, instruction, needs=()):
+        """Create a task from instruction and return its public fields, including its ID.
+
+        needs is a list or tuple of existing prerequisite IDs. Duplicate IDs
+        count once. An unknown prerequisite leaves the board untouched.
+        """
         required_text(instruction, "instruction")
         if not isinstance(needs, (list, tuple)):
             raise BoardError("invalid_input", "needs must be a list of task IDs")
@@ -148,6 +164,12 @@ class Board:
             return self._task(db, task)
 
     def list(self, ready=False):
+        """Return task dictionaries in ID order, each with a computed ready flag.
+
+        With ready=True, all prerequisites must be done and the task must be
+        open or have an expired lease. An expired lease can therefore make a
+        running task ready to claim.
+        """
         if type(ready) is not bool:
             raise BoardError("invalid_input", "ready must be true or false")
         condition = "WHERE ready" if ready else ""
@@ -159,6 +181,9 @@ class Board:
             return [{**row, "ready": bool(row["ready"])} for row in rows]
 
     def show(self, task):
+        """Return one snapshot for task by ID, including readiness, prerequisites
+        with their current states, and notes in insertion order.
+        """
         with self.transaction(write=False) as db:
             row = self._task(db, task)
             row["needs"] = [dict(p) for p in db.execute(
@@ -175,6 +200,12 @@ class Board:
             return row
 
     def claim(self, worker, lease=300):
+        """Atomically claim the oldest ready task under the supplied worker name.
+
+        lease is the attempt's lifetime in seconds. Return None for an empty
+        ready queue, otherwise return the task with its fresh claim token and
+        deadline_ms (Unix time in milliseconds). Only this call returns the token.
+        """
         required_text(worker, "worker")
         lifetime = lease_ms(lease)
         with self.transaction() as db:
@@ -194,6 +225,11 @@ class Board:
             return {**self._task(db, task), "claim": token}
 
     def renew(self, task, claim, lease=300):
+        """Renew task by ID using its current claim token and return the updated task.
+
+        lease is measured in seconds from now. Keep the later of the existing
+        and requested deadlines. An expired or replaced claim raises claim_lost.
+        """
         lifetime = lease_ms(lease)
         with self.transaction() as db:
             self._task(db, task)
@@ -206,6 +242,11 @@ class Board:
             return self._task(db, task)
 
     def note(self, task, text, author="operator", claim=None):
+        """Append text to a task by ID and return the task summary.
+
+        Omit claim to credit author. Supplying a claim token requires a live
+        lease and credits its worker. Use show(task) to read the note history.
+        """
         required_text(text, "text")
         required_text(author, "author")
         with self.transaction() as db:
@@ -223,6 +264,11 @@ class Board:
             return row
 
     def _settle(self, task, claim, state, result):
+        """Finish task by ID using its live claim token and return its updated record.
+
+        state is 'done' or 'failed'. Store result as the outcome, append it to
+        the task history under the worker's name, and release the lease atomically.
+        """
         required_text(result, "result")
         with self.transaction() as db:
             worker = self._task(db, task)["worker"]
@@ -242,6 +288,11 @@ class Board:
         return self._settle(task, claim, "failed", reason)
 
     def reopen(self, task):
+        """Reopen a done or failed task by ID and return it with its result cleared.
+
+        Every direct dependent must still be open. Prior outcomes remain in
+        the task's notes alongside the new entry recording the retry.
+        """
         with self.transaction() as db:
             row = self._task(db, task)
             if row["state"] not in ("done", "failed"):
