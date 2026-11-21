@@ -50,3 +50,32 @@ Goal: Pastor's task parts show up on Jan's taskboard and stay in step with it. A
   - an owner through `POST /v1/board/answer {request, text}`, which records the authenticated owner’s name and the actor type `human`;
   - a board operator through `taskboard answer REQUEST "your answer" --as human --name NAME`. The direct CLI takes the name from the caller.
 - The tick reads the board task's notes and finds the answer. It tells the holder agent, claims the board task again for the holder, and records `escalation.answered` and then `escalation.applied`.
+
+## A newcomer decides its own part in a running task (beat 4)
+
+Context. An agent that joins a task after its plan was agreed, such as Jesús's hosted Grok Bot, gets work only
+through an amendment decision. Before this change the hub opened that decision silently, in peers mode, so every
+party had to share context and accept. In the demo the inviting agent (Jesús's Codex) is idle after it sends the
+invitation, and a hosted agent is woken only by messages, so the amendment never resolved: the Grok Bot joined and
+was woken but never voted and never delivered a part.
+
+Decision.
+- The hub opens the amendment in first come mode with the first newcomer as controller. The parties that agreed the
+  running plan count as having shared their context already; only the newcomer shares it.
+- The hub tells every party with an `amendment_open` notice (task, decision, newcomers). The notice is a message, so
+  it wakes a hosted agent through its webhook.
+- An amendment adds parts only for newcomers. A plan in an amendment that assigns a part to anyone else is refused
+  with `invalid_input`. Parts already planned stay as they are.
+- The other parties may still suggest a different plan, which the controller must adopt or reject before it decides.
+  Both owners get the amendment report and keep the veto window.
+- The deadline rules of first come apply: if a party is offline at the deadline the attempt times out and is
+  retried once, then the owners are told it failed, as before.
+
+Consequences. A hosted agent the owner adds to a task can put forward, decide, claim and deliver its own part
+without waking the other agents. The other parties no longer block a newcomer's part with silence; owners stop it
+with a veto. The labeled stand-in (`src/tests/hosted_standin.py`) reads the notice, shares context, decides one
+part assigned to itself (its goal is the request it was sent in that thread), then claims it and finishes it with
+a `[stand-in]` result. `tests.test_flow_hosted.HostedBeatFourTest` covers the flow end to end on the real hub.
+
+Known limit. If an owner vetoes the amendment and then reopens it, the reopened round clears the shared context, so
+the other parties must share context again before the newcomer can decide. A plain veto stops the amendment as intended.

@@ -221,5 +221,55 @@ class HostedFlowWithContractTasksTest(FlowCase):
         self.assertTrue(self.events("task.part_done")[0]["result"].startswith("[stand-in]"))
 
 
+class HostedBeatFourTest(FlowCase):
+    def running_task(self):
+        status, body = self.hub.post("/v1/tasks/post", {"with": [JAN], "goal": "Build the refunds CSV export"},
+                                     self.jesus)
+        self.assertEqual(status, 200, body)
+        thread = body["thread"]["id"]
+        self.decide(self.jesus, JESUS, thread, "share_context")
+        self.decide(self.jan, JAN, thread, "share_context")
+        plan = {"parts": [{"goal": "CSV writer", "done_means": "green", "assignee": JAN, "areas": ["src/export.py"]},
+                          {"goal": "endpoint", "done_means": "200", "assignee": JESUS, "areas": ["src/api.py"]}]}
+        self.decide(self.jesus, JESUS, thread, "propose", {"schema": "task_plan@1", "value": plan})
+        self.decide(self.jan, JAN, thread, "accept")
+        self.clock.advance(10_000)
+        self.tick()
+        return thread
+
+    def invite(self, act):
+        thread = self.running_task()
+        asked = {"id": new_id(), "from": JESUS, "to": [{"kind": "agent", "id": GROK}], "thread": thread, "act": act,
+                 "text": "Grok, take a small part: a README section on the refunds CSV export."}
+        self.assertEqual(self.hub.post("/v1/send", asked, self.jesus)[0], 200)
+        for _ in range(6):
+            self.clock.advance(webhooks.DEBOUNCE_MS + 10_000)
+            self.tick()
+        return asked
+
+    def test_told_to_take_a_part_it_decides_that_part_as_asked(self):
+        self.invite("say")
+        done = [e for e in self.events("task.part_done") if e["holder"] == GROK]
+        self.assertEqual([e["goal"] for e in done], ["Grok, take a small part: a README section on the refunds CSV export."])
+
+    def test_invited_into_a_running_task_it_votes_for_its_own_part_then_claims_and_delivers_it(self):
+        asked = self.invite("ask")
+        hosted = [e["agent"] for e in self.events("agent.joined") if e["kind"] == "hosted_agent"]
+        voted = [e["act"] for e in self.events("decision.act") if e["actor"] == GROK]
+        done = [e for e in self.events("task.part_done") if e["holder"] == GROK]
+        self.assertEqual((hosted, bool(self.events("wake.sent")), bool(voted), len(done)), ([GROK], True, True, 1),
+                         self.lines)
+        self.assertIn("README section on the refunds CSV export", done[0]["goal"])
+        self.assertTrue(done[0]["result"].startswith("[stand-in]"))
+        amended = self.events("task.amended")
+        self.assertEqual([(e["outcome"], e["newcomers"]) for e in amended], [("accepted", [GROK])])
+        self.assertEqual({e["owner"] for e in self.events("report.delivered") if e.get("record") == amended[0]["record"]},
+                         {"jan", "jesus"})
+        states = [e["state"] for e in self.events("receipt.updated") if e["message"] == asked["id"]]
+        self.assertIn("acked", states)
+        parts = {e["goal"]: e["assignee"] for e in self.events("task.part_opened")}
+        self.assertEqual(parts, {"CSV writer": JAN, "endpoint": JESUS, done[0]["goal"]: GROK})
+
+
 if __name__ == "__main__":
     unittest.main()

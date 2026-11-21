@@ -65,7 +65,7 @@ class WorkPartFlowTest(TaskCase):
         self.assertEqual(self.desk.do(GROK, docs, "step_done", "docs/refunds.md")[1]["holder"], GROK)
         self.assertEqual([d["holder"] for _, _, d in self.desk.events("task.part_done")], [GROK])
 
-    def test_a_party_that_joins_the_running_task_gets_work_only_through_an_amendment_every_party_accepts(self):
+    def test_a_party_that_joins_the_running_task_decides_its_own_part_and_both_owners_are_told(self):
         thread, (endpoint, writer, tests) = self.planned()
         self.desk.claim(JESUS, endpoint)
         self.desk.add(GROK, kind="hosted_agent", reply_s=60)
@@ -74,8 +74,14 @@ class WorkPartFlowTest(TaskCase):
         self.assertEqual(self.hub.post("/v1/send", sent, self.desk.tokens[JESUS])[0], 200)
         self.tick()
         amendment = self.desk.show(thread)["decision"]
-        self.assertEqual((amendment["phase"], amendment["standing"]), ("open", [JESUS, JAN, GROK]))
-        self.desk.agree(thread, split(("docs", "documented", GROK, [])), parties=(JESUS, JAN, GROK), act="amend")
+        self.assertEqual((amendment["phase"], amendment["standing"], amendment["mode"], amendment["controller"]),
+                         ("open", [JESUS, JAN, GROK], "first_come", GROK))
+        for agent in (JESUS, JAN, GROK):
+            self.assertTrue(self.desk.notices(agent, "amendment_open"), agent)
+        self.desk.ok(GROK, "share_context", thread)
+        for_jan = [{"schema": "task_plan@1", "value": split(("docs", "documented", JAN, []))}]
+        self.refused(self.desk.act(GROK, "decide", thread, data=for_jan), 400, "invalid_input")
+        self.desk.ok(GROK, "decide", thread, data=[{"schema": "task_plan@1", "value": split(("docs", "documented", GROK, []))}])
         self.tick(10)
         kinds = [kind for kind, _, d in self.desk.events("report.delivered", "task.amended", "task.part_opened", thread=thread)
                  if kind != "task.part_opened" or d["goal"] == "docs"]

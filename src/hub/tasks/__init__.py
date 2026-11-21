@@ -348,7 +348,9 @@ def _on_decision(tx, event: dict) -> None:
         owner_of = {p: registry.card_of(tx, p)["owner"] for p in task.parties}
         for i, item in enumerate(data.get("data") or []):
             if "parts" in item["value"] or "steps" in item["value"]:
-                rules.planned_from(item["value"], task.parties, owner_of, f"$.data[{i}].value")
+                planned = rules.planned_from(item["value"], task.parties, owner_of, f"$.data[{i}].value")
+                if task.amending:
+                    rules.only_for(planned, rules.newcomers(task), f"$.data[{i}].value")
     elif kind == "decision.made":
         _recorded(tx, task, data)
     elif decisions.record_of(tx, data["id"]) is not None:
@@ -457,9 +459,13 @@ def _offer_amendment(tx, task: Task) -> None:
     joined = rules.newcomers(task)
     if task.stage != rules.WORKING_STAGE or task.decision is not None or not joined:
         return
-    decision = decisions.open_decision(tx, thread=task.id, question=_cut(
-        f"New work for {', '.join(joined)} in task {task.id} ({task.goal}): propose task_plan@1 parts assigned to them "
-        "with amend, and accept to add them. Parts already planned stay as they are.", 1000))
+    question = _cut(
+        f"New work for {', '.join(joined)} in task {task.id} ({task.goal}): {joined[0]} shares its context and decides "
+        "task_plan@1 parts assigned to the newcomers; the other parties may suggest changes, and the owners may veto. "
+        "Parts already planned stay as they are.", 1000)
+    decision = decisions.open_decision(tx, thread=task.id, question=question, mode="first_come", controller=joined[0],
+                                       shared=[p for p in task.parties if p not in joined])
+    _tell(tx, task, task.parties, question, "amendment_open", decision=decision["id"], newcomers=joined)
     log_event("task.amendment_opened", task=task.id, decision=decision["id"], newcomers=joined)
 
 

@@ -132,6 +132,14 @@ def planned_from(value: dict, parties: Sequence[str], owner_of: Mapping[str, str
     return planned
 
 
+def only_for(planned: Sequence[Planned], newcomers: Sequence[str], where: str) -> None:
+    for i, part in enumerate(planned):
+        if part.assignee not in newcomers:
+            raise PastorError("invalid_input", f"{where}.parts[{i}].assignee: an amendment adds parts only for "
+                              f"the newcomers {', '.join(newcomers)}",
+                              "Assign each new part to a newcomer; the parts already planned stay as they are.")
+
+
 def planned_from_record(plan: Sequence[dict], parties: Sequence[str]) -> List[Planned]:
     return [Planned(s["does"], s["does"], tuple(s.get("refs", [])), s["agent"] if s["agent"] in parties else None, ())
             for s in plan]
