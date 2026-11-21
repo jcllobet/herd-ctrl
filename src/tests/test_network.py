@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import tempfile
@@ -5,7 +6,8 @@ import unittest
 import uuid
 from contextlib import closing
 
-from contract.platform import fake_clock
+from contract import SCHEMAS
+from contract.platform import fake_clock, new_id, now_ms
 from hub import network
 from hub.db import MIGRATIONS, open_db, transaction
 from hub.registry import register_agent
@@ -16,7 +18,21 @@ OTHER = "github.com/acme/ledger"
 JESUS = "jesus/claude-code#a1"
 JAN = "jan/claude-code#b1"
 JAN_T3 = "jan/t3-code#b2"
+SECRET = "POST-REMOVAL-SECRET-GOAL"
 DAY_MS = 24 * 60 * 60 * 1000
+
+
+def drain(events):
+    seen = []
+    try:
+        while True:
+            frame = events.next()
+            if "event" in frame:
+                seen.append(frame["event"])
+    except EOFError:
+        return seen, True
+    except OSError:
+        return seen, False
 
 
 class NetworkTest(unittest.TestCase):
@@ -231,6 +247,68 @@ class NetworkTest(unittest.TestCase):
         notices = [m["framed"] for m in self.inbox(jesus)]
         self.assertTrue(any(f"jan cannot read {REPO}" in text for text in notices), notices)
 
+    def test_a_removed_members_open_streams_end_and_nothing_more_reaches_them(self):
+        self.bring_in_jan()
+        jesus, jan = self.agents()
+        with self.hub.stream(self.hub.owner_tokens["jan"], timeout=2.0) as owner, \
+                self.hub.stream(jan, timeout=2.0) as agent:
+            self.assertEqual((owner.next(), agent.next()), ({"ping": True}, {"ping": True}))
+            self.assertEqual(self.remove("jan")[0], 200)
+            status, body = self.hub.post("/v1/tasks", {"text": SECRET}, jesus)
+            self.assertEqual(status, 200, body)
+            streams = {"owner": drain(owner), "agent": drain(agent)}
+        for name, (seen, ended) in streams.items():
+            self.assertTrue(ended, f"jan's {name} stream is still open after his removal")
+            self.assertNotIn(SECRET, json.dumps(seen), f"jan's {name} stream")
+            self.assertNotIn("task.ready", [e["type"] for e in seen], f"jan's {name} stream")
+
+    def test_a_member_who_loses_access_sees_no_more_events_of_that_repository(self):
+        self.bring_in_jan(repos=[REPO, OTHER])
+        jesus = self.hub.register("jesus", JESUS, space=REPO)
+        token = self.hub.owner_tokens["jan"]
+        with self.hub.stream(token, timeout=1.0) as everything, \
+                self.hub.stream(token, space=REPO, timeout=1.0) as payments:
+            self.assertEqual((everything.next(), payments.next()), ({"ping": True}, {"ping": True}))
+            self.assertEqual(self.access("jan", [OTHER])[0], 200)
+            status, body = self.hub.post("/v1/tasks", {"text": SECRET}, jesus)
+            self.assertEqual(status, 200, body)
+            self.hub.register("jesus", "jesus/claude-code#l1", space=OTHER)
+            (all_seen, _), (payments_seen, _) = drain(everything), drain(payments)
+        after = [e for e in all_seen if e["id"] > next(e["id"] for e in all_seen if e["type"] == "network.access"
+                                                         and e["data"]["repos"] == [OTHER])]
+        self.assertEqual([(e["type"], e["space"]) for e in after], [("agent.joined", OTHER)])
+        self.assertNotIn(SECRET, json.dumps(payments_seen))
+        self.assertNotIn("task.ready", [e["type"] for e in payments_seen])
+
+    def test_every_contract_event_type_streams_to_a_reader_and_an_unknown_type_does_not(self):
+        known = SCHEMAS["event@1"]["properties"]["type"]["enum"]
+        with transaction(self.hub.db) as tx:
+            tx.execute("DELETE FROM events")
+            for kind in known + ["made.up"]:
+                for space in (REPO, network.SPACE):
+                    tx.execute("INSERT INTO events(id, space, at_ms, type, actor, thread, data) "
+                               "VALUES (?, ?, 0, ?, 'hub', NULL, ?)",
+                               (new_id(), space, kind, json.dumps({"from": JESUS, "sent_ms": now_ms()})))
+        with self.hub.stream(self.hub.owner_tokens["jesus"], timeout=1.0) as events:
+            seen, _ = drain(events)
+        self.assertEqual(sorted((e["type"], e["space"]) for e in seen),
+                         sorted((kind, network.SPACE if kind.startswith("network.") else REPO) for kind in known))
+
+    def test_only_the_frontend_joins_people_and_sets_their_access(self):
+        self.bring_in_jan()
+        self.assertEqual(self.invite("eve")[0], 200)
+        jan_agent = self.hub.register("jan", JAN, space=REPO)
+        for token in (self.hub.owner_tokens["jesus"], self.hub.owner_tokens["jan"], jan_agent):
+            self.assertEqual(self.hub.post("/v1/network/join", {"login": "eve"}, token)[0], 403)
+            self.assertEqual(self.hub.post("/v1/network/access", {"login": "jan", "repos": ["*"]}, token)[0], 403)
+        self.assertEqual(self.network()["eve"]["state"], "invited")
+        self.assertEqual(self.network()["jan"]["repos"], [REPO])
+
+    def test_the_hubs_own_name_cannot_be_invited(self):
+        status, body = self.invite("hub")
+        self.assertEqual((status, body["error"]), (400, "invalid_input"))
+        self.assertNotIn("hub", self.network())
+
     def test_the_network_lists_members_with_their_agents_and_repositories(self):
         self.bring_in_jan(repos=[OTHER, REPO])
         with transaction(self.hub.db) as tx:
@@ -241,7 +319,6 @@ class NetworkTest(unittest.TestCase):
                                        "agents": [{"handle": JAN, "harness": "claude-code"}], "repos": [OTHER, REPO]})
         self.assertEqual(rows["jesus"]["state"], "member")
         self.assertEqual(rows["jesus"]["repos"], ["*"])
-
 
     def test_an_existing_hub_upgrades_with_its_owners_as_members_who_read_every_repository(self):
         with tempfile.TemporaryDirectory() as folder:

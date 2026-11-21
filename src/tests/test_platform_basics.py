@@ -60,7 +60,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual((config.port, config.owners), (10000, ("ana", "bo")))
 
     def test_a_bad_port_or_owner_name_is_invalid_input(self):
-        for env in ({"PASTOR_PORT": "http"}, {"PASTOR_PORT": "70000"}, {"PASTOR_OWNERS": "Jesús"}, {"PASTOR_OWNERS": ","}):
+        for env in ({"PASTOR_PORT": "http"}, {"PASTOR_PORT": "70000"}, {"PASTOR_OWNERS": "Jesús"}, {"PASTOR_OWNERS": ","},
+                    {"PASTOR_OWNERS": "jesus,hub"}):
             with self.subTest(env=env), self.assertRaises(PastorError) as caught:
                 load_config(env)
             self.assertEqual(caught.exception.code, "invalid_input")
