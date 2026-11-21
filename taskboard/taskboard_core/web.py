@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,8 +16,9 @@ WRITES = {
     "reopen": ("task", "author"),
 }
 STATUS = {"unauthorized": 401, "forbidden": 403, "not_found": 404, "claim_lost": 409, "invalid_state": 409,
-          "upstream_error": 503}
+          "read_only": 405, "upstream_error": 503}
 MAX_BODY = 1024 * 1024
+BOARD_PATH = re.compile(r"api/boards/(0|[1-9][0-9]{0,18})/([a-z]+)")
 
 
 def reply(status, payload, headers=()):
@@ -36,32 +38,42 @@ def redirect(location, headers=()):
 
 
 def static(name):
-    """Return the viewer file for a path below the board prefix, or None for any other path."""
+    """Return the viewer file for name ("" for the page), or None for any other name."""
     if name not in FILES:
         return None
     filename, kind = FILES[name]
     return 200, [("Content-Type", f"{kind}; charset=utf-8"), ("Cache-Control", "no-store")], (UI / filename).read_bytes()
 
 
-def board_api(rest, method, headers, read_body, operation, about):
-    """Answer the viewer's JSON API under a board prefix, or return None for a non-API path.
+def viewer_api(rest, method, headers, read_body, me, open_board):
+    """Answer the viewer's JSON API, or return None for a path outside it.
 
-    rest is the path after the prefix, such as "api/board". operation(name, **params) runs a
-    board operation for the signed-in viewer. about is merged into the snapshot response.
-    read_body(limit) returns at most limit bytes of the request body. Writes must be
+    rest is the request path without its leading slash. me is the payload for GET api/me:
+    the viewer's identity and the repositories they may open, each {"id", "name", "board"}.
+    open_board(id) returns (operation, writable) for a repository in that list, where
+    operation(name, **params) runs one board operation, or raises BoardError. Writes must be
     same-origin JSON, which a cross-site form or script cannot send with the viewer's cookie.
     """
     try:
-        if method == "GET" and rest == "api/board":
-            return reply(200, {**about, "tasks": operation("snapshot")})
-        if method != "POST" or not rest.startswith("api/"):
+        if rest == "api/me" and method == "GET":
+            return reply(200, me)
+        match = BOARD_PATH.fullmatch(rest)
+        if not match:
             return None
-        action = rest.removeprefix("api/")
+        rid, action = int(match[1]), match[2]
+        if method == "GET" and action == "board":
+            operation, _ = open_board(rid)
+            return reply(200, {"tasks": operation("snapshot")})
+        if method != "POST":
+            return None
         origin = headers.get("Origin")
         if not origin or urlsplit(origin).netloc != headers.get("Host"):
             return reply(403, {"error": "forbidden", "message": "cross-origin write refused"})
         if action not in WRITES or headers.get("Content-Type") != "application/json":
             return reply(404, {"error": "not_found", "message": "unknown operation"})
+        operation, writable = open_board(rid)
+        if not writable:
+            raise BoardError("read_only", "this viewer is read-only; use the taskboard CLI")
         size = int(headers.get("Content-Length", "0"))
         if not 0 < size <= MAX_BODY:
             raise ValueError("expected a JSON body up to 1 MiB")

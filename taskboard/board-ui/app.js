@@ -23,6 +23,8 @@ const view = {
   sidebar: true,
   fields: false,
   signature: '',
+  account: null,
+  picking: false,
 }
 
 /** Build an element. Strings and numbers become text nodes, so board text is never parsed as HTML. */
@@ -51,7 +53,8 @@ function route() {
     page: path === 'activity' ? 'activity' : 'tasks',
     state: STATES.includes(params.get('state')) ? params.get('state') : 'open',
     worker: params.get('worker') || '',
-    task: Number(params.get('task')) || null,
+    repo: Number(params.get('repo')) || null,
+    task: params.get('task') || null,
   }
 }
 
@@ -61,12 +64,29 @@ function link(changes) {
   const params = new URLSearchParams()
   if (next.state !== 'open') params.set('state', next.state)
   if (next.worker) params.set('worker', next.worker)
+  if (next.repo) params.set('repo', next.repo)
   if (next.task) params.set('task', next.task)
   const query = params.toString()
   return `#/${next.page}${query ? `?${query}` : ''}`
 }
 
-const byId = () => Object.fromEntries((view.board?.tasks ?? []).map((task) => [task.id, task]))
+const byId = () => Object.fromEntries((view.board?.tasks ?? []).map((task) => [task.key, task]))
+const repoName = (id) => view.account?.repos.find((repo) => repo.id === id)?.name ?? ''
+const shortName = (id) => repoName(id).split('/').pop()
+const filterKey = () => `taskboard.repos.${view.account?.login ?? 'local'}`
+
+/** The repositories the viewer chose to show, defaulting to every one they can open. */
+function chosen() {
+  const all = view.account?.repos ?? []
+  const saved = JSON.parse(localStorage.getItem(filterKey()) || 'null')
+  return Array.isArray(saved) ? all.filter((repo) => saved.includes(repo.id)) : all
+}
+
+function choose(ids) {
+  localStorage.setItem(filterKey(), JSON.stringify(ids))
+  view.raw = null
+  poll()
+}
 
 function unmet(task, tasks) {
   return task.needs.filter((id) => tasks[id]?.state !== 'done')
@@ -113,10 +133,10 @@ function left(until) {
 const Ago = (ms) => h('span', { class: 'time', 'data-at': ms ?? '', title: ms ? new Date(ms).toLocaleString() : '' }, ago(ms))
 const Lease = (until) => h('span', { class: 'lease', 'data-until': until, title: `until ${new Date(until).toLocaleString()}` }, left(until))
 const StateMark = (state) => h('span', { class: `task-state ${state}` }, icon(state === 'canceled' ? 'failed' : state), state)
-const Needs = (ids) => ids.map((id) => h('a', { class: 'need', href: link({ task: id }) }, `#${id}`))
+const Needs = (keys) => keys.map((key) => h('a', { class: 'need', href: link({ task: key }) }, `#${key.split(':')[1]}`))
 
-async function call(action, body) {
-  const response = await fetch(`api/${action}`, {
+async function call(repo, action, body) {
+  const response = await fetch(`api/boards/${repo}/${action}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -127,14 +147,30 @@ async function call(action, body) {
   return payload
 }
 
+async function read(url) {
+  const response = await fetch(url, { cache: 'no-store' })
+  const payload = await response.json()
+  if (response.status === 401 && payload.signin) location.href = payload.signin
+  if (!response.ok) throw new Error(payload.message)
+  return payload
+}
+
+/** Read the viewer's account once, then every chosen repository's board, and merge their tasks. */
 async function poll() {
   try {
-    const response = await fetch('api/board', { cache: 'no-store' })
-    const payload = await response.json()
-    if (!response.ok) throw new Error(payload.message)
+    view.account ??= await read('api/me')
+    const repos = chosen()
+    const boards = await Promise.all(repos.map((repo) => (repo.board ? read(`api/boards/${repo.id}/board`) : { tasks: [] })))
+    const tasks = boards.flatMap((board, index) => board.tasks.map((task) => ({
+      ...task,
+      repo: repos[index].id,
+      key: `${repos[index].id}:${task.id}`,
+      needs: task.needs.map((id) => `${repos[index].id}:${id}`),
+    })))
     view.live = true
     view.error = ''
-    const text = JSON.stringify(payload)
+    const payload = { name: view.account.login ? `@${view.account.login}` : repos[0]?.name ?? 'taskboard', at: view.account.at, readonly: view.account.readonly, tasks }
+    const text = JSON.stringify([payload, repos.map((repo) => repo.id)])
     if (text !== view.raw) {
       view.raw = text
       view.board = payload
@@ -146,6 +182,25 @@ async function poll() {
     if (!view.board) document.getElementById('app').replaceChildren(h('span', { class: 'error' }, `cannot read the board: ${view.error}`))
     else renderHeaderLive()
   }
+}
+
+function Repos(r, tasks) {
+  const all = view.account.repos
+  if (all.length < 2) return null
+  const picked = new Set(chosen().map((repo) => repo.id))
+  const open = (id) => view.board.tasks.filter((task) => task.repo === id && matches(stateOf(task, tasks), 'open')).length
+  const head = h('h2', {}, 'repos', h('button', { class: 'tool', title: 'choose which repos to show', onclick: () => { view.picking = !view.picking; render() } }, view.picking ? 'done' : 'edit'))
+  if (view.picking) {
+    return [head, all.map((repo) => h('label', { class: 'item pick' },
+      h('input', { type: 'checkbox', checked: picked.has(repo.id), onchange: (event) => {
+        const next = all.filter((other) => (other.id === repo.id ? event.target.checked : picked.has(other.id))).map((other) => other.id)
+        choose(next)
+      } }),
+      h('span', { class: 'name', title: repo.name }, repo.name),
+      !repo.board && h('span', { class: 'count' }, 'no board')))]
+  }
+  return [head, chosen().map((repo) => h('a', { class: 'item', href: link({ page: 'tasks', repo: r.repo === repo.id ? null : repo.id, worker: null }), 'aria-current': r.repo === repo.id ? 'page' : null, title: repo.name },
+    h('span', { class: 'name' }, shortName(repo.id)), h('span', { class: 'count' }, repo.board ? open(repo.id) : '–')))]
 }
 
 function Sidebar(r) {
@@ -177,10 +232,13 @@ function Sidebar(r) {
       h('button', { class: 'tool', title: 'hide the sidebar', onclick: () => { view.sidebar = false; render() } }, icon('sidebar'))),
     h('div', { class: 'sidebar-scroll' },
       item(link({ page: 'activity', worker: null }), r.page === 'activity', 'activity'),
-      item(link({ page: 'tasks', worker: null }), r.page === 'tasks' && !r.worker, 'tasks', open),
+      item(link({ page: 'tasks', worker: null, repo: null }), r.page === 'tasks' && !r.worker && !r.repo, 'tasks', open),
+      Repos(r, tasks),
       workers.length > 0 && h('h2', {}, 'workers'),
       workers.map((name) => item(link({ page: 'tasks', worker: name }), r.page === 'tasks' && r.worker === name, `@${name}`))),
-    h('div', { class: 'sidebar-foot' }, view.board.readonly ? h('span', { class: 'whoami' }, 'read-only') : whoami))
+    h('div', { class: 'sidebar-foot' }, view.account.login
+      ? h('div', { class: 'whoami' }, h('span', { class: 'avatar' }, initial(view.account.login)), h('span', { class: 'grow', title: 'read-only viewer' }, view.account.login), h('a', { class: 'tool', href: '/auth/signout', title: 'sign out' }, 'sign out'))
+      : whoami))
 }
 
 function Header(title, meta, extra) {
@@ -203,7 +261,7 @@ function TaskNow(task, state, tasks) {
 
 function TaskRow(task, tasks, current) {
   const state = stateOf(task, tasks)
-  const open = () => { location.hash = link({ task: task.id }) }
+  const open = () => { location.hash = link({ task: task.key }) }
   return h('div', {
     class: 'task-row', role: 'link', tabindex: 0, 'aria-current': current ? 'true' : null,
     onclick: (event) => { if (!event.target.closest('a')) open() },
@@ -213,14 +271,17 @@ function TaskRow(task, tasks, current) {
     h('span', { class: 'task-title' }, h('span', { class: 'faint' }, `#${task.id}`), ' ', firstLine(task.instruction),
       task.notes.length > 1 && h('span', { class: 'label' }, `notes=${task.notes.length}`)),
     h('span', { class: 'task-now' }, TaskNow(task, state, tasks)),
-    h('span', { class: 'task-where' }, task.target ? `@${task.target}` : ''),
+    h('span', { class: 'task-where' }, [view.account.repos.length > 1 && shortName(task.repo), task.target && `@${task.target}`].filter(Boolean).join(' · ')),
     Ago(lastAt(task)))
 }
 
 function TasksPage(r) {
   const tasks = byId()
-  const rows = view.board.tasks.filter((task) => matches(stateOf(task, tasks), r.state) && (!r.worker || task.target === r.worker || task.worker === r.worker))
-  const chip = r.worker && h('span', { class: 'label' }, `worker ${r.worker}`, h('a', { href: link({ worker: null }), title: 'remove' }, '×'))
+  const rows = view.board.tasks.filter((task) => matches(stateOf(task, tasks), r.state) && (!r.repo || task.repo === r.repo) && (!r.worker || task.target === r.worker || task.worker === r.worker))
+  const chip = [
+    r.repo && h('span', { class: 'label' }, `in ${repoName(r.repo)}`, h('a', { href: link({ repo: null }), title: 'remove' }, '×')),
+    r.worker && h('span', { class: 'label' }, `worker ${r.worker}`, h('a', { href: link({ worker: null }), title: 'remove' }, '×')),
+  ]
   return [
     Header('tasks', 'oldest first', h('a', { class: `tool${r.worker ? ' on' : ''}`, href: link({ worker: null }), title: r.worker ? 'clear the worker filter' : 'filter by worker in the sidebar' }, icon('filter'), r.worker && h('span', { class: 'count' }, '1'))),
     h('nav', { class: 'tabs' },
@@ -229,7 +290,7 @@ function TasksPage(r) {
     h('div', { class: 'page' },
       rows.length === 0
         ? h('p', { class: 'empty' }, r.state === 'open' && !r.worker ? 'no open tasks' : 'no tasks match')
-        : h('div', { class: 'task-rows' }, rows.map((task) => TaskRow(task, tasks, r.task === task.id)))),
+        : h('div', { class: 'task-rows' }, rows.map((task) => TaskRow(task, tasks, r.task === task.key)))),
   ]
 }
 
@@ -244,10 +305,10 @@ function ActivityPage(r) {
       entries.length === 0
         ? h('p', { class: 'empty' }, 'nothing has happened yet')
         : entries.map(({ task, note }) =>
-            h('a', { class: 'activity-row', href: link({ task: task.id }), 'aria-current': r.task === task.id ? 'true' : null },
+            h('a', { class: 'activity-row', href: link({ task: task.key }), 'aria-current': r.task === task.key ? 'true' : null },
               Ago(note.at_ms),
               h('span', { class: 'author' }, note.author),
-              h('span', { class: 'text' }, h('span', { class: 'faint' }, `#${task.id} `), note.kind ? h('span', { class: 'kind' }, `[${note.kind}] `) : '', firstLine(note.text))))),
+              h('span', { class: 'text' }, h('span', { class: 'faint' }, `${view.account.repos.length > 1 ? shortName(task.repo) : ''}#${task.id} `), note.kind ? h('span', { class: 'kind' }, `[${note.kind}] `) : '', firstLine(note.text))))),
   ]
 }
 
@@ -305,7 +366,8 @@ const taskComposer = Composer({
   onSend: (instruction, { needs, for: target }) => {
     const ids = needs.split(/[\s,]+/).map((id) => id.replace(/^#/, '')).filter(Boolean).map(Number)
     if (ids.some((id) => !Number.isInteger(id) || id < 1)) throw new Error('needs must list task IDs, such as #5 7')
-    return call('add', { instruction, needs: ids, target: target || null })
+    const repo = route().repo ?? chosen()[0]?.id ?? 0
+    return call(repo, 'add', { instruction, needs: ids, target: target || null })
   },
 })
 
@@ -314,8 +376,8 @@ const replyComposer = Composer({
   submit: 'send',
   onSend: (text) => {
     const task = byId()[route().task]
-    if (task?.state === 'waiting_for_human') return call('answer', { request: task.request.id, text, author: view.me })
-    return call('note', { task: task.id, text, author: view.me })
+    if (task?.state === 'waiting_for_human') return call(task.repo, 'answer', { request: task.request.id, text, author: view.me })
+    return call(task.repo, 'note', { task: task.id, text, author: view.me })
   },
 })
 
@@ -333,11 +395,11 @@ function Pane(task, tasks) {
   textarea.placeholder = task.state === 'waiting_for_human' ? `answer ${task.request.worker}…` : 'reply to thread…'
   replyComposer.querySelector('.send').textContent = task.state === 'waiting_for_human' ? 'answer' : 'send'
   const reopen = !view.board.readonly && (task.state === 'done' || task.state === 'failed') &&
-    h('div', { class: 'card-acts' }, h('button', { class: 'act', title: 'return it to the queue', onclick: () => call('reopen', { task: task.id, author: view.me }).catch((error) => alert(error.message)) }, 'reopen'))
+    h('div', { class: 'card-acts' }, h('button', { class: 'act', title: 'return it to the queue', onclick: () => call(task.repo, 'reopen', { task: task.id, author: view.me }).catch((error) => alert(error.message)) }, 'reopen'))
   return [
     h('header', { class: 'header' },
       h('span', { class: 'title' }, `task #${task.id}`),
-      h('span', { class: 'meta' }, task.target ? `for @${task.target}` : 'shared queue'),
+      h('span', { class: 'meta' }, [view.account.repos.length > 1 && repoName(task.repo), task.target ? `for @${task.target}` : 'shared queue'].filter(Boolean).join(' · ')),
       h('span', { class: 'spacer' }),
       h('a', { class: 'tool', href: link({ task: null }), title: 'close' }, icon('close'))),
     h('div', { class: 'task-card' },
@@ -384,10 +446,10 @@ function render() {
   }
   main.querySelector('.page').scrollTop = pageScroll
   const thread = app.querySelector('.thread')
-  if (thread && (shown.task !== task.id || (atBottom && task.notes.length !== shown.notes))) thread.scrollTop = thread.scrollHeight
+  if (thread && (shown.task !== task.key || (atBottom && task.notes.length !== shown.notes))) thread.scrollTop = thread.scrollHeight
   else if (thread && threadScroll) thread.scrollTop = threadScroll.scrollTop
-  shown = { task: task?.id ?? null, notes: task?.notes.length ?? 0 }
-  if (r.task && !task) app.querySelector('.page').prepend(h('p', { class: 'empty error' }, `task #${r.task} is not on this board`))
+  shown = { task: task?.key ?? null, notes: task?.notes.length ?? 0 }
+  if (r.task && !task) app.querySelector('.page').prepend(h('p', { class: 'empty error' }, `task ${r.task} is not on the shown boards`))
   view.signature = signature()
 }
 

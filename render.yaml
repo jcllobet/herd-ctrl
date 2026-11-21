@@ -23,5 +23,3 @@ services:
         sync: false
       - key: TASKBOARD_CLIENT_SECRET
         sync: false
-      - key: TASKBOARD_VIEWER
-        sync: false

@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import json
 import os
@@ -7,6 +6,7 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing, contextmanager
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from functools import partial
 
@@ -15,17 +15,18 @@ import jwt
 from .github import GitHubApp
 from .remote import ACTIONS
 from .store import Board, BoardError, positive_integer
-from .web import FILES, board_api, redirect, reply, static
+from .web import FILES, failure, redirect, reply, static, viewer_api
 
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 BOARD_PAGE = re.compile(r"/boards/([1-9][0-9]{0,18})(/.*)?")
+COOKIE = "HttpOnly; Secure; SameSite=Lax"
 DEFAULT_JWT_MINUTES = 12 * 60
 
 
 class RepositoryBoards:
     def __init__(self, database, origin, key, github, legacy_repo=None, bridges=None, slack=None,
-                 jwt_minutes=DEFAULT_JWT_MINUTES, viewer=None):
+                 jwt_minutes=DEFAULT_JWT_MINUTES):
         self.database = Path(database).resolve()
         self.directory = self.database.parent / (self.database.name + ".repos")
         self.directory.mkdir(mode=0o700, exist_ok=True)
@@ -37,14 +38,14 @@ class RepositoryBoards:
         self.jwt_seconds = 60 * positive_integer(jwt_minutes, "TASKBOARD_JWT_TTL_MINUTES")
         self.key, self.github = key, github
         self.legacy_repo, self.bridges, self.slack = legacy_repo, bridges or {}, slack or {}
-        if viewer is not None and (":" not in viewer or not viewer.split(":", 1)[1]):
-            raise ValueError("TASKBOARD_VIEWER must be USER:PASSWORD")
-        self.viewer = "Basic " + base64.b64encode(viewer.encode()).decode() if viewer else None
         with self.sessions() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS sessions(
                 hash TEXT PRIMARY KEY, uid INTEGER NOT NULL, repo TEXT NOT NULL, rid INTEGER NOT NULL,
                 name TEXT NOT NULL, kind TEXT NOT NULL, github TEXT NOT NULL, refresh TEXT,
                 expires INTEGER NOT NULL, until INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS viewers(
+                hash TEXT PRIMARY KEY, uid INTEGER NOT NULL, login TEXT NOT NULL,
+                repos TEXT NOT NULL, until INTEGER NOT NULL)""")
 
     @classmethod
     def configured(cls, database):
@@ -54,8 +55,7 @@ class RepositoryBoards:
             return cls(database, env["TASKBOARD_ORIGIN"], env["TASKBOARD_JWT_SECRET"], app,
                        int(env.get("TASKBOARD_LEGACY_REPO_ID", 0)), json.loads(env.get("TASKBOARD_BRIDGES", "{}")),
                        json.loads(env.get("TASKBOARD_REPO_WEBHOOKS", "{}")),
-                       jwt_minutes=int(env.get("TASKBOARD_JWT_TTL_MINUTES", DEFAULT_JWT_MINUTES)),
-                       viewer=env.get("TASKBOARD_VIEWER") or None)
+                       jwt_minutes=int(env.get("TASKBOARD_JWT_TTL_MINUTES", DEFAULT_JWT_MINUTES)))
         except (KeyError, ValueError) as exc:
             raise BoardError("invalid_input", "invalid hosted configuration; check the repository board settings") from exc
 
@@ -158,34 +158,100 @@ class RepositoryBoards:
         return partial(self.operation, rid, self.authorize(rid, token), match[2])
 
     def web(self, method, path, query, headers, read_body):
-        """Serve the read-only browser viewer behind the shared TASKBOARD_VIEWER password.
+        """Serve the browser viewer and its GitHub sign-in, or return None for CLI and worker API paths.
 
-        Return None for API and auth paths, or for every path when no viewer password is set.
-        Only boards that already exist are shown, so a viewer request never creates a database.
+        A person signs in through the GitHub App's web flow. The server keeps their login and the
+        repositories they may use through the App for the JWT lifetime, and the browser holds only
+        a random HttpOnly session cookie. The viewer is read-only and never creates a board.
         """
-        if self.viewer is None:
-            return None
-        if path == "/" and method == "GET":
-            return redirect(f"/boards/{self.legacy_repo}/") if self.legacy_repo else None
+        if method == "GET" and path.lstrip("/") in FILES and path != "/":
+            return static(path.lstrip("/"))
+        if method == "GET" and path == "/auth/callback":
+            return self.web_callback(query, headers)
+        if method == "GET" and path == "/auth/signout":
+            return self.web_signout(headers)
         match = BOARD_PAGE.fullmatch(path)
-        if not match or (match[2] or "").startswith("/v1/"):
+        if method == "GET" and match and not (match[2] or "").startswith("/v1/"):
+            return redirect("/")
+        if path != "/" and not path.startswith("/api/"):
             return None
-        if not secrets.compare_digest(headers.get("Authorization", "").encode(), self.viewer.encode()):
-            return reply(401, {"error": "unauthorized", "message": "sign in to view the board"},
-                         [("WWW-Authenticate", 'Basic realm="taskboard", charset="UTF-8"')])
-        rid = int(match[1])
-        board = self.board(rid)
-        if rid != self.legacy_repo and not Path(board.db).is_file():
-            return reply(404, {"error": "not_found", "message": f"no board for repository {rid}"})
-        if match[2] is None:
-            return redirect(f"/boards/{rid}/")
-        rest = match[2][1:]
-        if method == "GET" and rest in FILES:
-            return static(rest)
-        if method != "GET":
-            return reply(405, {"error": "read_only", "message": "the hosted viewer is read-only; use the taskboard CLI"})
-        about = {"name": f"repo {rid}", "at": self.origin.removeprefix("https://"), "readonly": True}
-        return board_api(rest, method, headers, read_body, lambda name, **params: getattr(board, name)(**params), about)
+        viewer = self.viewer(headers)
+        if path == "/":
+            if method != "GET":
+                return None
+            return static("") if viewer else self.web_login()
+        if viewer is None:
+            return reply(401, {"error": "unauthorized", "message": "sign in again", "signin": "/"})
+        repos = {repo["id"]: repo["name"] for repo in viewer["repos"]}
+        listed = [{"id": rid, "name": name, "board": self.has_board(rid)} for rid, name in repos.items()]
+        me = {"login": viewer["login"], "at": self.origin.removeprefix("https://"), "readonly": True, "repos": listed}
+
+        def open_board(rid):
+            if rid not in repos:
+                raise BoardError("not_found", f"repository {rid} is not available to {viewer['login']}")
+            if not self.has_board(rid):
+                return (lambda name, **params: []), False
+            board = self.board(rid)
+            return (lambda name, **params: getattr(board, name)(**params)), False
+
+        return viewer_api(path[1:], method, headers, read_body, me, open_board)
+
+    def has_board(self, rid):
+        return rid == self.legacy_repo or (self.directory / f"{rid}.sqlite3").is_file()
+
+    @staticmethod
+    def cookie(headers, name):
+        try:
+            morsel = SimpleCookie(headers.get("Cookie", "")).get(name)
+        except CookieError:
+            return ""
+        return morsel.value if morsel else ""
+
+    def viewer(self, headers):
+        """Return the signed-in viewer's login and repositories, or None."""
+        token = self.cookie(headers, "tb_viewer")
+        if not token:
+            return None
+        with self.sessions() as db:
+            row = db.execute("SELECT login, repos FROM viewers WHERE hash=? AND until>?",
+                             (self.digest(token), time.time())).fetchone()
+        return {"login": row["login"], "repos": json.loads(row["repos"])} if row else None
+
+    def web_login(self):
+        nonce = secrets.token_urlsafe(24)
+        location = self.github.authorize_url(self.origin + "/auth/callback", nonce)
+        return redirect(location, [("Set-Cookie", f"tb_state={nonce}; Path=/auth/callback; Max-Age=600; {COOKIE}")])
+
+    def web_callback(self, query, headers):
+        """Finish the GitHub web flow: check the state nonce, read the viewer's repositories, start a session."""
+        state, code = query.get("state", [""])[0], query.get("code", [""])[0]
+        expected = self.cookie(headers, "tb_state")
+        clear = ("Set-Cookie", f"tb_state=; Path=/auth/callback; Max-Age=0; {COOKIE}")
+        try:
+            if not (state and code and expected and secrets.compare_digest(state, expected)):
+                raise BoardError("unauthorized", "sign-in expired or came from another browser; open the board again")
+            token = self.github.exchange(code=code, redirect_uri=self.origin + "/auth/callback")["access_token"]
+            user, repos = self.github.repositories(token)
+        except BoardError as exc:
+            status, extra, body = failure(exc)
+            return status, [*extra, clear], body
+        session = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with self.sessions() as db:
+            db.execute("DELETE FROM viewers WHERE until <= ?", (now,))
+            db.execute("INSERT INTO viewers VALUES (?,?,?,?,?)",
+                       (self.digest(session), user["id"], user["login"], json.dumps(repos), now + self.jwt_seconds))
+        cookie = ("Set-Cookie", f"tb_viewer={session}; Path=/; Max-Age={self.jwt_seconds}; {COOKIE}")
+        return redirect("/", [clear, cookie])
+
+    def web_signout(self, headers):
+        token = self.cookie(headers, "tb_viewer")
+        if token:
+            with self.sessions() as db:
+                db.execute("DELETE FROM viewers WHERE hash=?", (self.digest(token),))
+        body = b'<!doctype html><meta charset="utf-8"><title>taskboard</title><p>Signed out. <a href="/">Sign in again</a></p>'
+        return 200, [("Content-Type", "text/html; charset=utf-8"), ("Cache-Control", "no-store"),
+                     ("Set-Cookie", f"tb_viewer=; Path=/; Max-Age=0; {COOKIE}")], body
 
     def operation(self, rid, principal, action, /, **params):
         if principal["kind"] != "bridge":
