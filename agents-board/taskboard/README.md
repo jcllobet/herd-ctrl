@@ -58,7 +58,7 @@ Board errors can include a `hint` on stderr. A lost lease yields the same recove
 
 ## Host on Render
 
-[Deploy the taskboard Blueprint](https://render.com/deploy?repo=https://github.com/jcllobet/pastor-ai/tree/render-taskboard). Select the workspace that should own the service. For this private repository, grant Render's GitHub integration access to `jcllobet/pastor-ai` if prompted.
+[Deploy the taskboard Blueprint](https://render.com/deploy?repo=https://github.com/jcllobet/pastor-ai). Select the workspace that should own the service. For this private repository, grant Render's GitHub integration access to `jcllobet/pastor-ai` if prompted.
 
 The [Blueprint](../../render.yaml) runs one paid Python instance in Frankfurt with a 1 GB persistent disk. SQLite lives at `/var/data/board.sqlite3`. Render generates `TASKBOARD_TOKEN` when it creates the service.
 
