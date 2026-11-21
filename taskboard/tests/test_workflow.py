@@ -59,6 +59,8 @@ class Workflow(unittest.TestCase):
                              None if name == "note" else "TASKBOARD_CLAIM")
         self.assertIn("serve", commands)
         self.assertIn("commands", commands)
+        actor = next(arg for arg in commands["note"]["arguments"] if arg["name"] == "actor_type")
+        self.assertEqual(set(actor["choices"]), {"agent", "human", "automation"})
 
     def test_multiline_inputs_and_recovery_hints(self):
         task = self.cli("add", "Capture diagnostics")["id"]
@@ -79,7 +81,7 @@ class Workflow(unittest.TestCase):
                                capture_output=True, text=True, timeout=10)
         self.assertEqual(human.returncode, 1)
         self.assertIn(stale["hint"], human.stderr)
-        self.cli("reopen", task)
+        self.cli("reopen", task, "--as", "human")
         self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "B")["claim"]
         self.assertEqual(self.cli("done", task, "--result-file", path)["result"], body)
 
@@ -100,6 +102,69 @@ class Workflow(unittest.TestCase):
         detail = self.cli("show", task)
         self.assertEqual(detail["state"], "running")
         self.assertEqual(len(detail["notes"]), 1)
+
+    def test_note_attribution_is_required_and_claims_supply_the_worker(self):
+        task = self.cli("add", "Track the release")["id"]
+        error = self.cli("note", task, "Missing type", "--name", "ci", error="invalid_input")
+        self.assertIn("--as automation --name", error["hint"])
+        self.cli("note", task, "Missing name", "--as", "automation", error="invalid_input")
+        self.cli("note", task, "Missing name", "--as", "agent", error="invalid_input")
+        self.cli("note", task, "Tests passed", "--as", "automation", "--name", "ci")
+        self.cli("note", task, "Reviewed", "--as", "human")
+        self.cli("note", task, "Checked the diff", "--as", "agent", "--name", "reviewer")
+        self.env["TASKBOARD_CLAIM"] = self.cli("claim", "--worker", "builder")["claim"]
+        self.cli("note", task, "Wrong actor", "--as", "human", error="invalid_input")
+        self.cli("note", task, "Building")
+        self.cli("fail", task, "--reason", "Retry")
+        self.cli("reopen", task, error="invalid_input")
+        self.assertEqual(self.cli("show", task)["state"], "failed")
+        self.cli("reopen", task, "--as", "human", "--name", "Maya")
+        notes = self.cli("show", task)["notes"]
+        self.assertEqual([(n["actor_type"], n["author"]) for n in notes],
+                         [("automation", "ci"), ("human", "operator"), ("agent", "reviewer"),
+                          ("agent", "builder"), ("agent", "builder"), ("agent", "builder"), ("human", "Maya")])
+        self.assertEqual({n["via"] for n in notes}, {"cli"})
+
+    def test_direct_http_rejects_unspecified_and_preserves_pending_questions(self):
+        with self.server() as url:
+            task = self.cli("add", "Publish the release")["id"]
+            claim = self.cli("claim", "--worker", "publisher")["claim"]
+            request = self.cli("ask", task, "Ship now?", "--claim", claim)["request"]["id"]
+
+            def answer(**fields):
+                body = json.dumps({"request": request, "text": "Yes", **fields}).encode()
+                headers = {"Authorization": "Bearer " + self.env["TASKBOARD_TOKEN"],
+                           "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0"}
+                with urlopen(Request(url + "/v1/answer", data=body, headers=headers), timeout=5) as response:
+                    return json.load(response)
+
+            for fields in ({}, {"actor_type": "unspecified"}, {"actor_type": "invalid"}, {"actor_type": "automation"}):
+                with self.assertRaises(HTTPError) as rejected:
+                    answer(**fields)
+                self.assertEqual(rejected.exception.code, 400)
+                rejected.exception.close()
+            self.assertEqual(self.cli("show", task)["request"]["id"], request)
+            self.assertEqual(answer(actor_type="human", author="Maya")["state"], "open")
+            notes = self.cli("show", task)["notes"]
+            self.assertEqual([(n["actor_type"], n["via"]) for n in notes],
+                             [("agent", "cli"), ("agent", "cli"), ("human", "api")])
+
+    def test_claim_by_id_only_touches_the_requested_ready_task(self):
+        first = self.cli("add", "Earlier work")["id"]
+        blocked = self.cli("add", "Depends on earlier work", "--needs", first)["id"]
+        ready = self.cli("add", "Independent work")["id"]
+
+        def claim(task):
+            return self.cli("claim", "--worker", "writer", "--task", task)
+
+        self.assertIsNone(claim(blocked))
+        self.assertIsNone(claim(999))
+        self.cli("claim", "--worker", "writer", "--task", -1, error="invalid_input")
+        self.assertEqual(claim(ready)["id"], ready)
+        self.assertIsNone(claim(ready))
+        self.assertEqual(self.cli("show", first)["notes"], [])
+        self.assertEqual(self.cli("show", blocked)["notes"], [])
+        self.assertEqual(self.cli("claim", "--worker", "next")["id"], first)
 
     def test_twenty_worker_processes_compete(self):
         task = self.cli("add", "Handle checkout")
@@ -158,7 +223,7 @@ class Workflow(unittest.TestCase):
         self.cli("fail", b, "--claim", y["claim"], "--reason", "test failed")
         self.assertIsNone(self.cli("claim", "--worker", "Z"))
         self.assertEqual([p["state"] for p in self.cli("show", child)["needs"]], ["done", "failed"])
-        self.cli("reopen", b)
+        self.cli("reopen", b, "--as", "human")
         retry = self.cli("claim", "--worker", "Y")
         self.cli("done", b, "--claim", retry["claim"], "--result", "fixed")
         self.assertTrue(self.cli("show", child)["ready"])
@@ -220,14 +285,14 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.cli("list", "--waiting")[0]["request"]["id"], request)
         self.cli("renew", task, "--claim", claim, error="claim_lost")
         self.cli("done", task, "--claim", claim, "--result", "late", error="claim_lost")
-        self.cli("note", task, "Just a note.")
+        self.cli("note", task, "Just a note.", "--as", "human")
         independent = self.cli("claim", "--worker", "leo")
         self.assertEqual(independent["instruction"], "Document columns")
         self.assertIsNone(self.cli("claim", "--worker", "other"))
         blocked = self.cli("show", dependent)
         self.assertFalse(blocked["ready"])
         self.assertEqual(blocked["needs"][0]["state"], "waiting_for_human")
-        self.assertEqual(self.cli("answer", request, "Local date.", "--author", "Maya")["state"], "open")
+        self.assertEqual(self.cli("answer", request, "Local date.", "--as", "human", "--author", "Maya")["state"], "open")
         self.assertEqual(self.cli("list", "--waiting"), [])
         again = self.cli("claim", "--worker", "leo")
         self.assertEqual(again["id"], task)
@@ -238,7 +303,7 @@ class Workflow(unittest.TestCase):
         newer = self.cli("ask", task, "Which locale?", "--claim", again["claim"], "--session", "maya")
         self.cli("answer", request, "Old reply", error="invalid_state")
         self.assertEqual(self.cli("show", task)["request"], newer["request"])
-        self.cli("answer", newer["request"]["id"], "Madrid")
+        self.cli("answer", newer["request"]["id"], "Madrid", "--as", "human")
         final = self.cli("claim", "--worker", "maya")
         self.cli("done", task, "--claim", final["claim"], "--result", "Fixed")
         self.assertTrue(self.cli("show", dependent)["ready"])
@@ -265,9 +330,10 @@ class Workflow(unittest.TestCase):
             states = list(pool.map(lambda _: self.cli("show", 2)["needs"][0]["state"], range(6)))
         self.assertEqual(states, ["running"] * 6)
         self.cli("ask", 1, "Continue?", "--claim", token)
-        self.assertEqual(self.cli("show", 1)["notes"][0]["text"], "Existing note")
+        self.assertEqual(self.cli("show", 1)["notes"][0], {"at_ms": 123, "author": "maya",
+                             "text": "Existing note", "actor_type": "unspecified", "via": None})
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 4)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_slack_retries_after_restart(self):
@@ -307,7 +373,7 @@ class Workflow(unittest.TestCase):
             with self.server():
                 self.assertEqual(deliveries.get(timeout=10)[0], body)
                 self.wait_for_delivery(task)
-                self.cli("answer", asked["id"], "Use local dates.")
+                self.cli("answer", asked["id"], "Use local dates.", "--as", "human")
 
     def test_named_session_receives_question_and_answers(self):
         with self.server() as url:
@@ -338,11 +404,14 @@ class Workflow(unittest.TestCase):
                 args, prompt = json.loads(message.read_text())
                 self.assertEqual(args, ["thread", "send", "--", "target-thread", "-"])
                 self.assertIn(f"show {task} --json", prompt)
-                self.assertIn(f"answer {request['id']} --author maya --file -", prompt)
+                self.assertIn(f"answer {request['id']} --as human --via t3 --name maya --file -", prompt)
                 self.assertNotIn(private_question, prompt)
                 self.assertNotIn(self.env["TASKBOARD_TOKEN"], prompt)
-                reopened = self.cli("answer", request["id"], "--author", "maya", "--file", "-", stdin="Yes.")
+                reopened = self.cli("answer", request["id"], "--as", "human", "--via", "t3",
+                                    "--name", "maya", "--file", "-", stdin="Yes.")
                 self.assertEqual(reopened["state"], "open")
+                reply = self.cli("show", task)["notes"][-1]
+                self.assertEqual((reply["actor_type"], reply["author"], reply["via"]), ("human", "maya", "t3"))
             finally:
                 listener.terminate()
                 listener.wait(timeout=5)

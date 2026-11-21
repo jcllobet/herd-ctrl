@@ -89,6 +89,8 @@ REQUESTS = """SELECT r.note_id AS id, n.task_id, n.author AS worker, n.text AS q
               FROM human_requests r JOIN notes n ON n.id = r.note_id
               WHERE r.answer_note_id IS NULL"""
 
+ACTOR_TYPES = ("agent", "human", "automation")
+
 MIGRATIONS = (
     SCHEMA,
     (REQUEST_TABLE, """CREATE INDEX pending_deliveries ON human_requests(destination, next_notify_ms, note_id)
@@ -101,6 +103,12 @@ MIGRATIONS = (
                    WHERE n.task_id = t.id AND r.answer_note_id IS NULL
                ) THEN 'waiting_for_human' ELSE t.state END AS state,
                t.worker, t.deadline_ms, t.result FROM tasks t"""),
+    ("""ALTER TABLE notes ADD COLUMN actor_type TEXT
+        CHECK(actor_type IN ('human','agent','automation'))""",
+     "ALTER TABLE notes ADD COLUMN via TEXT CHECK(via IN ('cli','api','t3'))",
+     """CREATE TRIGGER require_note_actor BEFORE INSERT ON notes WHEN NEW.actor_type IS NULL
+        BEGIN SELECT RAISE(ABORT, 'new notes require an actor type'); END"""),
+
 )
 
 READY = """
@@ -152,9 +160,18 @@ class Board:
             yield db
             db.commit()
 
-    def _note(self, db, task, author, text):
-        return db.execute("INSERT INTO notes(task_id, at_ms, author, text) VALUES (?, ?, ?, ?)",
-                          (task, now_ms(), author, text)).lastrowid
+    def _note(self, db, task, author, text, actor_type, via):
+        """Insert a typed history entry and return its ID inside the caller's transaction."""
+        if actor_type not in ACTOR_TYPES:
+            raise BoardError("invalid_input", "a new note requires an actor type",
+                             "Use --as human, --as agent --name NAME, or --as automation --name NAME.")
+        if author is None and actor_type == "human":
+            author = "operator"
+        required_text(author, "name")
+        if via not in ("cli", "api", "t3"):
+            raise BoardError("invalid_input", "via must be cli, api, or t3")
+        return db.execute("INSERT INTO notes(task_id, at_ms, author, text, actor_type, via) VALUES (?, ?, ?, ?, ?, ?)",
+                          (task, now_ms(), author, text, actor_type, via)).lastrowid
 
     def _public_task(self, db, row):
         task = dict(row)
@@ -217,47 +234,56 @@ class Board:
             )
             return [{**self._public_task(db, row), "ready": bool(row["ready"])} for row in rows]
 
+    def _history(self, db, task):
+        """Read prerequisites and chronological notes within the caller's task snapshot."""
+        needs = [dict(p) for p in db.execute(
+            """SELECT p.id, p.instruction, p.state FROM needs n
+               JOIN board_tasks p ON p.id = n.prerequisite_id WHERE n.task_id = ? ORDER BY p.id""",
+            (task,),
+        )]
+        notes = []
+        for note in db.execute(
+            """SELECT n.at_ms, n.author, n.text, coalesce(n.actor_type, 'unspecified') AS actor_type,
+                      n.via, q.note_id AS question, a.note_id AS answer
+               FROM notes n LEFT JOIN human_requests q ON q.note_id = n.id
+               LEFT JOIN human_requests a ON a.answer_note_id = n.id
+               WHERE n.task_id = ? ORDER BY n.id""", (task,),
+        ):
+            entry = {key: note[key] for key in ("at_ms", "author", "text", "actor_type", "via")}
+            if note["question"] or note["answer"]:
+                entry.update(kind="question" if note["question"] else "answer",
+                             request_id=note["question"] or note["answer"])
+            notes.append(entry)
+        return {"needs": needs, "notes": notes}
+
     def show(self, task):
         """Return one snapshot for task by ID, including readiness, prerequisites
         with their current states, and notes in insertion order.
         """
         with self.transaction(write=False) as db:
             row = self._task(db, task)
-            row["needs"] = [dict(p) for p in db.execute(
-                """SELECT p.id, p.instruction, p.state FROM needs n
-                   JOIN board_tasks p ON p.id = n.prerequisite_id WHERE n.task_id = ? ORDER BY p.id""",
-                (task,),
-            )]
             row["ready"] = bool(db.execute(
                 f"SELECT ({READY}) FROM board_tasks t WHERE t.id = :id", {"id": task, "now": now_ms()}
             ).fetchone()[0])
-            row["notes"] = []
-            for note in db.execute(
-                """SELECT n.at_ms, n.author, n.text, q.note_id AS question, a.note_id AS answer
-                   FROM notes n LEFT JOIN human_requests q ON q.note_id = n.id
-                   LEFT JOIN human_requests a ON a.answer_note_id = n.id
-                   WHERE n.task_id = ? ORDER BY n.id""", (task,),
-            ):
-                entry = {key: note[key] for key in ("at_ms", "author", "text")}
-                if note["question"] or note["answer"]:
-                    entry.update(kind="question" if note["question"] else "answer",
-                                 request_id=note["question"] or note["answer"])
-                row["notes"].append(entry)
-            return row
+            return {**row, **self._history(db, task)}
 
-    def claim(self, worker, lease=300):
-        """Atomically claim the oldest ready task under the supplied worker name.
+    def claim(self, worker, lease=300, via="api", task=None):
+        """Atomically claim one eligible task for the named worker.
 
-        lease is the attempt's lifetime in seconds. Return None for an empty
-        ready queue, otherwise return the task with its fresh claim token and
-        deadline_ms (Unix time in milliseconds). Only this call returns the token.
+        Supply a task ID to claim only that row, or omit it to take the oldest match.
+        lease is the lifetime in seconds. Return None if no task matches, otherwise
+        return the task with its fresh claim token and deadline_ms (Unix milliseconds).
         """
         required_text(worker, "worker")
+        if task is not None:
+            positive_integer(task, "task")
         lifetime = lease_ms(lease)
         with self.transaction() as db:
             now = now_ms()
             row = db.execute(
-                f"SELECT t.id FROM board_tasks t WHERE {READY} ORDER BY t.id LIMIT 1", {"now": now}
+                f"""SELECT t.id FROM board_tasks t WHERE {READY}
+                    AND (:task IS NULL OR t.id = :task)
+                    ORDER BY t.id LIMIT 1""", {"now": now, "task": task}
             ).fetchone()
             if row is None:
                 return None
@@ -267,7 +293,7 @@ class Board:
                 """UPDATE tasks SET state = 'running', worker = ?, claim_hash = ?, deadline_ms = ?
                    WHERE id = ?""", (worker, token_hash(token), now + lifetime, task)
             )
-            self._note(db, task, worker, "Claimed task.")
+            self._note(db, task, worker, "Claimed task.", "agent", via)
             return {**self._task(db, task), "claim": token}
 
     def renew(self, task, claim, lease=300):
@@ -283,19 +309,21 @@ class Board:
                        (now_ms() + lifetime, task))
             return self._task(db, task)
 
-    def note(self, task, text, author="operator", claim=None):
+    def note(self, task, text, author=None, claim=None, actor_type=None, via="api"):
         """Append text to a task by ID and return the task summary.
 
-        Omit claim to credit author. Supplying a claim token requires a live
-        lease and credits its worker. Use show(task) to read the note history.
+        Without a claim, declare actor_type and a name for agents or automation.
+        A live claim credits its worker as the agent. Use show(task) to read the history.
         """
         required_text(text, "text")
-        required_text(author, "author")
         with self.transaction() as db:
             row = self._task(db, task)
             if claim is not None:
                 author = self._claim_owner(db, task, claim)
-            self._note(db, task, author, text)
+                if actor_type not in (None, "agent"):
+                    raise BoardError("invalid_input", "a worker claim identifies an agent")
+                actor_type = "agent"
+            self._note(db, task, author, text, actor_type, via)
             return row
 
     def _release(self, db, task, claim, state, result=None):
@@ -305,20 +333,20 @@ class Board:
                       deadline_ms = NULL WHERE id = ?""", (state, result, task))
         return worker
 
-    def _settle(self, task, claim, state, result):
+    def _settle(self, task, claim, state, result, via):
         required_text(result, "result")
         with self.transaction() as db:
             worker = self._release(db, task, claim, state, result)
-            self._note(db, task, worker, f"{state.capitalize()}: {result}")
+            self._note(db, task, worker, f"{state.capitalize()}: {result}", "agent", via)
             return self._task(db, task)
 
-    def done(self, task, claim, result):
-        return self._settle(task, claim, "done", result)
+    def done(self, task, claim, result, via="api"):
+        return self._settle(task, claim, "done", result, via)
 
-    def fail(self, task, claim, reason):
-        return self._settle(task, claim, "failed", reason)
+    def fail(self, task, claim, reason, via="api"):
+        return self._settle(task, claim, "failed", reason, via)
 
-    def ask(self, task, claim, question, session=None):
+    def ask(self, task, claim, question, session=None, via="api"):
         """Pause a live attempt and return the task with its outstanding request ID.
 
         The question note, notification record, and release of claim are atomic.
@@ -328,11 +356,11 @@ class Board:
         destination = "slack" if session is None else "session:" + required_text(session, "session")
         with self.transaction() as db:
             worker = self._release(db, task, claim, "open")
-            note = self._note(db, task, worker, question)
+            note = self._note(db, task, worker, question, "agent", via)
             db.execute("INSERT INTO human_requests(note_id, destination) VALUES (?, ?)", (note, destination))
             return self._task(db, task)
 
-    def answer(self, request, text, author="operator"):
+    def answer(self, request, text, author=None, actor_type=None, via="api"):
         """Answer a specific pending request and return its newly open task.
 
         request is the question note ID returned by ask. Matching this ID keeps
@@ -340,14 +368,13 @@ class Board:
         """
         positive_integer(request, "request")
         required_text(text, "text")
-        required_text(author, "author")
         with self.transaction() as db:
             row = db.execute(REQUESTS + " AND r.note_id = ?", (request,)).fetchone()
             if row is None:
                 raise BoardError("invalid_state", f"no pending human-input request {request}",
                                  "Run taskboard list --waiting to see outstanding requests.")
             task = row["task_id"]
-            note = self._note(db, task, author, text)
+            note = self._note(db, task, author, text, actor_type, via)
             db.execute("UPDATE human_requests SET answer_note_id = ? WHERE note_id = ?", (note, request))
             return self._task(db, task)
 
@@ -389,7 +416,7 @@ class Board:
             if not updated.rowcount:
                 raise BoardError("invalid_state", "no matching notification delivery")
 
-    def reopen(self, task):
+    def reopen(self, task, author=None, actor_type=None, via="api"):
         """Reopen a done or failed task by ID and return it with its result cleared.
 
         Every direct dependent must still be open. Prior outcomes remain in
@@ -408,5 +435,5 @@ class Board:
                 raise BoardError("invalid_state", f"dependent task {started['id']} has started",
                                  f"Run taskboard show {started['id']} --json to inspect the dependent.")
             db.execute("UPDATE tasks SET state = 'open', result = NULL WHERE id = ?", (task,))
-            self._note(db, task, "operator", "Reopened task.")
+            self._note(db, task, author, "Reopened task.", actor_type, via)
             return self._task(db, task)

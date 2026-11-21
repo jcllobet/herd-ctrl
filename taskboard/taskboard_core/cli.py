@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .discovery import command_catalog
-from .store import Board, BoardError
+from .store import ACTOR_TYPES, Board, BoardError
 
 
 class TaskboardParser(argparse.ArgumentParser):
@@ -49,6 +49,8 @@ def make_parser():
                          help="show tasks awaiting a human answer")
     claim = command("claim", "claim the oldest ready task")
     claim.add_argument("--worker", required=True)
+    claim.add_argument("--task", type=int, default=argparse.SUPPRESS, metavar="ID",
+                       help="claim only this task if it is eligible")
     renew = command("renew", "extend a live lease")
     for sub in (claim, renew):
         sub.add_argument("--lease", type=int, default=300, metavar="SECONDS")
@@ -57,11 +59,11 @@ def make_parser():
     ask.add_argument("--session", help="notify this named AI session (default: board Slack webhook)")
     answer = command("answer", "answer a pending request and return its task to the queue")
     answer.add_argument("request", type=int, metavar="REQUEST_ID", help="request ID from ask or list --waiting")
-    answer.add_argument("--author", default="operator", help="display name for the answer")
+    answer.add_argument("--via", choices=("cli", "t3"), default="cli", help="where the reply was submitted")
     done = command("done", "complete a claimed task")
     fail = command("fail", "record a claimed task failure")
-    for sub in (renew, note, ask, done, fail, command("show", "inspect a task and its notes"),
-                command("reopen", "return a finished task to the queue")):
+    reopen = command("reopen", "return a finished task to the queue")
+    for sub in (renew, note, ask, done, fail, reopen, command("show", "inspect a task and its notes")):
         sub.add_argument("task", type=int, metavar="ID")
     for sub in (renew, note, ask, done, fail):
         sub.set_defaults(requires_claim=sub is not note)
@@ -77,7 +79,11 @@ def make_parser():
             body.add_argument("--" + field)
         body.add_argument(file_flag, dest="input_file", metavar="PATH",
                           help="read UTF-8 text from a local file or use - for stdin")
-    note.add_argument("--author", default="operator", help="display name for an unclaimed note")
+    for sub in (note, answer, reopen):
+        sub.add_argument("--as", dest="actor_type", choices=ACTOR_TYPES, help="required unless using a worker claim")
+        sub.add_argument("--name", "--author", dest="author", help="actor name (required for an unclaimed agent or automation)")
+    for sub in (claim, ask, done, fail, note, reopen):
+        sub.set_defaults(via="cli")
     command("commands", "list commands and their arguments")
     listener = command("listen", "forward a named session's questions to an existing T3 thread")
     listener.add_argument("--session", required=True, help="session name used by ask --session")
@@ -138,7 +144,9 @@ def human_output(value):
         lines.append(f"Needs {display(dependency)}")
     for note in value.get("notes", []):
         kind = f" [{note['kind']} {note['request_id']}]" if "kind" in note else ""
-        lines.append(f"{timestamp(note['at_ms'])}  {note['author']}{kind}: {note['text']}")
+        actor = note.get("actor_type", "unspecified")
+        via = f" via {note['via']}" if note.get("via") else ""
+        lines.append(f"{timestamp(note['at_ms'])}  {note['author']} ({actor}{via}){kind}: {note['text']}")
     return "\n".join(lines)
 
 

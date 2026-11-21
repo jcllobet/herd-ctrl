@@ -39,7 +39,7 @@ unset TASKBOARD_CLAIM
 ./taskboard show 1
 ```
 
-Task 2 is now ready. To report a failure, use `fail ID --reason TEXT` with the current claim. An operator can use `reopen ID` to retry. Notes and previous results stay in the task history. Reopening finished work requires all its direct dependents to be open, so an operator cannot silently invalidate work already underway or finished.
+Task 2 is now ready. To report a failure, use `fail ID --reason TEXT` with the current claim. An operator can use `reopen ID --as human` to retry. Notes and previous results stay in the task history. Reopening finished work requires all its direct dependents to be open, so an operator cannot silently invalidate work already underway or finished.
 
 ## Ask a human
 
@@ -56,18 +56,27 @@ To answer manually, use the **request ID** printed by `ask` or `list --waiting`.
 
 ```sh
 ./taskboard list --waiting
-./taskboard answer 7 "Use the customer's local date." --author Maya
+./taskboard answer 7 "Use the customer's local date." --as human --name Maya
 ```
 
 An unanswered request makes the task `waiting_for_human` and releases its lease. Answering that request makes the task claimable again. The next worker reads the decision with `show ID --json`. The question and answer notes carry the same `request_id`. Ordinary notes have no effect on readiness.
 
 The board stores outstanding requests in SQLite, including when their destination is offline. A sender retries failed deliveries. A crash after sending can cause a duplicate notification. Only the first answer to a request takes effect. While waiting, `show` exposes the destination, attempt count and delivery time in `request`.
 
-Other session hosts can use the authenticated JSON API. Poll `POST /v1/next_notification` with `{"destination":"session:maya"}`. A result of `null` means there is nothing to deliver. Present the question, then send its ID as `request` and the same `destination` to `POST /v1/ack_notification`. Submit the human's `text`, `author` and `request` to `POST /v1/answer`.
+Other session hosts can use the authenticated JSON API. Poll `POST /v1/next_notification` with `{"destination":"session:maya"}`. A result of `null` means there is nothing to deliver. Present the question, then send its ID as `request` and the same `destination` to `POST /v1/ack_notification`. Submit the human's `text`, `author`, `request`, and `actor_type: "human"` to `POST /v1/answer`.
 
 ## Agent CLI
 
 Run `./taskboard commands --json` to discover global options, subcommands, arguments, and required alternatives. The catalog comes from the CLI parser and works offline. For example, the `done` entry exposes the choice between `--result` and `--result-file` and the `TASKBOARD_CLAIM` fallback for `--claim`.
+
+With a live claim, a worker's notes, questions, and outcomes automatically record `agent` and its claimed worker name. In a shell without a task claim, these commands record a manual note and a CI result:
+
+```sh
+./taskboard note 41 "I reproduced it." --as human --name Maya
+./taskboard note 41 "Tests passed." --as automation --name ci
+```
+
+`show ID --json` returns `actor_type`, `author`, and the reported submission channel (`via`) for each note. CLI and direct API writes default to `cli` and `api`, respectively. The T3 relay instructs the session to submit `--as human --via t3` only after receiving the person's reply. Older notes keep their original author and show `unspecified` with no channel. HTTP callers use `actor_type` for `--as` and `author` for `--name`.
 
 For multiline text, choose one input per command. These examples assume the worker has claimed task 41 and set `TASKBOARD_CLAIM`. Use the completion or failure command that matches the outcome.
 
@@ -87,11 +96,12 @@ Board errors can include a `hint` on stderr. A lost lease yields the same recove
 
 ## Worker contract
 
+- `claim --worker NAME --task ID --json` requests one specific task. It returns `null` if the task is unavailable. Other tasks keep their leases and histories.
 - `claim --json` returns one object or `null` when the queue has no eligible work. An idle worker can sleep briefly before polling again. Each live worker should renew before its deadline and use the returned deadline for its next renewal. The default lease is 300 seconds. Accepted durations are 1–86,400 seconds.
 - A process that dies leaves its task available for takeover after the deadline. A new claim gets a fresh token. Renewing, settling, or posting a worker note with an invalid or expired token returns `claim_lost`. Stop processing that attempt. External work that can run twice, such as opening a pull request, needs its own idempotency check.
 - `show ID --json` includes the instruction, state, current lease, result or failure reason, each prerequisite and its state, and chronological notes. Workers can read the previous attempt's notes after takeover. Only the winning claim response contains the token.
 - `list --ready` uses the same eligibility rule as `claim`. The board reports `open`, `running`, `waiting_for_human`, `done`, and `failed`. An expired task can still have state `running` and `ready: true` until a new worker takes it. Every prerequisite must be `done`. Failed prerequisites hold dependent work until retried successfully.
-- `--claim TOKEN` overrides `TASKBOARD_CLAIM`. Worker notes with a claim are attributed to its holder. Operators can append a note without a claim using `--author NAME`. Names identify participants for the log. Access to the local file or shared server token grants board-wide operator access.
+- `--claim TOKEN` overrides `TASKBOARD_CLAIM`. Worker notes with a claim are attributed to its holder. For unclaimed notes, answers, and reopens, declare `--as human`, `--as agent --name NAME`, or `--as automation --name NAME`. Humans can supply a name with `--name` (alias `--author`), otherwise the display name is `operator`. These declarations describe the event; the shared-token board does not verify personal identities. Access to the local file or shared server token grants board-wide operator access.
 - Add `--json` to any task command for one JSON result on stdout. Board errors exit with status 1 and write a JSON object containing `error` and `message` to stderr. To install the command on PATH, use `pip install .` in a virtual environment.
 
 ## Connect to the shared Render board

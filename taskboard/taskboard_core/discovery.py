@@ -20,6 +20,8 @@ def arguments(parser):
         }
         if action.help:
             item["help"] = action.help
+        if action.choices is not None:
+            item["choices"] = list(action.choices)
         if action.default not in (None, argparse.SUPPRESS):
             item["default"] = action.default
         if action.dest == "claim":
