@@ -174,7 +174,7 @@ def tool_hook(harness: str, route: str):
 
 
 def delivered(via: str):
-    return lambda e: e.get("event") == "daemon.delivered" and e.get("via") == via
+    return lambda e: e.get("event") == "receipt.updated" and e.get("state") == "delivered" and e.get("via") == via
 
 
 def waiter(via: str):
