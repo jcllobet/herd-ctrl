@@ -2,9 +2,10 @@ import hashlib
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple, TypeVar
 from urllib.parse import urlsplit
 
+J = TypeVar("J")
 HARNESSES = ("claude-code", "codex")
 MAX_DELIVERIES = 3
 REPEAT_GAP_MS = 2000
@@ -147,10 +148,16 @@ SECRETS = [
 ]
 
 
-def redact(text: str) -> str:
-    for pattern, replacement in SECRETS:
-        text = pattern.sub(replacement, text)
-    return text
+def redact(value: J) -> J:
+    if isinstance(value, str):
+        for pattern, replacement in SECRETS:
+            value = pattern.sub(replacement, value)
+        return value
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    if isinstance(value, dict):
+        return {key: redact(item) for key, item in value.items()}
+    return value
 
 
 def normalize_remote(url: str) -> Optional[str]:

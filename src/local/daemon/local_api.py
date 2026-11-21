@@ -111,7 +111,7 @@ def decide(d, s: Session, args: dict) -> Result:
                 "thread": args["thread"], "act": act, "text": redact(args["text"])}
     if args.get("proposal") is not None:
         schema = "task_plan@1" if "parts" in args["proposal"] else "plan@1"
-        envelope["data"] = [{"schema": schema, "value": parse(schema, args["proposal"])}]
+        envelope["data"] = [{"schema": schema, "value": parse(schema, redact(args["proposal"]))}]
     parse("envelope@1", envelope)
     return _hub(d, s, "/v1/decide", envelope)
 

@@ -382,6 +382,68 @@ class SeamTest(DaemonCase):
             time.sleep(0.3)
         next_act.assert_not_called()
 
+    def test_the_negotiator_reads_the_thread_as_the_session(self):
+        agent = self.agent()
+        decision = {"id": "d_3", "thread": "t_3", "phase": "context", "standing": [agent, "jesus/codex#01a1"]}
+        shown = {"thread": {"id": "t_3", "app": "task", "topic": "refunds CSV export"}, "decision": decision,
+                 "messages": [], "record": None}
+        self.hub.threads["t_3"] = shown
+        with mock.patch("local.negotiator.next_act", return_value=None) as next_act:
+            self.hub.push("decision.opened", decision, thread="t_3")
+            self.hub.wait_for(lambda: next_act.called)
+        self.assertEqual(next_act.call_args[0][1]["thread"], shown)
+        self.assertEqual([(c["agent"], c["body"]) for c in self.hub.called("/v1/threads/show")],
+                         [(agent, {"thread": "t_3"})])
+
+    def test_a_thread_the_hub_fails_to_show_still_gets_the_act(self):
+        agent = self.agent()
+        self.hub.fail["/v1/threads/show"] = 500
+        decision = {"id": "d_4", "thread": "t_4", "phase": "context", "standing": [agent, "jesus/codex#01a1"]}
+        act = {"to": [{"kind": "thread", "id": "t_4"}], "act": "share_context", "thread": "t_4", "text": "Jan's context"}
+        with mock.patch("local.negotiator.next_act", return_value=act) as next_act:
+            self.hub.push("decision.opened", decision, thread="t_4")
+            sent = self.hub.wait_for(lambda: self.hub.called("/v1/decide"))[0]
+        self.assertIsNone(next_act.call_args[0][1].get("thread"))
+        self.assertEqual(sent["body"]["act"], "share_context")
+
+    def test_credentials_inside_an_acts_data_are_redacted_too(self):
+        agent = self.agent()
+        decision = {"id": "d_5", "thread": "t_5", "phase": "resolving", "standing": [agent, "jesus/codex#01a1"]}
+        act = {"to": [{"kind": "thread", "id": "t_5"}], "act": "propose", "thread": "t_5", "text": "Split the export.",
+               "data": [{"schema": "plan@1", "value": {"steps": [
+                   {"step": 1, "agent": agent, "does": "push with token ghp_0123456789abcdefghijABCDEF, VERIFY-2"}]}}]}
+        with mock.patch("local.negotiator.next_act", return_value=act):
+            self.hub.push("decision.act", {**decision, "act": "share_context", "message": "m1", "text": "context"},
+                          actor="jesus/codex#01a1", thread="t_5")
+            sent = self.hub.wait_for(lambda: self.hub.called("/v1/decide"))[0]
+        step = sent["body"]["data"][0]["value"]["steps"][0]
+        self.assertNotIn("ghp_", step["does"])
+        self.assertIn("VERIFY-2", step["does"])
+        self.assertEqual(step["agent"], agent)
+
+    def test_a_proposal_through_pastor_decide_is_redacted_too(self):
+        agent = self.agent()
+        status, _ = self.daemon.local("pastor_decide", {"thread": "t_6", "act": "propose", "text": "plan", "proposal": {
+            "steps": [{"step": 1, "agent": agent, "does": "use sk-ant-api03-0123456789abcdefghij for VERIFY-3"}]}},
+            {"cwd": self.folder.name})
+        self.assertEqual(status, 200)
+        does = self.hub.called("/v1/decide")[0]["body"]["data"][0]["value"]["steps"][0]["does"]
+        self.assertNotIn("sk-ant-api03", does)
+        self.assertIn("VERIFY-3", does)
+
+    def test_a_session_gets_one_more_turn_after_its_own_act(self):
+        agent = self.agent()
+        decision = {"id": "d_7", "thread": "t_7", "phase": "resolving", "mode": "first_come", "controller": agent,
+                    "standing": [agent, "jesus/codex#01a1"]}
+        with mock.patch("local.negotiator.next_act", return_value=None) as next_act:
+            self.hub.push("decision.act", {**decision, "act": "adopt", "message": "m7", "text": "adopted"},
+                          actor=agent, thread="t_7")
+            self.hub.wait_for(lambda: next_act.called)
+            marker = self.send_to(agent, "after the adopt")
+            self.until_queued(marker["id"])
+            time.sleep(0.3)
+        self.assertEqual([c[0][1]["agent"] for c in next_act.call_args_list], [agent])
+
 
 class RealHubTest(unittest.TestCase):
     def test_against_the_real_hub_a_session_registers_and_a_streamed_message_is_delivered(self):
