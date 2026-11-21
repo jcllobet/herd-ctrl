@@ -235,9 +235,8 @@ class RepositoryBoards:
             if not (state and code and expected and secrets.compare_digest(state, expected)):
                 raise BoardError("unauthorized", "sign-in expired or came from another browser; open the board again")
             token = self.github.exchange(code=code, redirect_uri=self.origin + "/auth/callback")["access_token"]
-            user, repos = self.github.repositories(token)
             since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - RECENT_DAYS * 86400))
-            repos = [{"id": r["id"], "name": r["name"]} for r in repos if (r["pushed"] or "") >= since]
+            user, repos = self.github.repositories(token, since)
         except BoardError as exc:
             status, extra, body = failure(exc)
             return status, [*extra, clear], body
