@@ -90,11 +90,13 @@ def task(d, s: Session, args: dict) -> Result:
 def decide(d, s: Session, args: dict) -> Result:
     act, part = args["act"], args.get("part")
     if part and act == "claim":
-        status, body = _hub(d, s, "/v1/tasks/claim", {"part": part})
+        status, body = _hub(d, s, "/v1/tasks/claim", {"part": part, **({"why": redact(args["text"])} if args.get("text") else {})})
         if status == 200 and isinstance(body, dict) and body.get("claim"):
             s.claims[part] = {"claim": body["claim"], "epoch": body.get("epoch", 0)}
             body = {k: v for k, v in body.items() if k != "claim"}
         return status, body
+    if part and act == "handover":
+        return _hub(d, s, "/v1/board/handover", {"part": part, "why": redact(args["text"])})
     if part and act in TASK_ACTS:
         held = s.claims.get(part)
         if held is None:

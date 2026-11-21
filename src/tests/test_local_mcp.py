@@ -162,6 +162,14 @@ class WithDaemonTest(unittest.TestCase):
         self.assertEqual(act, {"part": "p_1", "claim": "clm-secret", "epoch": 1, "act": "step_done",
                                "result": "CSV writer done"})
 
+    def test_a_board_claim_carries_its_reason_and_a_handover_reaches_the_board_route(self):
+        self.session("board")
+        mcp([call(1, "pastor_decide", {"thread": "t_1", "act": "claim", "text": "I wrote it", "part": "p_1"}),
+             call(2, "pastor_decide", {"thread": "t_1", "act": "handover", "text": "Jan fits better", "part": "p_1"})],
+            self.cwd, self.daemon.url)
+        self.assertEqual(self.hub.called("/v1/tasks/claim")[0]["body"], {"part": "p_1", "why": "I wrote it"})
+        self.assertEqual(self.hub.called("/v1/board/handover")[0]["body"], {"part": "p_1", "why": "Jan fits better"})
+
     def test_a_decision_act_carries_its_proposal_as_typed_data(self):
         self.session("dec")
         plan = {"steps": [{"step": 1, "agent": "jan/claude-code#9a1", "does": "switch callers"}]}

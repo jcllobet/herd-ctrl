@@ -7,6 +7,10 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 200
+    },
+    "why": {
+      "type": "string",
+      "maxLength": 4000
     }
   },
   "additionalProperties": false,

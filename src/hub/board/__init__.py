@@ -8,9 +8,10 @@ import urllib.request
 from typing import Callable, Dict, List, Optional
 from urllib.error import HTTPError, URLError
 
-from hub import delivery, registry
+from hub import decisions, delivery, registry, tasks, threads
 from hub.db import transaction
 from hub.events import append
+from hub.tasks import rules
 from contract.platform import PastorError, log_event, new_id, now_ms
 
 LEASE_S = 86400
@@ -164,7 +165,9 @@ def _released(db, board: Board, view: dict, link) -> None:
 
 
 SYNC: Dict[str, Callable] = {
+    "task.part_wanted": _noted(lambda v: f"{v['holder']} wants this: {v['why']}"),
     "task.part_claimed": _claimed,
+    "task.part_handover": _noted(lambda v: v["text"]),
     "task.part_started": _noted(lambda v: f"Started in Pastor by {v.get('holder')}."),
     "task.part_blocked": _noted(lambda v: f"Blocked in Pastor: {v.get('result') or 'no reason given'}"),
     "task.part_cleared": _noted(lambda v: "Unblocked in Pastor."),
@@ -306,17 +309,179 @@ def collect_answers(db, board: Board) -> None:
             _escalation_event(tx, row, "escalation.applied", request=row["board_request"], answer=answer["text"])
 
 
+def max_running() -> int:
+    return int(os.environ.get("PASTOR_BOARD_MAX_RUNNING", "1"))
+
+
+def _room(tx) -> Optional[str]:
+    if os.environ.get("PASTOR_BOARD_SPACE"):
+        return os.environ["PASTOR_BOARD_SPACE"]
+    row = tx.execute("SELECT space FROM agents WHERE role IN ('agent', 'hosted') AND presence <> ? AND space IS NOT NULL "
+                     "ORDER BY presence_ms DESC, id LIMIT 1", (registry.OFFLINE,)).fetchone()
+    return row["space"] if row else None
+
+
+def _live(tx, space: str) -> List[str]:
+    rows = tx.execute("SELECT id FROM agents WHERE space = ? AND role IN ('agent', 'hosted') AND presence <> ? "
+                      "ORDER BY id", (space, registry.OFFLINE))
+    return [row["id"] for row in rows]
+
+
+def _offer_text(view: dict, board_task: int) -> str:
+    return (f"New task on the team taskboard (board task {board_task}), nobody owns it yet: {view['goal']}\n"
+            f"If you want it, claim it and say why: pastor_decide(thread=\"{view['task']}\", act=\"claim\", "
+            f"part=\"{view['id']}\", text=\"why you should take it\"). One owner per task, and you may hold "
+            f"{max_running()} running board task(s) at a time. Finish with act=\"step_done\" and the result as text. "
+            f"If another agent fits it better, or you want a task someone else holds, ask with act=\"handover\" on its "
+            "part and say why.")
+
+
+def _intake_one(tx, item: dict) -> Optional[str]:
+    space = _room(tx)
+    parties = _live(tx, space) if space else []
+    if not parties:
+        return None
+    goal = item["instruction"]
+    first = goal.strip().splitlines()[0].strip() if goal.strip() else f"board task {item['id']}"
+    thread = threads.open_thread(tx, space=space, app="task", topic=tasks._cut(first, 200), opened_by=parties[0],
+                                 parties=parties)["id"]
+    append(tx, space=space, type="task.posted", actor=delivery.HUB, thread=thread,
+           data={"task": thread, "goal": goal, "constraints": "", "posted_by": "taskboard", "parties": parties,
+                 "mode": "first_come", "board_task": item["id"]})
+    planned = [rules.Planned(goal, "Done on the taskboard", (), None, ())]
+    append(tx, space=space, type="task.plan_reported", actor=delivery.HUB, thread=thread,
+           data={"task": thread, "decision": None, "record": None, "decided_by": "taskboard", "provisional": False,
+                 "owners": [], "parties": parties, "board_task": item["id"], "parts": [p.as_json() for p in planned]})
+    (part,) = tasks._open_parts(tx, tasks._task(tx, thread), None, planned, kind="board_offer",
+                                notice=lambda view: _offer_text(view, item["id"]))
+    tx.execute("INSERT INTO board_links(part, board_task) VALUES (?, ?)", (part, item["id"]))
+    tx.execute("INSERT INTO board_intake(board_task, part) VALUES (?, ?)", (item["id"], part))
+    append(tx, space=space, type="board.task_offered", actor=delivery.HUB, thread=thread,
+           data={"board_task": item["id"], "task": thread, "part": part, "goal": goal, "offered_to": parties})
+    return part
+
+
+def intake(db, board: Board) -> None:
+    items = board("list")
+    with transaction(db) as tx:
+        if tx.execute("SELECT 1 FROM board_intake LIMIT 1").fetchone() is None:
+            floor = max([item["id"] for item in items], default=0)
+            tx.execute("INSERT INTO board_intake(board_task, part) VALUES (?, NULL)", (floor,))
+            log_event("board.intake_floor", board_task=floor)
+            return
+        floor = tx.execute("SELECT min(board_task) FROM board_intake").fetchone()[0]
+        known = {r[0] for r in tx.execute("SELECT board_task FROM board_intake UNION SELECT board_task FROM board_links")}
+    for item in items:
+        if item["id"] <= floor or item["id"] in known or item["state"] != "open" or item.get("target"):
+            continue
+        with transaction(db) as tx:
+            part = _intake_one(tx, item)
+        if part:
+            board("note", task=item["id"], text="Pastor offered this task to the agents in the room.", author="pastor",
+                  actor_type="automation")
+            log_event("board.task_offered", board_task=item["id"], part=part)
+
+
+def _intake_part(tx, part: str):
+    return tx.execute("SELECT board_task FROM board_intake WHERE part = ?", (part,)).fetchone()
+
+
+def _one_running(tx, caller, task, row, why: str) -> None:
+    if _intake_part(tx, row["id"]) is None:
+        return
+    held = [r["id"] for r in tx.execute(
+        f"SELECT p.id FROM task_parts p JOIN board_intake i ON i.part = p.id WHERE p.holder = ? AND p.status IN "
+        f"({', '.join('?' * len(rules.HELD))}) AND p.id <> ?", (caller.agent, *rules.HELD, row["id"]))]
+    if len(held) >= max_running():
+        raise PastorError("invalid_state", f"{caller.agent} already holds board task part(s) {', '.join(held)}",
+                          "Finish it with step_done first, or ask another agent to take it over with act=handover.")
+    append(tx, space=task.space, type="task.part_wanted", actor=caller.agent, thread=task.id,
+           data={"id": row["id"], "task": task.id, "holder": caller.agent,
+                 "why": why or "no reason given"})
+
+
+def handover(tx, caller, part: str, why: str) -> dict:
+    task, row = tasks._part(tx, caller, part)
+    if _intake_part(tx, part) is None:
+        raise PastorError("invalid_state", f"part {part} is not a taskboard task", "Handover works on board task parts.")
+    if row["status"] not in rules.HELD:
+        raise PastorError("invalid_state", f"part {part} has no holder", "Claim it instead.")
+    others = [p for p in task.parties if p != caller.agent]
+    if caller.agent == row["holder"]:
+        giver, taker = caller.agent, next((p for p in others if registry.presence_of(tx, p) != registry.OFFLINE), None)
+    else:
+        giver, taker = row["holder"], caller.agent
+    if taker is None or caller.agent not in task.parties:
+        raise PastorError("invalid_state", f"nobody can take over part {part}", "Ask a party of the task.")
+    deciding = taker if caller.agent == giver else giver
+    room = threads.open_thread(tx, space=task.space, app="discuss", topic=tasks._cut(f"Handover: {row['goal']}", 200),
+                               opened_by=caller.agent, parties=[caller.agent, deciding])["id"]
+    question = tasks._cut(f"{caller.agent} asks to move board task part {part} ({row['goal']}) from {giver} to {taker}, "
+                          f"because: {why}. {deciding} agrees with act=decide.", 1000)
+    decision = decisions.open_decision(tx, thread=room, question=question, mode="first_come", controller=deciding,
+                                       shared=[deciding])
+    decisions.act(tx, caller, {"id": new_id(), "from": caller.agent, "to": [{"kind": "thread", "id": room}],
+                               "thread": room, "act": "share_context", "text": f"Why: {why}"})
+    tx.execute("INSERT INTO board_handovers(decision, part, giver, taker, why) VALUES (?, ?, ?, ?, ?)",
+               (decision["id"], part, giver, taker, why))
+    data = {"part": part, "task": task.id, "giver": giver, "taker": taker, "asked_by": caller.agent, "why": why,
+            "thread": room, "decision": decision["id"]}
+    append(tx, space=task.space, type="board.handover_asked", actor=caller.agent, thread=task.id, data=data)
+    append(tx, space=task.space, type="task.part_handover", actor=caller.agent, thread=task.id,
+           data={"id": part, "text": f"{caller.agent} asks to hand this from {giver} to {taker}: {why}"})
+    delivery.notify(tx, thread=room, to=[deciding], data=[{"schema": NOTICE, "value": {"notice": "handover_asked", **data}}],
+                    text=f"{caller.agent} asks to move board task part {part} ({row['goal']}) from {giver} to {taker}. "
+                         f"Why: {why}\nTo agree: pastor_decide(thread=\"{room}\", act=\"decide\", text=\"your reason\"). "
+                         "To refuse, do nothing; the request lapses at its deadline.")
+    return data
+
+
+def _on_handover(tx, event: dict) -> None:
+    if event["type"] != "decision.made":
+        return
+    ask = tx.execute("SELECT * FROM board_handovers WHERE decision = ? AND state = 'asked'",
+                     (event["data"]["decision"],)).fetchone()
+    if ask is None:
+        return
+    row = tasks._row(tx, ask["part"])
+    task = tasks._task(tx, row["task"])
+    moved = row["status"] in rules.HELD and row["holder"] == ask["giver"]
+    tx.execute("UPDATE board_handovers SET state = ? WHERE decision = ?", ("moved" if moved else "stale", ask["decision"]))
+    if not moved:
+        return
+    now = now_ms()
+    tasks._move(tx, task, row, "RELEASE", delivery.HUB, holder=None, claim_hash=None, deadline_ms=None,
+                assignee=ask["taker"], reserved_until_ms=now + rules.reservation_ms(rules.policy(), 0))
+    data = {"part": ask["part"], "giver": ask["giver"], "taker": ask["taker"], "why": ask["why"],
+            "decision": ask["decision"]}
+    append(tx, space=task.space, type="board.handover_agreed", actor=delivery.HUB, thread=task.id,
+           data={"task": task.id, **data})
+    append(tx, space=task.space, type="task.part_handover", actor=delivery.HUB, thread=task.id,
+           data={"id": ask["part"], "text": f"Handover agreed: {ask['giver']} gives this to {ask['taker']}."})
+    tasks._tell(tx, task, [ask["giver"]], f"Handover agreed: stop work on part {ask['part']} ({row['goal']}); "
+                f"{ask['taker']} takes it.", "handover_done", **data)
+    tasks._tell(tx, task, [ask["taker"]], f"Handover agreed: part {ask['part']} ({row['goal']}) is reserved for you. "
+                f"Claim it now: pastor_decide(thread=\"{task.id}\", act=\"claim\", part=\"{ask['part']}\", "
+                "text=\"taking it over\").", "handover_done", **data)
+
+
 def sync(db, board: Optional[Board] = None) -> None:
     try:
         board = board or configured()
         if board is None:
             return
+        intake(db, board)
         push_parts(db, board)
         send_questions(db, board)
         route_requests(db, board)
         collect_answers(db, board)
     except BoardError as exc:
         log_event("board.unreachable", error=str(exc))
+
+
+def _handover_route(ctx, body: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return handover(tx, ctx.caller, body["part"], body["why"])
 
 
 def _ask_route(ctx, body: dict) -> dict:
@@ -342,8 +507,14 @@ def _answer_route(ctx, body: dict) -> dict:
 
 
 ROUTES = [
+    {"method": "POST", "path": "/v1/board/handover", "roles": ("agent", "hosted"), "schema": "board_handover@1",
+     "handler": _handover_route},
     {"method": "POST", "path": "/v1/board/ask", "roles": ("agent", "hosted"), "schema": "board_ask@1",
      "handler": _ask_route},
     {"method": "POST", "path": "/v1/board/answer", "roles": ("owner",), "schema": "board_answer@1",
      "handler": _answer_route},
 ]
+
+
+tasks.claim_rule(_one_running)
+decisions.subscribe("board", _on_handover)
