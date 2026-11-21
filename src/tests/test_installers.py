@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 from local.daemon.client import DEFAULT_PORT as DAEMON_DEFAULT_PORT
-from local.install import HOOKS, MAIN, install_claude, install_codex
+from local.install import HOOKS, MAIN, MSG_COMMAND, install_claude, install_codex
 from contract.platform import PastorError
 
 try:
@@ -177,6 +177,13 @@ class ClaudeInstallTest(Sandbox):
         self.assertEqual(text.count("## Pastor"), 1)
         self.assertIn("## Other\nB\n", text)
         self.assertNotIn("\nC\n", text)
+
+    def test_msg_command_sends_through_the_pastor_mcp_tool(self):
+        self.run_install(install_claude)
+        text = self.text("proj/.claude/commands/msg.md")
+        self.assertEqual(text, MSG_COMMAND)
+        self.assertIn("allowed-tools: mcp__pastor__pastor_send", text)
+        self.assertIn("$ARGUMENTS", text)
 
     def test_a_settings_file_that_is_not_json_is_named_and_nothing_is_written(self):
         path = self.put("proj/.claude/settings.json", "{not json")

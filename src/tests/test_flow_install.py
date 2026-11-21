@@ -79,10 +79,10 @@ class InstallFlow(unittest.TestCase):
         first = self.pastor("install", "claude", "--project", self.jan, "--daemon-port", self.port)
         self.assertIn(f"Your Pastor daemon answers at {self.daemon.url}.", first.stdout)
         installed = snapshot(self.jan)
-        self.assertTrue({".claude/settings.json", ".mcp.json", "CLAUDE.md"} <= set(installed))
+        self.assertTrue({".claude/settings.json", ".mcp.json", "CLAUDE.md", ".claude/commands/msg.md"} <= set(installed))
         again = self.pastor("install", "claude", "--project", self.jan, "--daemon-port", self.port)
         self.assertEqual(snapshot(self.jan), installed)
-        self.assertEqual([line.split()[0] for line in again.stdout.splitlines()[:3]], ["unchanged"] * 3)
+        self.assertEqual([line.split()[0] for line in again.stdout.splitlines()[:4]], ["unchanged"] * 4)
         self.assertEqual(snapshot(self.home), {})
 
         with open(os.path.join(self.jan, ".claude", "settings.json")) as file:
