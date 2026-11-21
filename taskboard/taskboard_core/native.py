@@ -8,12 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from time import sleep
 
-from .store import BoardError, required_text
+from .store import DEFAULT_LEASE_SECONDS, BoardError, required_text
 
 
 COMMANDS = {"pi": ("--print",), "codex": ("exec", "-"), "claude": ("--print", "--output-format", "text")}
 OUTCOMES = {"done": "result", "ask": "question", "fail": "reason"}
-LEASE_SECONDS = 300
 MAX_REPLY_BYTES = 128 * 1024
 
 
@@ -57,7 +56,7 @@ def stop_process(process):
 
 def run_one(operation, agent, command, cwd):
     """Claim one task addressed to agent, run command in cwd, and return the settled task or None if idle."""
-    assignment = operation("claim", worker=agent, addressed_only=True, lease=LEASE_SECONDS, via="cli")
+    assignment = operation("claim", worker=agent, addressed_only=True, lease=DEFAULT_LEASE_SECONDS, via="cli")
     if assignment is None:
         return None
     task = assignment["id"]
@@ -75,10 +74,10 @@ def run_one(operation, agent, command, cwd):
         try:
             while True:
                 try:
-                    code = process.wait(timeout=LEASE_SECONDS / 3)
+                    code = process.wait(timeout=DEFAULT_LEASE_SECONDS / 3)
                     break
                 except subprocess.TimeoutExpired:
-                    operation("renew", **attempt, lease=LEASE_SECONDS)
+                    operation("renew", **attempt, lease=DEFAULT_LEASE_SECONDS)
         finally:
             stop_process(process)
         if code:

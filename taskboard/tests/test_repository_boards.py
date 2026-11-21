@@ -120,7 +120,7 @@ class RepositoryIsolation(unittest.TestCase):
         now = int(time.time())
         for minutes in (15, 360, 720):
             with self.subTest(minutes=minutes), patch.dict("os.environ", env, clear=True):
-                if minutes != 15:
+                if minutes != 720:
                     os.environ["TASKBOARD_JWT_TTL_MINUTES"] = str(minutes)
                 host = RepositoryBoards.configured(self.host.database)
                 host.github = self.host.github
@@ -131,6 +131,24 @@ class RepositoryIsolation(unittest.TestCase):
                     expiry = host.authorize(1, issued["access_token"])["exp"]
                     self.assertEqual(expiry, now + minutes * 60)
                     self.assertEqual(issued["expires"], expiry)
+
+    def test_worker_can_claim_renew_and_finish_during_a_github_outage(self):
+        worker = self.login("jan", "team", name="dev", kind="agent")
+        task = self.call(worker, 1, "add", instruction="work")["id"]
+        outage = BoardError("upstream_error", "GitHub is unavailable")
+        with patch.object(self.host.github, "membership", side_effect=outage) as membership:
+            with patch("taskboard_core.store.now_ms", return_value=0):
+                lease = self.call(worker, 1, "claim", task=task, worker="jan/dev")
+            self.assertEqual(lease["deadline_ms"], 900_000)
+            attempt = {"task": task, "claim": lease["claim"]}
+            with patch("taskboard_core.store.now_ms", return_value=300_000):
+                renewed = self.call(worker, 1, "renew", **attempt)
+                self.assertEqual(renewed["deadline_ms"], 1_200_000)
+                self.assertEqual(self.call(worker, 1, "done", **attempt, result="done")["state"], "done")
+            membership.assert_not_called()
+            with self.assertRaises(BoardError) as denied:
+                post_json(self.base + "/auth/refresh", worker["session"], {})
+            self.assertEqual(denied.exception.code, "upstream_error")
 
     def test_scoped_client_renews_and_revokes_its_own_login(self):
         from taskboard_core import session

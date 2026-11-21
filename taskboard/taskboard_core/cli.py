@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .discovery import command_catalog
 from .native import COMMANDS, work
-from .store import ACTOR_TYPES, Board, BoardError
+from .store import ACTOR_TYPES, DEFAULT_LEASE_SECONDS, Board, BoardError
 
 
 class TaskboardParser(argparse.ArgumentParser):
@@ -60,7 +60,7 @@ def make_parser():
     claim.add_argument("--wake", type=int, default=argparse.SUPPRESS, help="claim only this shepherd wake ID")
     renew = command("renew", "extend a live lease")
     for sub in (claim, renew):
-        sub.add_argument("--lease", type=int, default=300, metavar="SECONDS")
+        sub.add_argument("--lease", type=int, default=DEFAULT_LEASE_SECONDS, metavar="SECONDS")
     note = command("note", "append a progress note")
     ask = command("ask", "release a claimed task and request human input")
     ask.add_argument("--session", help="notify this named AI session (default: board Slack webhook)")

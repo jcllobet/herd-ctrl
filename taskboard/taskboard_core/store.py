@@ -5,6 +5,9 @@ from contextlib import contextmanager
 from hashlib import sha256
 
 
+DEFAULT_LEASE_SECONDS = 15 * 60
+
+
 class BoardError(Exception):
     def __init__(self, code, message, hint=None):
         super().__init__(message)
@@ -309,7 +312,7 @@ class Board:
                 row["wake"] = dict(wake) if wake else None
             return {**row, **self._history(db, task)}
 
-    def claim(self, worker, lease=300, via="api", wake=None, addressed_only=False, task=None):
+    def claim(self, worker, lease=DEFAULT_LEASE_SECONDS, via="api", wake=None, addressed_only=False, task=None):
         """Atomically claim one eligible task for the named worker.
 
         addressed_only skips shared tasks and returns the history needed to start work.
@@ -354,7 +357,7 @@ class Board:
                 assignment.update(self._history(db, task))
             return {**assignment, "claim": token}
 
-    def renew(self, task, claim, lease=300):
+    def renew(self, task, claim, lease=DEFAULT_LEASE_SECONDS):
         """Renew task by ID using its current claim token and return the updated task.
 
         lease is measured in seconds from now. Keep the later of the existing

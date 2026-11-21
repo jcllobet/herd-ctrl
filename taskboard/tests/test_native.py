@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 with patch.object(sys, "path", [str(ROOT), *sys.path]):
-    from taskboard_core.native import run_one
+    from taskboard_core.native import run_one, stop_process
     from taskboard_core.store import Board, BoardError
 
 
@@ -75,8 +75,7 @@ print(json.dumps({"done":"Used UTC"} if "Use UTC." in text else {"ask":"Which ti
             self.assertIn(reason, result["result"])
 
     def test_lost_lease_stops_running_process_and_fences_results(self):
-        exe = self.install("pi", "import os, time\nfrom pathlib import Path\n"
-                           "Path('pid').write_text(str(os.getpid()))\ntime.sleep(30)")
+        exe = self.install("pi", "import time\ntime.sleep(30)")
         task = self.board.add("Wait", target="jan")["id"]
         refreshed = []
 
@@ -86,9 +85,10 @@ print(json.dumps({"done":"Used UTC"} if "Use UTC." in text else {"ask":"Which ti
                 raise BoardError("claim_lost", "claim replaced")
             return getattr(self.board, name)(**args)
 
-        with patch("taskboard_core.native.LEASE_SECONDS", 1), self.assertRaises(BoardError):
-            run_one(operation, "jan", [exe], self.repo)
+        with patch("taskboard_core.native.stop_process", wraps=stop_process) as stop:
+            with patch("taskboard_core.native.DEFAULT_LEASE_SECONDS", 1), self.assertRaises(BoardError):
+                run_one(operation, "jan", [exe], self.repo)
         self.assertEqual(refreshed, [task])
         with self.assertRaises(ProcessLookupError):
-            os.kill(int((self.repo / "pid").read_text()), 0)
+            os.kill(stop.call_args.args[0].pid, 0)
         self.assertIsNone(self.board.show(task)["result"])

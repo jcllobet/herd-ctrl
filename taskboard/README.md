@@ -24,7 +24,7 @@ For a second worker on the same machine, give its shell the same absolute `TASKB
 ./taskboard add "Fix checkout timeout"
 ./taskboard add "Review the checkout fix" --needs 1
 ./taskboard list --ready
-./taskboard claim --worker agent-a --lease 300 --json
+./taskboard claim --worker agent-a --lease 900 --json
 ```
 
 The last command returns the task ID, instruction, worker, secret `claim`, and `deadline_ms` (Unix time in milliseconds). On a new board the fix is task 1. Use the returned ID in an existing board. Save the claim from that response in the worker's environment.
@@ -32,7 +32,7 @@ The last command returns the task ID, instruction, worker, secret `claim`, and `
 ```sh
 export TASKBOARD_CLAIM='<claim from the response>'
 ./taskboard note 1 "Reproduced with a slow payment response."
-./taskboard renew 1 --lease 300
+./taskboard renew 1 --lease 900
 ./taskboard done 1 --result "Fixed in abc123. Checkout test passes."
 unset TASKBOARD_CLAIM
 ./taskboard list --ready
@@ -93,7 +93,7 @@ taskboard add "Read the test instructions and identify the fastest smoke test" -
 
 Each native worker handles one task at a time. It uses `claim --worker jan-dev --addressed-only` to acquire its oldest ready assignment and read the task history in one transaction. It can start as soon as a task is ready. Use `--once` for cron or a smoke test: it returns immediately if there is no matching task and exits with status 1 if the task fails. An ordinary `claim --worker jan-dev` can also take shared work.
 
-The launcher supplies the claimed task, prerequisites, and notes on stdin, then renews the five-minute lease while the process runs. The claim note identifies which worker took the task. Native launchers do not acknowledge T3 delivery. The CLI uses its local credentials and tool permissions. The launcher removes taskboard board settings from the child environment. A task's final JSON reply determines the board action:
+The launcher supplies the claimed task, prerequisites, and notes on stdin, then renews the 15-minute lease every 5 minutes while the process runs. The claim note identifies which worker took the task. Native launchers do not acknowledge T3 delivery. The CLI uses its local credentials and tool permissions. The launcher removes taskboard board settings from the child environment. A task's final JSON reply determines the board action:
 
 | Final reply | Effect |
 | --- | --- |
@@ -167,7 +167,7 @@ Board errors can include a `hint` on stderr. A lost lease yields the same recove
 ## Worker contract
 
 - `claim --worker NAME --task ID --json` requests one specific task. It returns `null` if the task is unavailable. Other tasks keep their leases and histories.
-- `claim --json` returns one object or `null` when the queue has no eligible work. An idle worker can sleep briefly before polling again. Each live worker should renew before its deadline and use the returned deadline for its next renewal. The default lease is 300 seconds. Accepted durations are 1–86,400 seconds.
+- `claim --json` returns one object or `null` when the queue has no eligible work. An idle worker can sleep briefly before polling again. Each live worker should renew before its deadline and use the returned deadline for its next renewal. The default lease is 900 seconds (15 minutes). Accepted durations are 1–86,400 seconds.
 - A process that dies leaves its task available for takeover after the deadline. A new claim gets a fresh token. Renewing, settling, or posting a worker note with an invalid or expired token returns `claim_lost`. Stop processing that attempt. External work that can run twice, such as opening a pull request, needs its own idempotency check.
 - `show ID --json` includes the instruction, state, current lease, result or failure reason, each prerequisite and its state, and chronological notes. Workers can read the previous attempt's notes after takeover. Only the winning claim response contains the token.
 - `list --ready` shows readiness across all workers. A claim also checks that an addressed task belongs to the requesting worker. The board reports `open`, `running`, `waiting_for_human`, `done`, and `failed`. An expired task can still have state `running` and `ready: true` until a new worker takes it. Every prerequisite must be `done`. Failed prerequisites hold dependent work until retried successfully.
@@ -192,13 +192,13 @@ export TASKBOARD_SESSION_FILE="$HOME/.config/taskboard/pastor-agent.json"
 ./taskboard work --agent jcllobet/dev --runtime codex --cwd /path/to/pastor-ai
 ```
 
-Replace `jcllobet` with the login of the person running the worker. Repeat with a different session file for a second repo. An explicit `--db` selects a local board. The CLI renews its JWT automatically through the session. The server rechecks GitHub access at renewal. Sessions last up to 30 days. Run `./taskboard logout` with the same session file to revoke renewal. Already-issued JWTs remain valid until their signed expiry.
+Replace `jcllobet` with the login of the person running the worker. Repeat with a different session file for a second repo. An explicit `--db` selects a local board. The taskboard service on Render checks GitHub repository access at login and at JWT renewal, then signs a JWT for that repository. Board operations, including task lease renewals, verify the JWT locally. During a GitHub outage, workers can keep using a cached JWT until the CLI needs to refresh it (within 30 seconds of expiry). New logins and JWT renewals need GitHub. Sessions last up to 30 days. Run `./taskboard logout` with the same session file to revoke renewal. Already-issued JWTs remain valid until their signed expiry.
 
 The hosted API accepts `Authorization: Bearer <JWT>` at `/boards/<numeric repo ID>/v1/<action>`. A worker still needs its task claim for updates. Each board has a separate SQLite file, including its requests, wakes and notes. New hosted notes record the authenticated GitHub user ID alongside the author. Native worker and human sessions have separate actor identities.
 
 ## Manage the Render deployment
 
-Set `TASKBOARD_JWT_TTL_MINUTES` on Render to choose how long each newly issued JWT lasts. The default is 15 minutes. Use `360` for 6 hours or `720` for 12 hours, then restart the service. A removed collaborator may retain access for the remaining lifetime of an issued token.
+Set `TASKBOARD_JWT_TTL_MINUTES` on Render to choose how long each newly issued JWT lasts. The default is 12 hours. Set it to `360` for 6 hours or `15` for 15 minutes, then restart the service. A removed collaborator may retain access for the remaining lifetime of an issued token.
 
 Enable **Device Flow** in the GitHub App settings. Configure `TASKBOARD_CLIENT_ID` and `TASKBOARD_CLIENT_SECRET` from that app on Render. The default app slug is `herd-ctrl`. Configure another slug with `TASKBOARD_APP_SLUG`. Keep the app’s expiring user tokens enabled. The server holds GitHub App user credentials on its private persistent disk. The client keeps only board credentials in its owner-readable session file.
 
@@ -223,7 +223,7 @@ export TASKBOARD_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsaf
 ./taskboard --db /absolute/path/board.sqlite3 serve --port 8100
 ```
 
-For this single-board self-hosted mode, give each trusted worker the same `TASKBOARD_TOKEN` through its environment. With the tunnel or proxy in place, set `TASKBOARD_URL` to its base URL. The CLI then sends the same commands over HTTP. An explicit global `--db PATH` selects a local file. Direct HTTP clients can POST a JSON object to `/v1/<command>` with `Authorization: Bearer <board token>`. For example, POST `{"worker":"agent-b","lease":300}` to `/v1/claim`. The returned task claim authorizes later worker operations on that task. HTTP 409 with `claim_lost` signals an expired or replaced claim.
+For this single-board self-hosted mode, give each trusted worker the same `TASKBOARD_TOKEN` through its environment. With the tunnel or proxy in place, set `TASKBOARD_URL` to its base URL. The CLI then sends the same commands over HTTP. An explicit global `--db PATH` selects a local file. Direct HTTP clients can POST a JSON object to `/v1/<command>` with `Authorization: Bearer <board token>`. For example, POST `{"worker":"agent-b","lease":900}` to `/v1/claim`. The returned task claim authorizes later worker operations on that task. HTTP 409 with `claim_lost` signals an expired or replaced claim.
 
 ## Implementation and verification
 
