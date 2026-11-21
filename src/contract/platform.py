@@ -86,7 +86,7 @@ class Config(NamedTuple):
     owners: Tuple[str, ...]
 
 
-OWNER_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+OWNER_NAME = re.compile(r"^(?!hub$)[a-z0-9][a-z0-9_-]{0,31}$")
 
 
 def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
@@ -98,7 +98,8 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
     owners = tuple(name.strip() for name in env.get("PASTOR_OWNERS", "jesus,jan").split(",") if name.strip())
     bad = [name for name in owners if not OWNER_NAME.match(name)]
     if bad or not owners:
-        raise PastorError("invalid_input", f"owner names must be lowercase letters, digits, - or _: {bad}",
+        raise PastorError("invalid_input",
+                          f"owner names must be lowercase letters, digits, - or _, other than hub: {bad}",
                           "Set PASTOR_OWNERS to a comma-separated list such as jesus,jan.")
     return Config(
         home=env.get("PASTOR_HOME") or os.path.join(os.path.expanduser("~"), ".pastor"),

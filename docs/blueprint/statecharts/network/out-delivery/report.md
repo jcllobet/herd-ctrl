@@ -1,7 +1,7 @@
 # Network
 
-TLC reached 38 states and 92 steps. The chart draws 9 states and 12 arrows.
-The chart does not draw 9 steps that stay in one chart state.
+TLC reached 108 states and 408 steps. The chart draws 13 states and 20 arrows.
+The chart does not draw 42 steps that stay in one chart state.
 
 ## Rules that hold
-OnlyMembersReachAgents, OutsidersNeverJoin, AgentsOnlyUnderMembers, NoDeadlock
+OnlyMembersReachAgents, OnlyReadersSeeRepositoryEvents, OutsidersNeverJoin, AgentsOnlyUnderMembers, NoDeadlock

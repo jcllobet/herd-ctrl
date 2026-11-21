@@ -204,11 +204,11 @@ class _Handler(BaseHTTPRequestHandler):
         return 200
 
     def _authenticate(self):
-        scheme, _, token = self.headers.get("Authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not token.strip():
+        token = _bearer(self.headers)
+        if not token:
             raise PastorError("unauthorized", "missing bearer token", "Send the header Authorization: Bearer <token>.")
         with transaction(self.server.db, write=False) as tx:
-            caller = registry.authenticate(tx, token.strip())
+            caller = registry.authenticate(tx, token)
             member = caller is not None and network.member_of(tx, caller.owner)
         if caller is None:
             raise PastorError("unauthorized", "unknown token", "Use a token from pastor serve "
@@ -246,6 +246,11 @@ class _Handler(BaseHTTPRequestHandler):
         return status
 
 
+def _bearer(headers) -> str:
+    scheme, _, token = headers.get("Authorization", "").partition(" ")
+    return token.strip() if scheme.lower() == "bearer" else ""
+
+
 def _events(ctx: Context, request: _Handler) -> None:
     space = ctx.query.get("space")
     if ctx.caller.space is not None:
@@ -259,12 +264,17 @@ def _events(ctx: Context, request: _Handler) -> None:
     request.send_header("X-Accel-Buffering", "no")
     request.end_headers()
     request.wfile.write(PING)
-    server = request.server
-    for event in events.stream(ctx.db, space, request.headers.get("Last-Event-ID"), server.ping_s, server.stop):
+    server, token = request.server, _bearer(request.headers)
+
+    def visible(tx, batch: List[dict]) -> Optional[List[dict]]:
+        if registry.authenticate(tx, token) != ctx.caller:
+            return None
+        return [event for event in batch if delivery.may_stream(tx, ctx.caller, event)]
+
+    for event in events.stream(ctx.db, space, request.headers.get("Last-Event-ID"), server.ping_s, server.stop,
+                               visible):
         if event is None:
             request.wfile.write(PING)
-        elif not delivery.may_stream(ctx.db, ctx.caller, event):
-            continue
         else:
             request.wfile.write(f"id: {event['id']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n".encode())
 

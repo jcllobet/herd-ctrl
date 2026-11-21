@@ -1628,6 +1628,10 @@
    ],
    "edge_cases": [
     {
+     "condition": "the removed person has an event stream open, with an owner or an agent token",
+     "expected": "the hub ends the stream before it sends any later event; the stream checks the token and the reader's access to each event's repository at every batch"
+    },
+    {
      "condition": "a removed member's agent holds a task",
      "expected": "its tokens are revoked, so the lease lapses at its deadline and the task returns to ready (not cancelled at once yet)"
     },

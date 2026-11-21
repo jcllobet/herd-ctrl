@@ -135,13 +135,13 @@ Section: hub. 3 files, 459 lines. follows the Board event log with a cursor and 
 - `src/hub/board/__init__.py`: `*` (3)
 
 Used by: [Hub API](#c-hub-api) (1), [Hub MCP](#c-hub-mcp) (1), [Watcher](#c-watcher) (1).
-Depends on: [Contract](#c-contract), [Trust network](#c-network), [Delivery](#c-delivery), [Board link](#c-boardlink), [Hub database](#c-db), [Presence and routes](#c-presence), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Board link](#c-boardlink), [Hub database](#c-db), [Presence and routes](#c-presence), [Hub events](#c-events).
 Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 3), [One thread per task on every surface](#f-f-task-thread) (step 2), [Claim a task and control it](#f-f-task-claim) (step 1, 2, 3, 5, 6), [Redeliver unclaimed wakes](#f-f-watcher) (step 4, 6), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 4, 5), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 4, 5), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1), [Ask another person's agent without interrupting it](#f-f-ask) (step 1).
 
 <a id="c-delivery"></a>
 ### Delivery
 
-Section: hub. 3 files, 694 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
+Section: hub. 3 files, 704 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
 
 **Planned contract:** `deliver`, `mark`, `inbox_for`, `expire_due`.
 **Entry** (the only files other components may import): `src/hub/delivery/__init__.py`.
@@ -150,7 +150,7 @@ Section: hub. 3 files, 694 lines. receipts per recipient, person routing, waitin
 - `src/hub/delivery/__init__.py`: `*` (7)
 
 Used by: [Board follower](#c-follower) (2), [Hub API](#c-hub-api) (1), [Edit clashes](#c-conflicts) (1), [Negotiation](#c-decisions) (1), [Hub MCP](#c-hub-mcp) (1), [Owner reports](#c-reports) (1), [Hosted wake](#c-webhooks) (1).
-Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events), [Board link](#c-boardlink).
+Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Trust network](#c-network), [Hub database](#c-db), [Hub events](#c-events), [Board link](#c-boardlink).
 Flows through it: [One thread per task on every surface](#f-f-task-thread) (step 3), [Remove a member](#f-f-remove) (step 2), [Claim a wake by its id](#f-m-wake-claim) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 4, 9), [Message a person: their agent first, then the person](#f-f-person-route) (step 3, 4), [Wake a hosted agent](#f-f-hosted-wake) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 3), [Wake an idle or closed session through its harness](#f-f-wake) (step 7), [Redeliver unclaimed wakes](#f-f-watcher) (step 3), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 4).
 
 <a id="c-conflicts"></a>
@@ -164,7 +164,7 @@ Section: hub. 2 files, 203 lines. turns two overlapping intents into a coordinat
 - `src/hub/conflicts/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Negotiation](#c-decisions), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events), [Contract](#c-contract).
+Depends on: [Delivery](#c-delivery), [Negotiation](#c-decisions), [Hub database](#c-db), [Hub events](#c-events), [Contract](#c-contract).
 Flows through it: [Detect that two agents will touch the same file](#f-f-file-intent) (step 4), [Agents settle a shared file between themselves](#f-f-coordinate) (step 1, 3, 4).
 
 <a id="c-intents"></a>
@@ -196,7 +196,7 @@ Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 2).
 <a id="c-hub-api"></a>
 ### Hub API
 
-Section: hub. 1 files, 231 lines. REST under /v1, SSE, auth, the 1 s tick
+Section: hub. 1 files, 237 lines. REST under /v1, SSE, auth, the 1 s tick
 
 **Planned contract:** `serve`.
 **Entry** (the only files other components may import): `src/hub/api/__init__.py`.
@@ -204,7 +204,7 @@ Section: hub. 1 files, 231 lines. REST under /v1, SSE, auth, the 1 s tick
 - `src/hub/api/__init__.py`: `create_server` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Trust network](#c-network), [Hub events](#c-events), [Watcher](#c-watcher), [Negotiation](#c-decisions), [Owner reports](#c-reports), [Hub MCP](#c-hub-mcp), [Hosted wake](#c-webhooks), [Presence and routes](#c-presence), [Edit clashes](#c-conflicts), [Board follower](#c-follower), [Delivery](#c-delivery).
+Depends on: [Contract](#c-contract), [Negotiation](#c-decisions), [Hosted wake](#c-webhooks), [Edit clashes](#c-conflicts), [Presence and routes](#c-presence), [Owner reports](#c-reports), [Hub events](#c-events), [Hub MCP](#c-hub-mcp), [Trust network](#c-network), [Board follower](#c-follower), [Watcher](#c-watcher), [Delivery](#c-delivery).
 Flows through it: [Identify the caller](#f-m-identity) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 1).
 
 <a id="c-hub-mcp"></a>
@@ -239,7 +239,7 @@ Flows through it: [Follow the Board event log](#f-m-follow) (step 4).
 <a id="c-events"></a>
 ### Hub events
 
-Section: hub. 1 files, 74 lines. the hub's own event log and SSE fan-out to daemons
+Section: hub. 1 files, 77 lines. the hub's own event log and SSE fan-out to daemons
 
 **Planned contract:** `emit`, `stream`.
 **Entry** (the only files other components may import): `src/hub/events/__init__.py`.
@@ -276,7 +276,7 @@ Section: hub. 1 files, 102 lines. writes each owner's report from a decision rec
 - `src/hub/reports/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Negotiation](#c-decisions), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Negotiation](#c-decisions), [Presence and routes](#c-presence), [Hub events](#c-events).
 Flows through it: [Owner report after a decision](#f-f-owner-report) (step 2).
 
 <a id="c-judge"></a>
@@ -309,7 +309,7 @@ Flows through it: [Join the company's trust network](#f-f-join) (step 4), [Ident
 <a id="c-network"></a>
 ### Trust network
 
-Section: hub. 2 files, 180 lines. who belongs to the company's network, their agents, and which repositories each person can read
+Section: hub. 2 files, 182 lines. who belongs to the company's network, their agents, and which repositories each person can read
 
 **Planned contract:** `invite`, `join`, `remove`, `member_of`, `can_read`, `owner_of`.
 **Entry** (the only files other components may import): `src/hub/network/__init__.py`.
@@ -447,7 +447,7 @@ Flows through it: –.
 <a id="c-boardlink"></a>
 ### Board link
 
-Section: protocol. 1 files, 145 lines. the only client of Board's protocol: post, read, events, tasks, mentions
+Section: protocol. 1 files, 143 lines. the only client of Board's protocol: post, read, events, tasks, mentions
 
 **Planned contract:** `encode_mention`, `decode_mentions`, `Board`, `BoardError`, `block`, `blocks_of`.
 **Entry** (the only files other components may import): `src/boardlink/__init__.py`.
@@ -462,7 +462,7 @@ Flows through it: [Reach Board through one client](#f-m-board-access) (step 1, 2
 <a id="c-contract"></a>
 ### Contract
 
-Section: protocol. 6 files, 419 lines. the JSON schemas, types and fixtures every side builds against, plus the mock hub
+Section: protocol. 6 files, 420 lines. the JSON schemas, types and fixtures every side builds against, plus the mock hub
 
 **Planned contract:** `validate`, `PastorError`, `check_work_record`, `diff_sha256`, `SCHEMA`, `BLOCK_SCHEMA`.
 **Entry** (the only files other components may import): `src/contract/__init__.py`.
@@ -1310,6 +1310,7 @@ sequenceDiagram
 - Step 1: the last member cannot be removed: 409
 
 **Edge cases:**
+- the removed person has an event stream open, with an owner or an agent token → the hub ends the stream before it sends any later event; the stream checks the token and the reader's access to each event's repository at every batch
 - a removed member's agent holds a task → its tokens are revoked, so the lease lapses at its deadline and the task returns to ready (not cancelled at once yet)
 - the removed person is invited again and rejoins → a message they sent before the removal is still dropped; new messages are delivered
 

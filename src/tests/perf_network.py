@@ -13,12 +13,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("PASTOR_LOG", "off")
 
 from contract.platform import now_ms
-from hub import delivery, network, registry
+from hub import delivery, events, network, registry
 from hub.api import create_server
 from hub.db import open_db, transaction
 from hub.registry import register_agent
 
-MEMBERS, REPOS, BUDGET_MS = 50, 200, 5.0
+MEMBERS, REPOS, BUDGET_MS, STREAMS = 50, 200, 5.0, 20
 REPO = "github.com/perf/repo0"
 SENDER, RECIPIENT = "m0/claude-code#perf", "m1/claude-code#perf"
 
@@ -28,8 +28,8 @@ def pct(samples, q):
     return ordered[max(0, -(-len(ordered) * q // 100) - 1)]
 
 
-def free_port():
-    for port in range(8810, 8815):
+def free_port(ports):
+    for port in ports:
         with socket.socket() as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
@@ -37,7 +37,7 @@ def free_port():
                 return port
             except OSError:
                 continue
-    raise SystemExit("FAIL setup: no free port in 8810-8814")
+    raise SystemExit(f"FAIL setup: no free port in {ports[0]}-{ports[-1]}")
 
 
 def post(url, path, body, token):
@@ -52,15 +52,17 @@ def post(url, path, body, token):
 
 
 def seed(db):
+    owners = []
     with transaction(db) as tx:
         for i in range(MEMBERS):
             login = f"m{i}"
-            register_agent(tx, {"agent": login, "owner": login, "kind": "human"}, "owner")
+            owners.append(register_agent(tx, {"agent": login, "owner": login, "kind": "human"}, "owner"))
             network.found(tx, login)
             repos = [f"github.com/perf/repo{(i + r) % (REPOS * 2)}" for r in range(REPOS)]
             network.set_repos(tx, login, repos + [REPO], "perf")
-        return [register_agent(tx, {"agent": agent, "owner": agent.split("/")[0], "space": REPO,
-                                    "kind": "local_harness"}, "agent") for agent in (SENDER, RECIPIENT)]
+        agents = [register_agent(tx, {"agent": agent, "owner": agent.split("/")[0], "space": REPO,
+                                      "kind": "local_harness"}, "agent") for agent in (SENDER, RECIPIENT)]
+    return agents, owners
 
 
 def check_only(db, rounds):
@@ -77,18 +79,87 @@ def stream_check(db, rounds):
     caller = registry.Caller(RECIPIENT, "m1", "agent", REPO)
     event = {"type": "message.sent", "space": REPO, "data": {"from": SENDER, "sent_ms": now_ms()}}
     samples = []
-    for _ in range(rounds):
-        began = time.perf_counter()
-        assert delivery.may_stream(db, caller, event)
-        samples.append((time.perf_counter() - began) * 1000)
+    with transaction(db, write=False) as tx:
+        for _ in range(rounds):
+            began = time.perf_counter()
+            assert delivery.may_stream(tx, caller, event)
+            samples.append((time.perf_counter() - began) * 1000)
     return samples
 
 
-def run(rounds):
+def open_streams(url, tokens, last, opened, arrived, stop):
+    def read(token):
+        request = urllib.request.Request(url + "/v1/events", headers={"Authorization": f"Bearer {token}",
+                                                                      "Last-Event-ID": last})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            opened.release()
+            for line in response:
+                if stop.is_set():
+                    return
+                if line.startswith(b"data: "):
+                    event = json.loads(line[6:])
+                    if event["type"] == "message.sent":
+                        arrived(event["data"]["id"])
+
+    threads = [threading.Thread(target=read, args=(token,), daemon=True) for token in tokens]
+    for thread in threads:
+        thread.start()
+    return threads
+
+
+def streamed_checks(db, url, sender, owners, rounds):
+    cpu_per_event, arrivals, began, checking = [], {}, {}, [True]
+    done = [threading.Event() for _ in range(rounds)]
+    lock = threading.Lock()
+    original = events.stream
+
+    def timed(db, space, after, ping_s, stop, visible):
+        def measured(tx, batch):
+            if not checking[0]:
+                return batch
+            began_cpu = time.thread_time()
+            shown = visible(tx, batch)
+            if batch:
+                cpu_per_event.append((time.thread_time() - began_cpu) * 1000 / len(batch))
+            return shown
+        return original(db, space, after, ping_s, stop, measured)
+
+    def arrived(message):
+        n = int(message.split("-")[1])
+        with lock:
+            arrivals.setdefault(n, []).append(time.perf_counter())
+            if len(arrivals[n]) == STREAMS:
+                done[n].set()
+
+    events.stream = timed
+    opened, stop = threading.Semaphore(0), threading.Event()
+    try:
+        with transaction(db, write=False) as tx:
+            last = tx.execute("SELECT max(id) FROM events").fetchone()[0]
+        threads = open_streams(url, owners[:STREAMS], last, opened, arrived, stop)
+        for _ in threads:
+            assert opened.acquire(timeout=10), "a stream did not open"
+        for n in range(rounds):
+            checking[0] = n % 2 == 0
+            envelope = {"id": f"stream-{n}", "from": SENDER, "act": "say", "text": f"streamed {n}",
+                        "to": [{"kind": "agent", "id": RECIPIENT}]}
+            began[n] = time.perf_counter()
+            assert post(url, "/v1/send", envelope, sender)[0] == 200
+            assert done[n].wait(10), f"stream-{n} did not reach all {STREAMS} streams"
+    finally:
+        stop.set()
+        events.stream = original
+    fanout = {"with": [], "without": []}
+    for n in range(rounds):
+        fanout["with" if n % 2 == 0 else "without"] += [(t - began[n]) * 1000 for t in arrivals[n]]
+    return cpu_per_event, fanout
+
+
+def run(rounds, ports):
     folder = tempfile.TemporaryDirectory()
     db = open_db(os.path.join(folder.name, "hub.sqlite3"))
-    sender, recipient = seed(db)
-    server = create_server(db, "127.0.0.1", free_port())
+    (sender, recipient), owners = seed(db)
+    server = create_server(db, "127.0.0.1", free_port(ports))
     url = "http://127.0.0.1:%d" % server.server_address[1]
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
     checked = delivery._refusal
@@ -109,6 +180,8 @@ def run(rounds):
             if n >= 20:
                 timings[mode]["send"].append((sent - began) * 1000)
                 timings[mode]["inbox"].append((done - sent) * 1000)
+        delivery._refusal = checked
+        cpu, fanout = streamed_checks(db, url, sender, owners, min(rounds, 200))
     finally:
         delivery._refusal = checked
         server.shutdown()
@@ -118,23 +191,32 @@ def run(rounds):
     folder.cleanup()
     report = {"rounds_per_mode": rounds, "members": MEMBERS, "repos_per_member": REPOS + 1,
               "check_alone_ms": {"p50": round(pct(direct, 50), 4), "p95": round(pct(direct, 95), 4)},
-              "stream_check_ms": {"p50": round(pct(streamed, 50), 4), "p95": round(pct(streamed, 95), 4)}}
+              "stream_check_ms": {"p50": round(pct(streamed, 50), 4), "p95": round(pct(streamed, 95), 4)},
+              "open_streams": STREAMS,
+              "stream_check_cpu_ms_per_event": {"p50": round(pct(cpu, 50), 4), "p95": round(pct(cpu, 95), 4)},
+              "stream_fanout_ms": {mode: {"p50": round(pct(samples, 50), 3), "p95": round(pct(samples, 95), 3)}
+                                   for mode, samples in fanout.items()}}
+    report["stream_added_p95_ms"] = round(report["stream_fanout_ms"]["with"]["p95"]
+                                          - report["stream_fanout_ms"]["without"]["p95"], 3)
     for mode, parts in timings.items():
         report[mode] = {name: {"p50": round(pct(samples, 50), 3), "p95": round(pct(samples, 95), 3)}
                         for name, samples in parts.items()}
     report["added_p95_ms"] = {name: round(report["with"][name]["p95"] - report["without"][name]["p95"], 3)
                               for name in ("send", "inbox")}
-    worst = max(report["check_alone_ms"]["p95"], report["stream_check_ms"]["p95"], *report["added_p95_ms"].values())
+    worst = max(report["check_alone_ms"]["p95"], report["stream_check_ms"]["p95"],
+                report["stream_check_cpu_ms_per_event"]["p95"], *report["added_p95_ms"].values())
     report["result"] = "PASS" if worst < BUDGET_MS else "FAIL"
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description="Delivery with and without the membership and access check on "
-                                                 "the same hub; the check must add under 5 ms p95.")
+                                                 "the same hub, and the stream check with 20 open streams; each "
+                                                 "check must add under 5 ms p95.")
     parser.add_argument("--rounds", type=int, default=500)
+    parser.add_argument("--port", type=int, help="the hub's port; by default the first free one in 8810-8814")
     args = parser.parse_args()
-    report = run(args.rounds)
+    report = run(args.rounds, [args.port] if args.port else list(range(8810, 8815)))
     print(json.dumps(report, indent=1))
     return 0 if report["result"] == "PASS" else 1
 

@@ -11,7 +11,7 @@ from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, 
 from hub.events import append
 from contract.platform import PastorError, log_event, new_id, now_ms
 
-HUB = "hub"
+HUB = network.HUB
 HUB_CARD = {"agent": HUB, "owner": HUB, "name": "Pastor hub"}
 NOTICE_SCHEMA = "pastor.notice@1"
 NUDGE = "nudge"
@@ -21,6 +21,16 @@ NUDGE_GRACE_MS = 60 * 1000
 INBOX_LIMIT = 100
 
 ANSWERED_PATH = ("DELIVER", "READ", "ANSWER")
+
+REPOSITORY_EVENTS = frozenset({
+    "agent.joined", "agent.left", "agent.presence", "thread.opened", "thread.participant_joined",
+    "thread.participant_left", "thread.closed", "message.sent", "receipt.updated", "decision.opened", "decision.act",
+    "decision.mode_changed", "decision.escalated", "decision.vetoed", "decision.reopened", "decision.timed_out",
+    "decision.closed", "decision.made", "decision.step_done", "owner.decision", "report.delivered", "coding.touch",
+    "coding.edit_denied", "coding.conflict_opened", "coding.conflict_state", "wake.sent", "wake.failed", "task.ready",
+    "task.claimed", "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed",
+    "record.posted",
+})
 
 
 def _answered_chain() -> Tuple[str, ...]:
@@ -170,13 +180,14 @@ def _drop_to(tx, login: str) -> None:
         _drop(tx, _held(row), f"{login} was removed from the network", HUB)
 
 
-def may_stream(db, caller, event: dict) -> bool:
+def may_stream(tx, caller, event: dict) -> bool:
+    if event["space"] == network.SPACE:
+        return event["type"] in network.EVENTS
+    if event["type"] not in REPOSITORY_EVENTS or not network.can_read(tx, caller.owner, event["space"]):
+        return False
     if event["type"] != "message.sent" or caller.role == "frontend":
         return True
-    sender = event["data"]["from"]
-    with transaction(db, write=False) as tx:
-        return network.refusal(tx, [caller.owner] + ([network.owner_of(sender)] if sender != HUB else []),
-                               event["space"], event["data"]["sent_ms"]) is None
+    return _refusal(tx, event["data"]["from"], caller.agent, event["space"], event["data"]["sent_ms"]) is None
 
 
 def _recipient_names(caller) -> Tuple[str, str]:

@@ -9,6 +9,8 @@ from hub.events import append
 from hub.network import members as chart
 
 SPACE = "network"
+EVENTS = frozenset({"network.invited", "network.joined", "network.removed", "network.access"})
+HUB = "hub"
 EVERY = "*"
 INVITE_MS = 7 * 24 * 60 * 60 * 1000
 Removed = Callable[[object, str], None]
@@ -33,7 +35,7 @@ def _login(value: str) -> str:
     login = value.strip().lower()
     if not OWNER_NAME.match(login):
         raise PastorError("invalid_input", f"$.login: {value!r} is not a login",
-                          "Send a GitHub login of lowercase letters, digits, - or _, at most 32 long.")
+                          "Send a GitHub login of lowercase letters, digits, - or _, at most 32 long, other than hub.")
     return login
 
 
@@ -87,7 +89,7 @@ def refusal(tx, logins: Iterable[str], repo: str, sent_ms: Optional[int] = None)
 
 def found(tx, login: str) -> None:
     if state_of(tx, login) == chart.INITIAL:
-        _move(tx, login, "FOUND", "hub")
+        _move(tx, login, "FOUND", HUB)
         tx.execute("INSERT INTO member_repos(login, repo) VALUES (?, ?)", (login, EVERY))
 
 

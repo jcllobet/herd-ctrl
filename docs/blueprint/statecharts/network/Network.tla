@@ -1,58 +1,85 @@
 ---- MODULE Network ----
 EXTENDS Naturals
-CONSTANTS CheckAt
+CONSTANTS CheckAt, StreamCheck
 People == {"jesus", "jan", "eve"}
-VARIABLES member, agent, membership, inflight, badDelivery
-vars == <<member, agent, membership, inflight, badDelivery>>
+VARIABLES member, agent, membership, inflight, badDelivery, reads, streaming, leak
+vars == <<member, agent, membership, inflight, badDelivery, reads, streaming, leak>>
 Cardinality(S) == IF S = {} THEN 0 ELSE 1
 
 Init == /\ member = [p \in People |-> IF p = "jesus" THEN "member" ELSE "outside"]
         /\ agent = [p \in People |-> p = "jesus"]
         /\ membership = [p \in People |-> IF p = "jesus" THEN 1 ELSE 0]
         /\ inflight = {} /\ badDelivery = FALSE
+        /\ reads = [p \in People |-> p = "jesus"]
+        /\ streaming = {} /\ leak = FALSE
+
+Readable(p) == member[p] = "member" /\ reads[p]
 
 MemberInvites(p, q) == /\ member[p] = "member" /\ member[q] \in {"outside", "removed"} /\ q # "eve"
     /\ membership[q] < 2
     /\ member' = [member EXCEPT ![q] = "invited"]
-    /\ UNCHANGED <<agent, membership, inflight, badDelivery>>
+    /\ UNCHANGED <<agent, membership, inflight, badDelivery, reads, streaming, leak>>
 
 InviteeJoins(q) == /\ member[q] = "invited"
     /\ member' = [member EXCEPT ![q] = "member"] /\ membership' = [membership EXCEPT ![q] = membership[q] + 1]
-    /\ UNCHANGED <<agent, inflight, badDelivery>>
+    /\ UNCHANGED <<agent, inflight, badDelivery, reads, streaming, leak>>
 
-MemberRegistersAgent(p) == /\ member[p] = "member" /\ ~agent[p]
+AccessChanges(q) == /\ member[q] = "member" /\ q # "jesus"
+    /\ reads' = [reads EXCEPT ![q] = ~reads[q]]
+    /\ UNCHANGED <<member, agent, membership, inflight, badDelivery, streaming, leak>>
+
+MemberRegistersAgent(p) == /\ Readable(p) /\ ~agent[p]
     /\ agent' = [agent EXCEPT ![p] = TRUE]
-    /\ UNCHANGED <<member, membership, inflight, badDelivery>>
+    /\ UNCHANGED <<member, membership, inflight, badDelivery, reads, streaming, leak>>
 
 AgentSends(p, q) == /\ p # q /\ agent[p] /\ agent[q] /\ Cardinality(inflight) < 1
-    /\ (CheckAt = "delivery" \/ member[p] = "member")
+    /\ (CheckAt = "delivery" \/ (Readable(p) /\ Readable(q)))
     /\ inflight' = inflight \cup {<<p, q, membership[p]>>}
-    /\ UNCHANGED <<member, agent, membership, badDelivery>>
+    /\ UNCHANGED <<member, agent, membership, badDelivery, reads, streaming, leak>>
 
 OutsiderSends(q) == /\ agent[q] /\ Cardinality(inflight) < 1
     /\ CheckAt = "delivery"
     /\ inflight' = inflight \cup {<<"eve", q, membership["eve"]>>}
-    /\ UNCHANGED <<member, agent, membership, badDelivery>>
+    /\ UNCHANGED <<member, agent, membership, badDelivery, reads, streaming, leak>>
+
+Fresh(m) == Readable(m[1]) /\ agent[m[1]] /\ m[3] = membership[m[1]] /\ Readable(m[2])
 
 HubDelivers(m) == /\ m \in inflight
     /\ inflight' = inflight \ {m}
-    /\ (IF CheckAt = "send" \/ (member[m[1]] = "member" /\ agent[m[1]] /\ m[3] = membership[m[1]])
-          THEN badDelivery' = (badDelivery \/ member[m[1]] # "member" \/ m[3] # membership[m[1]])
+    /\ (IF CheckAt = "send" \/ Fresh(m)
+          THEN badDelivery' = (badDelivery \/ ~Fresh(m))
           ELSE UNCHANGED badDelivery)
-    /\ UNCHANGED <<member, agent, membership>>
+    /\ UNCHANGED <<member, agent, membership, reads, streaming, leak>>
 
 MemberRemoved(p) == /\ member[p] = "member" /\ p # "jesus"
     /\ member' = [member EXCEPT ![p] = "removed"] /\ agent' = [agent EXCEPT ![p] = FALSE]
-    /\ UNCHANGED <<membership, inflight, badDelivery>>
+    /\ reads' = [reads EXCEPT ![p] = FALSE]
+    /\ UNCHANGED <<membership, inflight, badDelivery, streaming, leak>>
+
+OpensStream(p) == /\ member[p] = "member" /\ p # "jesus" /\ p \notin streaming
+    /\ (StreamCheck = "each" \/ Readable(p))
+    /\ streaming' = streaming \cup {p}
+    /\ UNCHANGED <<member, agent, membership, inflight, badDelivery, reads, leak>>
+
+StreamSendsRepoEvent(p) == /\ p \in streaming
+    /\ (StreamCheck = "open" \/ Readable(p))
+    /\ leak' = (leak \/ ~Readable(p))
+    /\ UNCHANGED <<member, agent, membership, inflight, badDelivery, reads, streaming>>
+
+StreamEnds(p) == /\ p \in streaming /\ StreamCheck = "each" /\ member[p] # "member"
+    /\ streaming' = streaming \ {p}
+    /\ UNCHANGED <<member, agent, membership, inflight, badDelivery, reads, leak>>
 
 Idle == /\ inflight = {} /\ UNCHANGED vars
 
 Next == \/ \E p, q \in People : MemberInvites(p, q) \/ AgentSends(p, q)
         \/ \E p \in People : InviteeJoins(p) \/ MemberRegistersAgent(p) \/ MemberRemoved(p) \/ OutsiderSends(p)
+                             \/ AccessChanges(p) \/ OpensStream(p) \/ StreamSendsRepoEvent(p) \/ StreamEnds(p)
         \/ \E m \in inflight : HubDelivers(m)
         \/ Idle
 
 OnlyMembersReachAgents == ~badDelivery
+OnlyReadersSeeRepositoryEvents == ~leak
 OutsidersNeverJoin == member["eve"] = "outside"
 AgentsOnlyUnderMembers == \A p \in People : agent[p] => member[p] = "member"
 ====

@@ -9,7 +9,7 @@ export TLA2TOOLS=/path/to/tla2tools.jar JAVA=/path/to/java   # or let the comman
 <pstack>/skills/statechart/scripts/statechart mainline/Mainline.tla --config mainline/Mainline-safe.cfg --view mainline/view.mjs --out /tmp/mainline-safe
 ```
 
-Or rerun all 21 configurations at once. `check.sh` exits non-zero unless every safe configuration passes and every naive one breaks the rule it names:
+Or rerun all 22 configurations at once. `check.sh` exits non-zero unless every safe configuration passes and every naive one breaks the rule it names:
 
 ```sh
 STATECHART=<pstack>/skills/statechart/scripts/statechart ./check.sh /tmp/statecharts
@@ -32,8 +32,9 @@ The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's
 | Ask without interrupting | answer in the working session | 60 | NeverIntoTheWorkingTurn breaks in 2 steps |
 | Idle wake (`wake/`) | claim by wake id, refused after expiry (design) | 148 | all 5 rules hold, including WorkEndsClaimedOrReported |
 | Idle wake | every turn that sees the wake claims it | 148 | AtMostOneClaim breaks in 6 steps; NoClaimAfterTheOwnerWasToldItExpired breaks in 3 |
-| Trust network (`network/`) | membership checked at delivery (design) | 38 | all 4 rules hold |
-| Trust network | membership checked only at send | 32 | OnlyMembersReachAgents breaks in 6 steps |
+| Trust network (`network/`) | sender and recipient checked at delivery, an open event stream checked at every event (design) | 108 | all 5 rules hold |
+| Trust network | membership checked only at send | 126 | OnlyMembersReachAgents breaks in 7 steps |
+| Trust network | an event stream checked only when it opens | 160 | OnlyReadersSeeRepositoryEvents breaks in 6 steps: Jan opens a stream, is removed, and the stream still sends him the repository's events |
 | Handoff (`handoff/`) | one claim per open offer, usage checked, new claim on every move (design) | 454 | all 8 rules hold, including EveryPauseEnds |
 | Handoff | a claim checks only that it was offered once | 1,350 | NoTakeoverAfterVeto breaks in 4 steps; AtMostOneTakeoverPerPause breaks in 5 |
 | Handoff | offered without checking usage | 720 | NoHandoffToAnAgentOutOfUsage breaks in 3 steps; EveryPauseEnds fails |
