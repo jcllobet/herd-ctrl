@@ -1,7 +1,7 @@
 import json
 import math
 import os
-from typing import Callable, Dict, Mapping, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from contract import ACTS_BY_MODE, Decision, DecisionRecord, Envelope, Thread, parse
 from hub import delivery, registry, threads
@@ -181,7 +181,7 @@ def _synced(tx, d: DecisionState, facts: Facts) -> DecisionState:
 
 
 def open_decision(tx, *, thread: str, question: str, mode: str = "peers", mode_set_by: str = "default",
-                  controller: Optional[str] = None) -> Decision:
+                  controller: Optional[str] = None, shared: Sequence[str] = ()) -> Decision:
     view = threads.thread_view(tx, thread)
     current = _current(tx, thread)
     if current is not None and current.phase not in engine.FINAL:
@@ -194,7 +194,7 @@ def open_decision(tx, *, thread: str, question: str, mode: str = "peers", mode_s
     d = rules.opened(decision=new_id("d_"), thread=thread, space=view["space"], question=question, mode=mode,
                      mode_set_by=mode_set_by, controller=controller, parties=parties,
                      per_party_messages=pol.per_party_messages, rounds=pol.rounds,
-                     deadline_ms=_deadline(tx, parties, now, pol))
+                     deadline_ms=_deadline(tx, parties, now, pol))._replace(ctx=frozenset(shared) & set(parties))
     tx.execute(f"INSERT INTO decisions({COLUMNS}, opened_ms, updated_ms) VALUES ({', '.join('?' * 18)})",
                (d.id, d.thread, d.question, d.mode, d.mode_set_by, d.controller, d.phase, d.per_party_messages,
                 d.rounds, d.deadline_ms, "{}", json.dumps(sorted(d.standing)), 0, 0, None,

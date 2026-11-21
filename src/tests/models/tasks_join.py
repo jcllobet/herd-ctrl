@@ -1,6 +1,7 @@
 """A party (the Grok Bot G) joins a task already under way. Version 2, after the phase-3 adversarial review.
 A holds P1 on a lease. The owner added G to take new work, so the task cannot close until that request is settled:
-either an amendment opens the new part P2 (reserved for G) and it is finished, or the amendment fails and both owners are told.
+either G decides the amendment that opens the new part P2 (reserved for G) and it is finished, or the amendment fails and
+both owners are told. The amendment runs in first come mode with G as controller; the other parties do not need to act.
 Owner reports are tied to one amendment attempt, so a report about a timed-out attempt never counts for the next one.
 Action names end in ':<actor>'.
 """
@@ -57,17 +58,14 @@ def nxt(s):
 
     st, h = s.p2
     if st == 'unplanned' and s.request == 'pending':
-        for a in sorted((s.parties & s.online) - {'G'}):
-            out.append(('PartyProposesNewPartForGrok:' + a, s._replace(p2=('proposed', None), amend=s.amend + 1 if s.amend < 2 else 2,
-                                                                     amend_acc=frozenset({a}))))
+        attempt = s.amend + 1 if s.amend < 2 else 2
+        if 'G' in s.online:
+            out.append(('GrokDecidesItsPart:G', s._replace(p2=('proposed', None), amend=attempt, amend_acc=frozenset({'G'}))))
+        out.append(('AmendmentTimesOut:hub', s._replace(p2=('failed', None), amend=attempt)))
     if st == 'proposed':
-        for a in sorted((s.parties & s.online) - s.amend_acc):
-            out.append(('PartyAcceptsAmendment:' + a, s._replace(amend_acc=s.amend_acc | {a})))
-        if s.amend_acc >= s.parties:
-            for o in sorted(OWNERS - told_now(s)):
-                t = s._replace(told=s.told | {(o, s.amend)})
-                out.append(('AmendmentReportedToOwner:hub', t._replace(p2=('open', None)) if opened_ok(t) else t))
-        out.append(('AmendmentTimesOut:hub', s._replace(p2=('failed', None), amend_acc=frozenset())))
+        for o in sorted(OWNERS - told_now(s)):
+            t = s._replace(told=s.told | {(o, s.amend)})
+            out.append(('AmendmentReportedToOwner:hub', t._replace(p2=('open', None)) if opened_ok(t) else t))
     if st == 'failed':
         if s.amend < 2:
             out.append(('PartyTriesTheAmendmentAgain:hub', s._replace(p2=('unplanned', None))))
@@ -96,8 +94,9 @@ def actor(a):
 
 
 INVARIANTS = {
-    'NewPartNeedsEveryParty': ('the new part opens only after every party, the Grok Bot included, accepted the amendment',
-                               lambda s: s.p2[0] in ('unplanned', 'proposed', 'failed', 'abandoned') or s.amend_acc >= s.parties),
+    'NewPartNeedsGrokDecision': ('the new part opens only after the Grok Bot decided it and both owners were told',
+                                 lambda s: s.p2[0] in ('unplanned', 'proposed', 'failed', 'abandoned')
+                                 or ('G' in s.amend_acc and told_now(s) == OWNERS)),
     'OwnersToldThisAmendment': ('nobody claims the new part before both owners were told about this amendment attempt',
                                 lambda s: s.p2[0] not in ('claimed', 'done') or told_now(s) == OWNERS),
     'RequestNeverDropped': ('the task closes only after the owner\'s request for the Grok Bot\'s work is done, or its failure reported',
@@ -109,8 +108,8 @@ STEPS = {
         lambda s, a, t: s.p1[1] == t.p1[1] or s.p1[1] is None or a.startswith('LeaseExpiresExistingPartBackToPool')),
     'NewPartGoesToGrokFirst': ('while the new part is reserved, only the Grok Bot can claim it',
         lambda s, a, t: not (s.p2[0] == 'open' and t.p2[0] == 'claimed' and s.p2_reserved) or actor(a) == 'G'),
-    'OnlyPresentPartiesAccept': ('an amendment accept comes only from a party that is online, acting for itself',
-        lambda s, a, t: t.amend_acc <= s.amend_acc or (t.amend_acc - s.amend_acc == {actor(a)} and actor(a) in s.online and actor(a) in s.parties)),
+    'OnlyGrokDecides': ('an amendment is decided only by the Grok Bot, online and acting for itself',
+        lambda s, a, t: t.amend_acc <= s.amend_acc or (t.amend_acc - s.amend_acc == {'G'} and actor(a) == 'G' and 'G' in s.online)),
 }
 
 

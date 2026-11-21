@@ -93,6 +93,8 @@ class StandIn:
         self.mcp = Mcp(hub, token, self.log)
         self.shared: Set[str] = set()
         self.to_accept: Dict[str, dict] = {}
+        self.to_amend: Set[str] = set()
+        self.requests: Dict[str, str] = {}
         self.part_planned = False
         self.running = threading.Lock()
         self.runs: List[threading.Thread] = []
@@ -131,16 +133,25 @@ class StandIn:
                     self.handle(entry)
                 for thread in list(self.to_accept):
                     self.accept(thread)
+                for thread in list(self.to_amend):
+                    self.amend(thread)
                 self.work_parts()
 
     def handle(self, entry: dict) -> None:
         mid, act, thread, sender = entry["id"], entry["act"], entry["thread"], entry["from"]
         if sender == "hub":
-            self.report(f"read a hub notice {mid} in {thread}")
+            notice = next((d["value"] for d in entry.get("data", []) if "notice" in d.get("value", {})), {})
+            if notice.get("notice") == "amendment_open" and self.agent in notice.get("newcomers", []):
+                self.to_amend.add(thread)
+                self.report(f"read the amendment notice {mid}: it decides its own part in {thread}")
+            else:
+                self.report(f"read a hub notice {mid} in {thread}")
             return
         if self.ignore and self.ignore in entry["framed"]:
             self.report(f"read {mid} from {sender} and leaves it unanswered on purpose")
             return
+        if act in ("ask", "say"):
+            self.requests[thread] = _text(entry["framed"])
         if act == "ask":
             answer, failed = self.mcp.tool("pastor_send", {
                 "to": sender, "in_reply_to": mid, "act": "answer",
@@ -177,6 +188,18 @@ class StandIn:
         if not failed and any(part.get("assignee") == self.agent for item in proposal.get("data", [])
                               for part in item.get("value", {}).get("parts", [])):
             self.part_planned = True
+
+    def amend(self, thread: str) -> None:
+        self.share(thread)
+        request = self.requests.get(thread, "")
+        goal = request.splitlines()[0][:200] if request.strip() else "one small, self-contained part"
+        part = {"goal": goal, "done_means": "the part's text is delivered as its result", "assignee": self.agent,
+                "areas": ["README.md"]}
+        answer, failed = self.mcp.tool("pastor_decide", {
+            "thread": thread, "act": "decide", "proposal": {"parts": [part]},
+            "text": f"{LABEL} {NAME} decides its own part in this task: {goal}"})
+        self.to_amend.discard(thread)
+        self.report(f"decided its own part in {thread}" + (f", hub said: {answer.get('message')}" if failed else ""))
 
     def work_parts(self) -> None:
         deadline = time.monotonic() + (self.part_wait_s if self.part_planned else 0)
@@ -236,6 +259,11 @@ class StandIn:
             self.server.server_close()
         for run in self.runs:
             run.join(timeout=10)
+
+
+def _text(framed: str) -> str:
+    start, end = framed.find("<<<PASTOR_DATA\n"), framed.find("\nPASTOR_DATA>>>")
+    return framed[start + len("<<<PASTOR_DATA\n"):end] if 0 <= start < end else ""
 
 
 def _read(path: Optional[str], env: str, flag: str) -> str:

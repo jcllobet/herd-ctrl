@@ -72,8 +72,6 @@ def keep_join(s, a, t):
     n = name(a)
     if n == "AmendmentTimesOut":
         return not s.online >= s.parties
-    if n == "PartyProposesNewPartForGrok":
-        return s.online >= s.parties
     if n == "OwnersToldTheAmendmentFailed":
         return s.amend >= 2
     return True
@@ -478,10 +476,8 @@ class JoinWalk(Walk):
         out = []
         for event, _, d in self.events("decision.opened"):
             if event > plan:
-                agreed = frozenset(self.letter[who] for _, who, data in acts
-                                   if data["id"] == d["id"] and data["act"] in ("propose", "amend", "counter", "accept"))
-                proposed = any(data["id"] == d["id"] and data["act"] in ("propose", "amend") for _, _, data in acts)
-                out.append((d["id"], d["id"] in ended and d["id"] not in recorded, agreed, proposed, d["id"] in recorded))
+                decided = frozenset(self.letter[who] for _, who, data in acts if data["id"] == d["id"] and data["act"] == "decide")
+                out.append((d["id"], d["id"] in ended and d["id"] not in recorded, decided, bool(decided), d["id"] in recorded))
         return out
 
     def real(self):
@@ -550,12 +546,9 @@ class JoinWalk(Walk):
         elif n == "AgentClaimsExistingPart":
             self.claim(who, 0)
             self.holder_act(who, 0, "start")
-        elif n == "PartyProposesNewPartForGrok":
-            self.propose(who, "amend", {"parts": [{"goal": "P2", "done_means": "P2 is done", "assignee": self.ids["G"]}]})
-        elif n == "PartyAcceptsAmendment":
-            self.act(who, "accept", in_reply_to=self.decision().proposal.message)
-            if t.amend_acc >= t.parties:
-                self.tick(until=now_ms() + WINDOW_MS)
+        elif n == "GrokDecidesItsPart":
+            self.propose(who, "decide", {"parts": [{"goal": "P2", "done_means": "P2 is done", "assignee": self.ids["G"]}]})
+            self.tick(until=now_ms() + WINDOW_MS)
         elif n == "AmendmentTimesOut":
             self.wait(self.decision().deadline_ms)
         elif n == "AgentClaimsNewPart":
@@ -701,9 +694,11 @@ TASK_SCENARIOS = {
 }
 
 JOIN_SCENARIOS = {
-    "Grok joins, everyone accepts, both owners told, Grok claims and delivers the new part, results to both": [
+    "Grok joins, decides its own part, both owners told, Grok claims and delivers it, results to both": [
         did("HolderFinishesNewPart", by="G"), lambda s, a, t: t.phase == "closed"],
-    "the first amendment times out, the second is accepted and Grok delivers": [
+    "Grok decides its part while the other parties are offline and delivers it": [
+        lambda s, a, t: name(a) == "GrokDecidesItsPart" and not s.online & {"A", "B"}, did("HolderFinishesNewPart", by="G")],
+    "the first amendment times out, Grok decides the second and delivers": [
         did("AmendmentTimesOut"), did("HolderFinishesNewPart", by="G")],
     "the amendment fails twice, owners are told, the task still closes with results": [
         did("AmendmentTimesOut"), did("AmendmentTimesOut"), lambda s, a, t: t.phase == "closed"],
