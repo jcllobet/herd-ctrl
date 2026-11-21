@@ -14,7 +14,7 @@ Goal: Pastor's task parts show up on Jan's taskboard and stay in step with it. A
 
 - The hub tick reads `task.part_*` events in id order. Event ids are monotonic: `new_id(after=last)`. The bridge keeps its cursor in `board_cursor`.
 - It applies each event to the board, then advances the cursor. If the board is unreachable, the cursor stays where it is and the tick retries.
-- `board_links(part, board_task, claim)` maps each part to its board task. A part with a link is never added again, so a crash between `add` and the cursor write cannot duplicate the task.
+- `board_links(part, board_task, claim)` maps each part to its board task. The board commits the creation key `pastor:<part ID>` and task atomically. Retrying after a lost HTTP response returns the existing task, even if the bridge has not saved its link yet.
 - The event-to-board table:
 
 | Pastor event | Board call |

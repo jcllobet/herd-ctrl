@@ -68,7 +68,7 @@ For another session host, poll `POST /v1/next_wake` with `{"destination":"jan-de
 
 - Use `--needs ID` to wake a second worker after a prerequisite finishes. A human answer, a reopen, or an expired lease makes the original target eligible for a fresh wake. Tasks without `--to` still use the shared queue.
 - A failed delivery retries after one minute. An accepted wake still awaiting a claim is eligible for redelivery after fifteen minutes. Duplicate messages can reach T3, but only one claim can win each wake ID.
-- Choose a unique worker name on the board. Connect a listener only to a board whose operators you trust to assign work in that checkout. The shared board token lets its holder submit work or use any worker name. The thread's credentials and tool approvals govern execution.
+- Choose a unique worker name on the board. Connect a listener only to a board whose operators you trust to assign work in that checkout. On a self-hosted single-board server, the shared token lets its holder submit work or use any worker name. Repository-board sessions bind the worker to its GitHub owner. The thread's credentials and tool approvals govern execution.
 - For a local trial, run `TASKBOARD_TOKEN=local-demo ./taskboard --db demo.sqlite3 serve`. Set `TASKBOARD_URL=http://127.0.0.1:8100` and `TASKBOARD_TOKEN=local-demo` in the clients and the receiving agent's environment. Human-question listeners continue to use `listen --session`.
 
 ### Pi, Codex, and Claude Code
@@ -120,7 +120,7 @@ A worker with a live claim can pause a task for a decision. Choose one of these 
 | Slack | `./taskboard ask 1 "Local date or UTC?"` | Set `TASKBOARD_SLACK_WEBHOOK_URL` on the server (a Render environment secret) and restart it. The webhook posts the question and a CLI reply command. |
 | T3 | `./taskboard ask 1 "Local date or UTC?" --session maya` | On Maya's machine, run `./taskboard listen --session maya --thread THREAD_ID` in a separate terminal. Inside a thread's environment, you can omit `--thread` to use `T3CODE_THREAD_ID`. |
 
-Use one session name per thread. The T3 listener queues the request in the existing thread. Its agent reads the question from the board, asks the human, and submits their reply. Give both the listener and the receiving agent access to the same board, including `TASKBOARD_TOKEN` for a hosted board.
+Use one session name per thread. The T3 listener queues the request in the existing thread. Its agent reads the question from the board, asks the human, and submits their reply. For a repo board, use the person’s login session for the question listener and for the command submitting their reply. For single-board self-hosting, supply the shared token.
 
 To answer manually, use the **request ID** printed by `ask` or `list --waiting`. For example, to answer request 7:
 
@@ -171,44 +171,46 @@ Board errors can include a `hint` on stderr. A lost lease yields the same recove
 - A process that dies leaves its task available for takeover after the deadline. A new claim gets a fresh token. Renewing, settling, or posting a worker note with an invalid or expired token returns `claim_lost`. Stop processing that attempt. External work that can run twice, such as opening a pull request, needs its own idempotency check.
 - `show ID --json` includes the instruction, state, current lease, result or failure reason, each prerequisite and its state, and chronological notes. Workers can read the previous attempt's notes after takeover. Only the winning claim response contains the token.
 - `list --ready` shows readiness across all workers. A claim also checks that an addressed task belongs to the requesting worker. The board reports `open`, `running`, `waiting_for_human`, `done`, and `failed`. An expired task can still have state `running` and `ready: true` until a new worker takes it. Every prerequisite must be `done`. Failed prerequisites hold dependent work until retried successfully.
-- `--claim TOKEN` overrides `TASKBOARD_CLAIM`. Worker notes with a claim are attributed to its holder. For unclaimed notes, answers, and reopens, declare `--as human`, `--as agent --name NAME`, or `--as automation --name NAME`. Humans can supply a name with `--name` (alias `--author`), otherwise the display name is `operator`. These declarations describe the event; the shared-token board does not verify personal identities. Access to the local file or shared server token grants board-wide operator access.
+- `--claim TOKEN` overrides `TASKBOARD_CLAIM`. Worker notes with a claim are attributed to its holder. For unclaimed notes, answers, and reopens, declare `--as human`, `--as agent --name NAME`, or `--as automation --name NAME`. Humans can supply a name with `--name` (alias `--author`), otherwise the display name is `operator`. A self-hosted shared-token board accepts these declarations. A repository board derives the author from the authenticated session. Access to the local file or shared server token grants board-wide operator access.
 - Add `--json` to any task command for one JSON result on stdout. Board errors exit with status 1 and write a JSON object containing `error` and `message` to stderr. To install the command on PATH, use `pip install .` in a virtual environment.
 
 ## Connect to the shared Render board
 
-The server is `https://pastor-taskboard.onrender.com`. Ask a board operator for the shared **board token** through a private channel. It grants board-wide access, including creating and changing tasks. Workers can use the HTTP API with just the URL and token. The optional CLI also requires a copy of the taskboard code.
-
-In Bash or Zsh, run this once per shell. Paste the token at the hidden prompt. For unattended workers, supply the same two environment variables through the worker's secret store.
+The repository-board deployment uses GitHub device login. Install the app on the repository and sign in with the GitHub account that has access. The team repository is `jcllobet/pastor-ai` (ID `1465931076`). Each collaborator runs their own login.
 
 ```sh
-export TASKBOARD_URL=https://pastor-taskboard.onrender.com
-export TASKBOARD_TOKEN="$(python3 -c 'from getpass import getpass; print(getpass("Board token: "))')"
+unset TASKBOARD_TOKEN TASKBOARD_URL TASKBOARD_DB
+./taskboard login jcllobet/pastor-ai
+./taskboard list --json
 ```
 
-From `taskboard`, check the connection without claiming any work.
+For an unattended agent, choose a separate session file. Login prints the authenticated worker name and board URL. Use that worker name when assigning and claiming work.
 
 ```sh
-./taskboard list --ready --json
+export TASKBOARD_SESSION_FILE="$HOME/.config/taskboard/pastor-agent.json"
+./taskboard login jcllobet/pastor-ai --name dev
+./taskboard work --agent jcllobet/dev --runtime codex --cwd /path/to/pastor-ai
 ```
 
-Or run this from any directory with curl. The API accepts JSON via POST. An authenticated request returns HTTP 200 and a JSON array. An empty array means there are no ready tasks. HTTP 401 means the board token is missing or incorrect.
+Replace `jcllobet` with the login of the person running the worker. Repeat with a different session file for a second repo. An explicit `--db` selects a local board. The CLI renews its 15-minute JWT through the session and rechecks GitHub access. Sessions last up to 30 days. Run `./taskboard logout` with the same session file to revoke renewal. Already-issued JWTs expire within 15 minutes.
 
-```sh
-printf 'Authorization: Bearer %s\n' "$TASKBOARD_TOKEN" | curl --silent --show-error --fail-with-body \
-  --user-agent 'OpenAI File Downloader, XaiImageApiFetch/1.0' \
-  --header @- --header 'Content-Type: application/json' \
-  --data '{"ready":true}' "$TASKBOARD_URL/v1/list"
-```
-
-When ready to take real work, run `./taskboard claim --worker colleague-laptop --json`. Save the returned `claim` in `TASKBOARD_CLAIM` for updates to that task. A response of `null` means the queue is idle.
+The hosted API accepts `Authorization: Bearer <JWT>` at `/boards/<numeric repo ID>/v1/<action>`. A worker still needs its task claim for updates. Each board has a separate SQLite file, including its requests, wakes and notes. New hosted notes record the authenticated GitHub user ID alongside the author. Native worker and human sessions have separate actor identities.
 
 ## Manage the Render deployment
 
-The existing service follows the `main` branch of `jcllobet/pastor-ai`. Push taskboard changes to `origin/main` to deploy them. Render runs one Python instance in Frankfurt and stores SQLite at `/var/data/board.sqlite3` on a 1 GB persistent disk. Check deployment status in the [service dashboard](https://dashboard.render.com/web/srv-dc0f3lm1egvs73fnvj80).
+Enable **Device Flow** in the GitHub App settings. Configure `TASKBOARD_CLIENT_ID` and `TASKBOARD_CLIENT_SECRET` from that app on Render. The default app slug is `herd-ctrl`. Configure another slug with `TASKBOARD_APP_SLUG`. Keep the app’s expiring user tokens enabled. The server holds GitHub App user credentials on its private persistent disk. The client keeps only board credentials in its owner-readable session file.
 
-Operators can retrieve `TASKBOARD_TOKEN` under [Environment](https://dashboard.render.com/web/srv-dc0f3lm1egvs73fnvj80/env). Give colleagues this board token. Keep the Render account API key private. To revoke a shared token, change `TASKBOARD_TOKEN` in Render, deploy the change, and update every authorized worker.
+The service installs `pip install ".[hosted]"` and starts `taskboard --db /var/data/board.sqlite3 serve --repo-auth --bind 0.0.0.0 --port "$PORT"`. Set `TASKBOARD_ORIGIN` to the public HTTPS origin and `TASKBOARD_JWT_SECRET` to a new random signing secret of at least 32 bytes. The existing shared token is unsuitable as a signing key.
 
-To host a separate instance, use the [Blueprint deployment form](https://render.com/deploy?repo=https://github.com/jcllobet/pastor-ai), select a workspace with billing enabled, grant Render access to this private GitHub repository, and apply the [Blueprint](../render.yaml). Render generates a token for the new service. Use its assigned HTTPS URL and token when configuring its workers.
+For this deployment, `TASKBOARD_LEGACY_REPO_ID=1465931076` assigns the existing database to this repo. New repo databases and the server-side session database live in the adjacent `board.sqlite3.repos/` directory. Back up the disk before cutover. For a fresh deployment, set your own origin and omit the legacy ID. Apply the build command, start command and environment together to the existing Render service. Verify GitHub login and remove the former `TASKBOARD_TOKEN` environment secret. [Render configuration](../render.yaml)
+
+For Slack delivery, set `TASKBOARD_REPO_WEBHOOKS` to a JSON object mapping numeric repo IDs (as strings) to their individual webhook URLs. A repo without a configured webhook can use a named session or answer directly on the board. For Pastor, explicitly allow its service operator with `TASKBOARD_BRIDGES='{"1465931076":22689750}'` on the server. Log in with `--as bridge --name pastor` using that owner's account and a dedicated session file. Point `PASTOR_BOARD_URL` to the board URL returned by login and `PASTOR_BOARD_TOKEN_FILE` to that session file. Use one board per Pastor hub database. The bridge checks the repo space on mirrored events and renews its credential automatically.
+
+Test repository isolation using the hosted extra installed in your test environment:
+
+```sh
+python3 -m unittest discover -s tests -p 'test_repository_boards.py' -v
+```
 
 ## Workers on other machines
 
@@ -219,7 +221,7 @@ export TASKBOARD_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsaf
 ./taskboard --db /absolute/path/board.sqlite3 serve --port 8100
 ```
 
-Give each trusted worker the same `TASKBOARD_TOKEN` through its environment. With the tunnel or proxy in place, set `TASKBOARD_URL` to its base URL. The CLI then sends the same commands over HTTP. An explicit global `--db PATH` selects a local file. Direct HTTP clients can POST a JSON object to `/v1/<command>` with `Authorization: Bearer <board token>`. For example, POST `{"worker":"agent-b","lease":300}` to `/v1/claim`. The returned task claim authorizes later worker operations on that task. HTTP 409 with `claim_lost` signals an expired or replaced claim.
+For this single-board self-hosted mode, give each trusted worker the same `TASKBOARD_TOKEN` through its environment. With the tunnel or proxy in place, set `TASKBOARD_URL` to its base URL. The CLI then sends the same commands over HTTP. An explicit global `--db PATH` selects a local file. Direct HTTP clients can POST a JSON object to `/v1/<command>` with `Authorization: Bearer <board token>`. For example, POST `{"worker":"agent-b","lease":300}` to `/v1/claim`. The returned task claim authorizes later worker operations on that task. HTTP 409 with `claim_lost` signals an expired or replaced claim.
 
 ## Implementation and verification
 

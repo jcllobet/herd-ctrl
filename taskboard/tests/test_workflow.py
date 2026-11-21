@@ -356,7 +356,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(self.cli("show", 1)["notes"][0], {"at_ms": 123, "author": "maya",
                              "text": "Existing note", "actor_type": "unspecified", "via": None})
         with closing(sqlite3.connect(self.db)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_slack_retries_after_restart(self):
