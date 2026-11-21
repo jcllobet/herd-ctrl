@@ -17,11 +17,12 @@ from .store import Board, BoardError, positive_integer
 
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
-TTL = 900
+DEFAULT_JWT_MINUTES = 15
 
 
 class RepositoryBoards:
-    def __init__(self, database, origin, key, github, legacy_repo=None, bridges=None, slack=None):
+    def __init__(self, database, origin, key, github, legacy_repo=None, bridges=None, slack=None,
+                 jwt_minutes=DEFAULT_JWT_MINUTES):
         self.database = Path(database).resolve()
         self.directory = self.database.parent / (self.database.name + ".repos")
         self.directory.mkdir(mode=0o700, exist_ok=True)
@@ -30,6 +31,7 @@ class RepositoryBoards:
             raise ValueError("TASKBOARD_ORIGIN must be an HTTPS origin")
         if len(key.encode()) < 32:
             raise ValueError("TASKBOARD_JWT_SECRET needs at least 32 random bytes")
+        self.jwt_seconds = 60 * positive_integer(jwt_minutes, "TASKBOARD_JWT_TTL_MINUTES")
         self.key, self.github = key, github
         self.legacy_repo, self.bridges, self.slack = legacy_repo, bridges or {}, slack or {}
         with self.sessions() as db:
@@ -45,7 +47,8 @@ class RepositoryBoards:
             app = GitHubApp(env.get("TASKBOARD_APP_SLUG", "herd-ctrl"), env["TASKBOARD_CLIENT_ID"], env["TASKBOARD_CLIENT_SECRET"])
             return cls(database, env["TASKBOARD_ORIGIN"], env["TASKBOARD_JWT_SECRET"], app,
                        int(env.get("TASKBOARD_LEGACY_REPO_ID", 0)), json.loads(env.get("TASKBOARD_BRIDGES", "{}")),
-                       json.loads(env.get("TASKBOARD_REPO_WEBHOOKS", "{}")))
+                       json.loads(env.get("TASKBOARD_REPO_WEBHOOKS", "{}")),
+                       jwt_minutes=int(env.get("TASKBOARD_JWT_TTL_MINUTES", DEFAULT_JWT_MINUTES)))
         except (KeyError, ValueError) as exc:
             raise BoardError("invalid_input", "invalid hosted configuration; check the repository board settings") from exc
 
@@ -66,7 +69,7 @@ class RepositoryBoards:
         if kind == "bridge" and self.bridges.get(str(rid)) != user["id"]:
             raise BoardError("forbidden", "this account cannot run the Pastor bridge for this board")
         worker = f"{user['login']}/{name}" if name else None
-        expires = int(time.time()) + TTL
+        expires = int(time.time()) + self.jwt_seconds
         claims = dict(iss=self.origin, aud=self.audience(rid), sub=str(user["id"]), exp=expires,
                       login=user["login"], worker=worker, kind=kind)
         return {"access_token": jwt.encode(claims, self.key, algorithm="HS256"), "expires": expires,
@@ -102,7 +105,7 @@ class RepositoryBoards:
         return row
 
     def refresh(self, session):
-        """Recheck the original user and immutable repository ID before issuing another 15-minute token."""
+        """Recheck the original user and immutable repository ID before issuing a fresh token."""
         digest = self.digest(session)
         with self.sessions() as db:
             db.execute("BEGIN IMMEDIATE")

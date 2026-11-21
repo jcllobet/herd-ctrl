@@ -1,7 +1,9 @@
 import importlib.util
+import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -112,6 +114,24 @@ class RepositoryIsolation(unittest.TestCase):
         with self.assertRaises(BoardError):
             post_json(self.base + "/auth/refresh", jan["session"], {})
 
+    def test_configured_lifetime_applies_to_login_and_renewal(self):
+        env = {"TASKBOARD_CLIENT_ID": "client", "TASKBOARD_CLIENT_SECRET": "secret",
+               "TASKBOARD_ORIGIN": self.host.origin, "TASKBOARD_JWT_SECRET": self.host.key}
+        now = int(time.time())
+        for minutes in (15, 360, 720):
+            with self.subTest(minutes=minutes), patch.dict("os.environ", env, clear=True):
+                if minutes != 15:
+                    os.environ["TASKBOARD_JWT_TTL_MINUTES"] = str(minutes)
+                host = RepositoryBoards.configured(self.host.database)
+                host.github = self.host.github
+                with patch("taskboard_core.hosted.time.time", return_value=now):
+                    login = host.login("org/team", "jan")
+                    renewed = host.refresh(login["session"])
+                for issued in (login, renewed):
+                    expiry = host.authorize(1, issued["access_token"])["exp"]
+                    self.assertEqual(expiry, now + minutes * 60)
+                    self.assertEqual(issued["expires"], expiry)
+
     def test_scoped_client_renews_and_revokes_its_own_login(self):
         from taskboard_core import session
         device = {"verification_uri": "https://github.com/login/device", "user_code": "fixture",
@@ -153,7 +173,7 @@ class RepositoryIsolation(unittest.TestCase):
         self.assertEqual(note["question"], "board 1")
         self.call(other, 1, "answer", request=note["id"], text="yes")
         self.assertEqual(self.call(sessions[1], 2, "show", task=1)["state"], "waiting_for_human")
-        with patch("taskboard_core.hosted.TTL", -1):
+        with patch("taskboard_core.hosted.time.time", return_value=1):
             expired = self.login("jan", "team")
         with self.assertRaises(BoardError):
             self.call(expired, 1, "list")

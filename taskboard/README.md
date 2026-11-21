@@ -192,11 +192,13 @@ export TASKBOARD_SESSION_FILE="$HOME/.config/taskboard/pastor-agent.json"
 ./taskboard work --agent jcllobet/dev --runtime codex --cwd /path/to/pastor-ai
 ```
 
-Replace `jcllobet` with the login of the person running the worker. Repeat with a different session file for a second repo. An explicit `--db` selects a local board. The CLI renews its 15-minute JWT through the session and rechecks GitHub access. Sessions last up to 30 days. Run `./taskboard logout` with the same session file to revoke renewal. Already-issued JWTs expire within 15 minutes.
+Replace `jcllobet` with the login of the person running the worker. Repeat with a different session file for a second repo. An explicit `--db` selects a local board. The CLI renews its JWT automatically through the session. The server rechecks GitHub access at renewal. Sessions last up to 30 days. Run `./taskboard logout` with the same session file to revoke renewal. Already-issued JWTs remain valid until their signed expiry.
 
 The hosted API accepts `Authorization: Bearer <JWT>` at `/boards/<numeric repo ID>/v1/<action>`. A worker still needs its task claim for updates. Each board has a separate SQLite file, including its requests, wakes and notes. New hosted notes record the authenticated GitHub user ID alongside the author. Native worker and human sessions have separate actor identities.
 
 ## Manage the Render deployment
+
+Set `TASKBOARD_JWT_TTL_MINUTES` on Render to choose how long each newly issued JWT lasts. The default is 15 minutes. Use `360` for 6 hours or `720` for 12 hours, then restart the service. A removed collaborator may retain access for the remaining lifetime of an issued token.
 
 Enable **Device Flow** in the GitHub App settings. Configure `TASKBOARD_CLIENT_ID` and `TASKBOARD_CLIENT_SECRET` from that app on Render. The default app slug is `herd-ctrl`. Configure another slug with `TASKBOARD_APP_SLUG`. Keep the app’s expiring user tokens enabled. The server holds GitHub App user credentials on its private persistent disk. The client keeps only board credentials in its owner-readable session file.
 

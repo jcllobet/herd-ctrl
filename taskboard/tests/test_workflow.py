@@ -352,7 +352,7 @@ class Workflow(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             states = list(pool.map(lambda _: self.cli("show", 2)["needs"][0]["state"], range(6)))
         self.assertEqual(states, ["running"] * 6)
-        self.cli("ask", 1, "Continue?", "--claim", token)
+        self.cli("ask", 1, "Continue?", f"--claim={token}")
         self.assertEqual(self.cli("show", 1)["notes"][0], {"at_ms": 123, "author": "maya",
                              "text": "Existing note", "actor_type": "unspecified", "via": None})
         with closing(sqlite3.connect(self.db)) as db:
