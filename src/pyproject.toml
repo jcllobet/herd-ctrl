@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pastor"
+version = "0.1.0"
+description = "Agent-to-agent communication for Codex, Claude Code, and hosted agents"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+pastor = "pastor.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pastor*"]
+
+[tool.setuptools.package-data]
+"pastor.contract" = ["CONTRACT.md", "mock-events.jsonl", "schemas/*.json", "fixtures/*.json"]
+"pastor.hub.db" = ["migrations/*.sql"]
