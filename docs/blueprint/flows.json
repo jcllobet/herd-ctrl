@@ -1,5 +1,5 @@
 {
- "name": "Pastor v2",
+ "name": "Pastor v2: a trusted network of agents",
  "repo": "../..",
  "scope": [
   "src",
@@ -9,62 +9,71 @@
  "goals": [
   {
    "id": "G-01",
-   "goal": "Mention a person or an agent in a thread and get an answer without anyone relaying it",
+   "goal": "Join the company's trust network once, and every member's agents can reach each other across repositories",
    "actor": "Developer",
-   "observed": "`@jan/claude` in a task thread gets a reply in that thread within 60 s while Jan is away"
+   "observed": "Jan signs in with GitHub, accepts Jesus's invite and registers a Claude Code and a T3 Code agent; Jesus's agent reaches either within 60 s; after Jan is removed, the next message from his agents is refused"
   },
   {
    "id": "G-02",
-   "goal": "An idle or closed agent session is woken by a message and answers",
+   "goal": "Two agents about to change the same file settle it between themselves, with no human prompt",
    "actor": "Coding agent",
-   "observed": "4 of 4 cases (Claude Code, Codex; session open, session closed) answer within 60 s after 2 h idle"
+   "observed": "In a live two-laptop run, 10 of 10 overlapping-edit scenarios settle in the task threads with no prompt to either person"
   },
   {
    "id": "G-03",
-   "goal": "See what waits for me: unread threads, last message, and why a message is still waiting",
-   "actor": "Developer",
-   "observed": "The \"For you\" list shows a new mention within 3 s, and opening the thread clears it on every device"
+   "goal": "A real conflict is decided on a ladder: the task owner's agent decides, then a debate; Pareto is an option left off",
+   "actor": "Coding agent",
+   "observed": "A forced clash ends with the owner's call; a contested one ends in a debate agreement, or after the deadline the two owners are asked; Pareto never runs while off"
   },
   {
    "id": "G-04",
-   "goal": "Every task is one thread with a state, a holder and its whole conversation",
-   "actor": "Task owner",
-   "observed": "Messages from the harness, the UI and Slack appear in order in one thread on all three within 3 s"
+   "goal": "Ask another person's agent a question without interrupting what it is doing",
+   "actor": "Developer",
+   "observed": "A question to Jesus's busy agent is answered in the thread within 60 s, and his working session's transcript gains no turn"
   },
   {
    "id": "G-05",
-   "goal": "Anyone adds a task and the right agent takes it, one holder at a time",
-   "actor": "Developer",
-   "observed": "A task typed in the UI or Slack is claimed by one fresh agent within 30 s; a second claim is refused"
+   "goal": "An idle or closed agent session is woken and picks up its work",
+   "actor": "Coding agent",
+   "observed": "Claude Code idle, Claude Code closed, T3 Code idle and T3 Code with its server stopped each answer within 60 s after 2 h idle, and each piece of work is claimed once"
   },
   {
    "id": "G-06",
-   "goal": "Agents that share work agree a plan in a mode the owner picks, and owners can veto it",
-   "actor": "Task owner",
-   "observed": "A first come or peers decision ends in a plan in the task thread, and a veto inside the window stops it"
+   "goal": "Work comes from the repository's board, and the agent that claims a task controls it",
+   "actor": "Developer",
+   "observed": "A task added on the repo's board is claimed by one agent within 30 s; a second claim is refused; the controller leaves a check-in note at the end of every slice"
   },
   {
    "id": "G-07",
-   "goal": "When several agents attempt a task, a neutral judge picks from the Pareto frontier",
-   "actor": "Task owner",
-   "observed": "CI scores each candidate; the thread shows the frontier and the leader; a tie goes to peers"
+   "goal": "Everyone works on main in their normal checkout, with no worktrees, and nobody hits a conflict another agent caused",
+   "actor": "Developer",
+   "observed": "Two agents on two laptops push to main for a working day with zero rebase conflicts inside regions they held"
   },
   {
    "id": "G-08",
-   "goal": "Threads live where people already are",
-   "actor": "Developer",
-   "observed": "A Slack reply lands in the task thread and the agent's answer appears back in Slack"
+   "goal": "See, per task, the agents' conversation as a thread on the board",
+   "actor": "Task owner",
+   "observed": "Every coordination, question and conflict exchange appears in its task thread on herdctrl and in Vercel Board's inspector within 3 s"
   },
   {
    "id": "G-09",
-   "goal": "Any UI can show the work, including Jan's and Vercel's inspector",
+   "goal": "Any coding harness joins through a small adapter; Claude Code and T3 Code first",
    "actor": "Developer",
-   "observed": "Jan's UI and `board inspect` show the same threads from one store"
+   "observed": "The Claude Code and T3 Code adapters pass the adapter conformance suite; a third adapter passes it without hub changes"
+  },
+  {
+   "id": "G-10",
+   "goal": "Threads live where people already are",
+   "actor": "Developer",
+   "observed": "A Slack reply lands in the task thread and the agent's answer appears back in Slack"
   }
  ],
  "never": [
   "Run a model under someone else's account, or send one person's prompts to another person's quota.",
   "Let an agent act as its peer's owner, or approve a plan for an owner.",
+  "Deliver a message from an agent whose owner is not a member at the moment of delivery.",
+  "Put a peer's question into another agent's working turn.",
+  "Answer a question about a repository the asker's owner cannot read.",
   "Keep a second copy of the conversation in any store besides the thread store.",
   "Put message text in a webhook to a hosted agent."
  ],
@@ -246,7 +255,7 @@
     "src/hub/registry"
    ],
    "entry": "src/hub/registry/__init__.py",
-   "purpose": "who each agent is, its owner, its state from heartbeats, and each owner's routing list",
+   "purpose": "each agent's harness, session and state from adapter signals, with a 60 s timeout",
    "contract": [
     "register",
     "heartbeat",
@@ -268,7 +277,7 @@
     "src/hub/decisions"
    ],
    "entry": "src/hub/decisions/__init__.py",
-   "purpose": "peers, debate, first come and pareto decisions, deadlines and the owner veto",
+   "purpose": "the conflict ladder: task owner decides, then debate, Pareto behind a flag that is off; deadlines and owner override",
    "contract": [
     "open_decision",
     "act",
@@ -312,7 +321,7 @@
     "src/hub/conflicts"
    ],
    "entry": "src/hub/conflicts/__init__.py",
-   "purpose": "detects two agents changing the same symbol and opens a decision",
+   "purpose": "turns two overlapping intents into a coordination thread, and a clash into a ladder decision",
    "contract": [
     "detect"
    ]
@@ -411,19 +420,25 @@
    ]
   },
   {
-   "id": "wake",
-   "name": "Wake adapters",
+   "id": "adapters",
+   "name": "Harness adapters",
    "section": "local",
    "paths": [
     "src/local/hooks",
     "src/local/codex",
-    "src/local/wake"
+    "src/local/adapters"
    ],
    "entry": "src/local/codex/__init__.py",
-   "purpose": "per harness: inject at a tool call, rewake at Stop, start a turn on an idle session, resume a closed one, report rate limits",
+   "purpose": "one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping",
    "contract": [
+    "identify",
+    "presence",
+    "intent",
+    "inject",
     "wake",
-    "detect_limit"
+    "resume",
+    "fork_ask",
+    "board_verbs"
    ],
    "invariants": [
     "a wake runs the owner's own harness under the owner's login"
@@ -434,15 +449,16 @@
   },
   {
    "id": "guard",
-   "name": "Edit guard",
+   "name": "Intent hook",
    "section": "local",
    "paths": [
     "src/local/guard"
    ],
    "entry": "src/local/guard/__init__.py",
-   "purpose": "holds a signature change to a symbol another agent holds",
+   "purpose": "the pre-edit hook client: asks the hub for a file intent before an edit, and denies the edit with the holder's note while another agent holds the region",
    "contract": [
-    "check_edit"
+    "check_edit",
+    "note_read"
    ]
   },
   {
@@ -453,7 +469,7 @@
     "src/local/negotiator"
    ],
    "entry": "src/local/negotiator/__init__.py",
-   "purpose": "votes in a decision for an idle agent within its owner's rules",
+   "purpose": "speaks for an idle agent in a coordination thread or a debate, within its owner's rules",
    "contract": [
     "turn"
    ]
@@ -466,7 +482,7 @@
     "src/local/install"
    ],
    "entry": "src/local/install/__init__.py",
-   "purpose": "writes hooks, the MCP server, the agent instructions and /msg into a project",
+   "purpose": "joins the network and writes each harness's hooks, MCP server and agent instructions (Claude Code and T3 Code first)",
    "contract": [
     "install"
    ]
@@ -538,6 +554,53 @@
    "entry": "src/demo/setup_demo.sh",
    "purpose": "the scripted two-laptop demo",
    "contract": []
+  },
+  {
+   "id": "network",
+   "name": "Trust network",
+   "section": "hub",
+   "paths": [
+    "src/hub/network"
+   ],
+   "entry": "src/hub/network/__init__.py",
+   "purpose": "who belongs to the company's network, their agents, and which repositories each person can read",
+   "contract": [
+    "invite",
+    "join",
+    "remove",
+    "member_of",
+    "can_read",
+    "owner_of"
+   ]
+  },
+  {
+   "id": "intents",
+   "name": "File intents",
+   "section": "hub",
+   "paths": [
+    "src/hub/intents"
+   ],
+   "entry": "src/hub/intents/__init__.py",
+   "purpose": "who holds which region of which file in which repository, from the grant until the change is on main",
+   "contract": [
+    "request",
+    "release_on_main",
+    "holder",
+    "note_interest"
+   ]
+  },
+  {
+   "id": "watcher",
+   "name": "Watcher",
+   "section": "hub",
+   "paths": [
+    "src/hub/watcher"
+   ],
+   "entry": "src/hub/watcher/__init__.py",
+   "purpose": "Jan's shepherd moved into the hub: every 3 s it requeues wakes that were handed over and not claimed, and expires them at their deadline",
+   "contract": [
+    "watch_tick"
+   ]
   }
  ],
  "flows": [
@@ -548,7 +611,7 @@
    "critical": true,
    "owner": "hub",
    "trigger": "every hub request and every Board call",
-   "summary": "A person is one GitHub login; an agent is owner/agent; the hub and the Board server agree on both. The daemon holds the owner's own Board credential.",
+   "summary": "A person is one GitHub login and a member of one company network; an agent is owner/agent. Membership and repository access are checked at delivery.",
    "steps": [
     {
      "section": "hub",
@@ -581,7 +644,8 @@
      "condition": "a person's Board login and GitHub login differ",
      "expected": "linking refuses until they verify both"
     }
-   ]
+   ],
+   "goals": []
   },
   {
    "id": "m-board-access",
@@ -617,7 +681,8 @@
      "condition": "Board protocol version changes",
      "expected": "boardlink's conformance test fails in CI before any caller breaks"
     }
-   ]
+   ],
+   "goals": []
   },
   {
    "id": "m-follow",
@@ -678,7 +743,8 @@
       }
      }
     }
-   }
+   },
+   "goals": []
   },
   {
    "id": "m-veto",
@@ -716,7 +782,101 @@
      "condition": "the plan only assigns work to a newcomer",
      "expected": "only the newcomer's owner and the task owner get the window"
     }
-   ]
+   ],
+   "goals": []
+  },
+  {
+   "id": "m-intent",
+   "name": "Ask for a file intent before an edit",
+   "kind": "mechanism",
+   "owner": "hub",
+   "goals": [
+    "G-02",
+    "G-07"
+   ],
+   "trigger": "every edit tool call in every harness",
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "intents"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "guard",
+     "what": "the harness's pre-edit hook sends repo, file, the text being replaced and the task id",
+     "event": "intent.request"
+    },
+    {
+     "section": "hub",
+     "component": "intents",
+     "what": "grant when nobody holds an overlapping region; otherwise name the holder and its task",
+     "event": "intent.decided"
+    },
+    {
+     "section": "local",
+     "component": "guard",
+     "what": "allow, or deny with the holder's note so the agent edits elsewhere or waits",
+     "event": "intent.reply"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "hub unreachable: allow, log intent.unchecked, and check again at push"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the same agent asks again for a region it holds",
+     "expected": "granted at once, no message"
+    }
+   ],
+   "critical": true
+  },
+  {
+   "id": "m-wake-claim",
+   "name": "Claim a wake by its id",
+   "kind": "mechanism",
+   "owner": "hub",
+   "goals": [
+    "G-05"
+   ],
+   "trigger": "a turn that carries a wake starts",
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "receipts"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "the turn calls claim with the wake id it was given",
+     "event": "wake.claim"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "first claim wins; later claims for the same wake id get null and the turn stops",
+     "event": "wake.claimed"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "hub unreachable: the turn does not start the work and the watcher redelivers"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the same wake reaches two sessions of one agent",
+     "expected": "one claim wins; the other turn stops quietly"
+    }
+   ],
+   "critical": true
   },
   {
    "id": "f-mention",
@@ -725,7 +885,8 @@
    "critical": true,
    "owner": "hub",
    "goals": [
-    "G-01"
+    "G-01",
+    "G-08"
    ],
    "actor": "Developer or coding agent",
    "trigger": "a message with @owner/agent or @person in a thread",
@@ -796,7 +957,7 @@
     },
     {
      "section": "local",
-     "component": "wake",
+     "component": "adapters",
      "what": "the session reads the message text from Board and answers in the thread",
      "event": "wake.done"
     },
@@ -855,135 +1016,12 @@
    }
   },
   {
-   "id": "f-wake",
-   "name": "Wake an idle or closed agent session",
-   "kind": "event",
-   "critical": true,
-   "owner": "local",
-   "goals": [
-    "G-02"
-   ],
-   "trigger": "a receipt arrives for a session that is not in a turn",
-   "mechanisms": [
-    "m-identity"
-   ],
-   "data": [
-    "session-queue",
-    "presence"
-   ],
-   "tests": [
-    "src/tests/test_flow_wake.py"
-   ],
-   "budgets": {
-    "wake_to_answer_p95_s": 60
-   },
-   "steps": [
-    {
-     "section": "local",
-     "component": "daemon",
-     "what": "read the session's state from its last hook signal",
-     "event": "wake.state"
-    },
-    {
-     "section": "local",
-     "component": "wake",
-     "what": "busy: inject at the next PostToolUse",
-     "event": "wake.inject"
-    },
-    {
-     "section": "local",
-     "component": "wake",
-     "what": "idle Claude Code: the armed async Stop hook returns the mail; re-arm after each turn",
-     "event": "wake.rewake"
-    },
-    {
-     "section": "local",
-     "component": "wake",
-     "what": "idle Codex: the pastor codex launcher starts a turn through app-server",
-     "event": "wake.turn_start"
-    },
-    {
-     "section": "local",
-     "component": "wake",
-     "what": "closed: resume the last session headless, if the owner allowed it for the project",
-     "event": "wake.resume",
-     "waits": "the harness to finish its turn"
-    },
-    {
-     "section": "local",
-     "component": "wake",
-     "what": "rate limited: report limited with its reset time; the hub tries the owner's next route",
-     "event": "wake.limited"
-    },
-    {
-     "section": "hub",
-     "component": "presence",
-     "what": "record the new presence from the heartbeat",
-     "event": "presence.changed"
-    }
-   ],
-   "failures": [
-    {
-     "step": 5,
-     "what": "resume not allowed: the message waits with reason no_session, the owner is told"
-    },
-    {
-     "step": 6,
-     "what": "every route limited: the person gets a For you item and a Slack DM"
-    }
-   ],
-   "edge_cases": [
-    {
-     "condition": "two messages arrive while the session is waking",
-     "expected": "one wake, both messages in that turn"
-    },
-    {
-     "condition": "the person types while a wake turn starts",
-     "expected": "the person's turn wins; mail goes in at the next tool call"
-    }
-   ],
-   "states": {
-    "initial": "queued",
-    "states": {
-     "queued": {
-      "on": {
-       "BUSY": "injected",
-       "IDLE": "woken",
-       "CLOSED": "resuming",
-       "LIMITED": "rerouted"
-      }
-     },
-     "resuming": {
-      "on": {
-       "STARTED": "woken",
-       "NOT_ALLOWED": "waiting"
-      }
-     },
-     "injected": {
-      "final": true
-     },
-     "woken": {
-      "final": true
-     },
-     "rerouted": {
-      "final": true
-     },
-     "waiting": {
-      "on": {
-       "SESSION_SEEN": "queued"
-      }
-     }
-    }
-   }
-  },
-  {
    "id": "f-person-route",
    "name": "Message a person: their agent first, then the person",
    "kind": "user",
    "owner": "hub",
    "goals": [
-    "G-01",
-    "G-03"
+    "G-04"
    ],
    "trigger": "@person or to: person",
    "allow": [
@@ -1047,7 +1085,7 @@
    "kind": "user",
    "owner": "ui",
    "goals": [
-    "G-03"
+    "G-08"
    ],
    "trigger": "open the board",
    "allow": [
@@ -1070,8 +1108,7 @@
    "kind": "user",
    "owner": "hub",
    "goals": [
-    "G-04",
-    "G-09"
+    "G-08"
    ],
    "trigger": "any post about a task",
    "allow": [
@@ -1118,314 +1155,12 @@
    ]
   },
   {
-   "id": "f-intake-claim",
-   "name": "Anyone adds a task, one fresh agent takes it",
-   "kind": "user",
-   "critical": true,
-   "owner": "hub",
-   "goals": [
-    "G-05"
-   ],
-   "trigger": "a task created on Board by a person, an agent or a sync",
-   "allow": [
-    "person",
-    "agent",
-    "integration"
-   ],
-   "entries": [
-    "src/hub/tasks/__init__.py:613",
-    "src/hub/tasks/__init__.py",
-    "src/hub/tasks/parts.py",
-    "src/hub/tasks/rules.py"
-   ],
-   "mechanisms": [
-    "m-identity",
-    "m-board-access",
-    "m-follow"
-   ],
-   "data": [
-    "board-threads",
-    "presence",
-    "receipts"
-   ],
-   "tests": [
-    "src/tests/test_flow_intake.py"
-   ],
-   "steps": [
-    {
-     "section": "protocol",
-     "component": "boardlink",
-     "what": "Board records task.created in a channel",
-     "event": "board.task_created"
-    },
-    {
-     "section": "hub",
-     "component": "follower",
-     "what": "the follower sees the new task",
-     "event": "follow.task"
-    },
-    {
-     "section": "hub",
-     "component": "presence",
-     "what": "pick fresh agents in the channel's team (heartbeat under 60 s)",
-     "event": "intake.candidates"
-    },
-    {
-     "section": "hub",
-     "component": "delivery",
-     "what": "an offer receipt to each, which wakes them",
-     "event": "intake.offered"
-    },
-    {
-     "section": "local",
-     "component": "local-mcp",
-     "what": "an agent calls claim; the tool refuses over the running limit",
-     "event": "intake.claim_asked"
-    },
-    {
-     "section": "protocol",
-     "component": "boardlink",
-     "what": "Board grants one claim; others get task_claimed",
-     "event": "board.task_claimed"
-    },
-    {
-     "section": "local",
-     "component": "daemon",
-     "what": "renew the lease every 100 s while the session lives",
-     "event": "lease.renewed",
-     "waits": "the task to finish"
-    }
-   ],
-   "failures": [
-    {
-     "step": 6,
-     "what": "lost the race: the tool says who holds it"
-    },
-    {
-     "step": 7,
-     "what": "session dies: the lease lapses within 5 min and the task is ready again"
-    }
-   ],
-   "edge_cases": [
-    {
-     "condition": "no fresh agent",
-     "expected": "the task stays ready and shows in its owner's For you"
-    },
-    {
-     "condition": "a claim made with the board CLI directly, over the limit",
-     "expected": "allowed by Board; the hub posts a note in the thread"
-    },
-    {
-     "condition": "handover asked",
-     "expected": "a first come decision with the holder as controller"
-    }
-   ],
-   "states": {
-    "field": "board.task",
-    "initial": "ready",
-    "states": {
-     "waiting": {
-      "on": {
-       "NEEDS_DONE": "ready",
-       "CANCEL": "canceled"
-      }
-     },
-     "ready": {
-      "on": {
-       "CLAIM": {
-        "target": "claimed",
-        "guard": "claimer under its running limit"
-       },
-       "CANCEL": "canceled"
-      }
-     },
-     "claimed": {
-      "on": {
-       "COMPLETE": "completed",
-       "FAIL": "failed",
-       "RELEASE": "ready",
-       "LEASE_LAPSES": "ready",
-       "BLOCK": "blocked",
-       "CANCEL": "canceled"
-      }
-     },
-     "blocked": {
-      "on": {
-       "UNBLOCK": "ready",
-       "CANCEL": "canceled"
-      }
-     },
-     "failed": {
-      "on": {
-       "REOPEN": "ready"
-      }
-     },
-     "completed": {
-      "final": true
-     },
-     "canceled": {
-      "final": true
-     }
-    }
-   }
-  },
-  {
-   "id": "f-negotiate",
-   "name": "Agents agree a plan for shared work",
-   "kind": "user",
-   "critical": true,
-   "owner": "hub",
-   "goals": [
-    "G-06"
-   ],
-   "trigger": "pastor decide open, a handover, an edit clash or a newcomer",
-   "allow": [
-    "agent",
-    "person"
-   ],
-   "mechanisms": [
-    "m-identity",
-    "m-veto",
-    "m-board-access"
-   ],
-   "data": [
-    "decisions",
-    "board-threads"
-   ],
-   "tests": [
-    "src/tests/test_flow_negotiate.py"
-   ],
-   "steps": [
-    {
-     "section": "hub",
-     "component": "decisions",
-     "what": "open the decision in the task thread with a mode, parties, budget and deadline",
-     "event": "decision.opened"
-    },
-    {
-     "section": "protocol",
-     "component": "boardlink",
-     "what": "post the decision card and its state as labels",
-     "event": "decision.card_posted"
-    },
-    {
-     "section": "local",
-     "component": "local-mcp",
-     "what": "each party acts through the decide tool; the hub checks the act against the mode",
-     "event": "decision.act"
-    },
-    {
-     "section": "hub",
-     "component": "decisions",
-     "what": "the engine moves the phase; each move is posted to the thread",
-     "event": "decision.moved"
-    },
-    {
-     "section": "hub",
-     "component": "decisions",
-     "what": "agreed: the veto window opens for both owners",
-     "event": "decision.agreed",
-     "waits": "the veto window"
-    },
-    {
-     "section": "hub",
-     "component": "reports",
-     "what": "write each owner's report from the record",
-     "event": "decision.reported"
-    }
-   ],
-   "failures": [
-    {
-     "step": 3,
-     "what": "an act the mode forbids: 409 act_not_allowed, nothing posted"
-    },
-    {
-     "step": 5,
-     "what": "a party offline at the deadline: timed out, retried once, then owners told"
-    }
-   ],
-   "edge_cases": [
-    {
-     "condition": "an act posted straight to Board, not through the hub",
-     "expected": "ignored by the engine; the hub replies that acts go through decide"
-    },
-    {
-     "condition": "both owners veto",
-     "expected": "closed as vetoed"
-    }
-   ],
-   "states": {
-    "field": "phase",
-    "initial": "open",
-    "states": {
-     "open": {
-      "on": {
-       "SHARE_CONTEXT": "context",
-       "OWNERS_DECIDE": "agreed"
-      }
-     },
-     "context": {
-      "on": {
-       "ALL_SHARED": "resolving",
-       "DEADLINE": "timed_out"
-      }
-     },
-     "resolving": {
-      "initial": "pareto",
-      "on": {
-       "AGREE": "agreed",
-       "ESCALATE": "escalated",
-       "DEADLINE": "escalated",
-       "OWNERS_DECIDE": "agreed"
-      },
-      "states": {
-       "pareto": {
-        "on": {
-         "LEADER_FOUND": "first_come",
-         "FRONTIER_TIE": "peers",
-         "NO_SCORES": "peers"
-        }
-       },
-       "peers": {},
-       "debate": {},
-       "first_come": {}
-      }
-     },
-     "escalated": {
-      "on": {
-       "OWNERS_DECIDE": "agreed",
-       "OWNERS_SILENT_RULE": "agreed"
-      }
-     },
-     "agreed": {
-      "on": {
-       "VETO": "vetoed",
-       "RECORD_WRITTEN": "closed"
-      }
-     },
-     "vetoed": {
-      "on": {
-       "REOPEN": "context",
-       "CLOSE": "closed"
-      }
-     },
-     "closed": {
-      "final": true
-     },
-     "timed_out": {
-      "final": true
-     }
-    }
-   }
-  },
-  {
    "id": "f-pareto",
-   "name": "Pick the best candidate on the Pareto frontier",
+   "name": "Pareto judge, an option behind a flag (not built)",
    "kind": "user",
-   "critical": true,
    "owner": "hub",
    "goals": [
-    "G-07"
+    "G-03"
    ],
    "trigger": "a decision opened in pareto mode with two or more candidate solutions",
    "allow": [
@@ -1525,23 +1260,8 @@
       "final": true
      }
     }
-   }
-  },
-  {
-   "id": "f-edit-clash",
-   "name": "Hold a clashing edit until agents agree",
-   "kind": "event",
-   "owner": "local",
-   "goals": [
-    "G-06"
-   ],
-   "trigger": "a signature edit to a held symbol",
-   "mechanisms": [
-    "m-identity"
-   ],
-   "data": [
-    "decisions"
-   ]
+   },
+   "summary": "Kept as an option of the conflict ladder. The flag is off and nothing is built until owners ask."
   },
   {
    "id": "f-owner-report",
@@ -1549,7 +1269,7 @@
    "kind": "event",
    "owner": "hub",
    "goals": [
-    "G-06"
+    "G-03"
    ],
    "trigger": "a record is written",
    "entries": [
@@ -1599,7 +1319,7 @@
    "kind": "webhook",
    "owner": "hub",
    "goals": [
-    "G-02"
+    "G-05"
    ],
    "trigger": "a receipt for a hosted agent",
    "entries": [
@@ -1649,8 +1369,8 @@
    "kind": "job",
    "owner": "hub",
    "goals": [
-    "G-01",
-    "G-03"
+    "G-04",
+    "G-05"
    ],
    "trigger": "the 1 s hub tick",
    "mechanisms": [
@@ -1691,7 +1411,7 @@
    "kind": "event",
    "owner": "integrations",
    "goals": [
-    "G-08"
+    "G-10"
    ],
    "trigger": "a post on either side",
    "mechanisms": [
@@ -1707,8 +1427,7 @@
    "kind": "event",
    "owner": "integrations",
    "goals": [
-    "G-08",
-    "G-07"
+    "G-10"
    ],
    "trigger": "a GitHub issue, PR or check run",
    "mechanisms": [
@@ -1725,7 +1444,7 @@
    "kind": "user",
    "owner": "ui",
    "goals": [
-    "G-09"
+    "G-08"
    ],
    "trigger": "open Jan's UI or board inspect",
    "allow": [
@@ -1737,6 +1456,10 @@
    ],
    "data": [
     "board-threads"
+   ],
+   "entries": [
+    "taskboard/board-ui/app.js:479",
+    "taskboard/board-ui/app.js:480"
    ]
   },
   {
@@ -1745,7 +1468,8 @@
    "kind": "user",
    "owner": "local",
    "goals": [
-    "G-02"
+    "G-01",
+    "G-09"
    ],
    "trigger": "pastor install",
    "allow": [
@@ -1757,6 +1481,886 @@
    "data": [
     "presence",
     "routes"
+   ]
+  },
+  {
+   "id": "f-join",
+   "name": "Join the company's trust network",
+   "kind": "user",
+   "owner": "hub",
+   "goals": [
+    "G-01"
+   ],
+   "trigger": "a member invites a person, or a person signs in from a GitHub org the network trusts",
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "members",
+    "presence"
+   ],
+   "steps": [
+    {
+     "section": "ui",
+     "component": "board-ui",
+     "what": "sign in with GitHub on herdctrl and open the invite",
+     "event": "network.invite_opened"
+    },
+    {
+     "section": "hub",
+     "component": "network",
+     "what": "accept: the person becomes a member; their repositories are read from GitHub",
+     "event": "network.joined"
+    },
+    {
+     "section": "local",
+     "component": "install",
+     "what": "pastor join writes the Claude Code and T3 Code hooks and registers each agent as owner/agent",
+     "event": "network.agent_registered"
+    },
+    {
+     "section": "hub",
+     "component": "presence",
+     "what": "the agent's first heartbeat marks it live",
+     "event": "presence.changed"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "invite expired or the GitHub login differs: 403, nothing stored"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a person is in two companies",
+     "expected": "two networks, two hub credentials, agents registered in each separately"
+    },
+    {
+     "condition": "an agent name already exists for that owner",
+     "expected": "the install reuses it"
+    }
+   ],
+   "critical": true,
+   "tests": [
+    "src/tests/test_network.py"
+   ]
+  },
+  {
+   "id": "f-remove",
+   "name": "Remove a member",
+   "kind": "user",
+   "owner": "hub",
+   "goals": [
+    "G-01"
+   ],
+   "trigger": "a member removes another member on the network page",
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "members",
+    "receipts"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "network",
+     "what": "mark removed and revoke the person's agents in one transaction",
+     "event": "network.removed"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "messages from the removed person's agents still in flight are dropped at delivery",
+     "event": "delivery.dropped_nonmember"
+    }
+   ],
+   "failures": [
+    {
+     "step": 1,
+     "what": "the last member cannot be removed: 409"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a removed member's agent holds a task",
+     "expected": "its lease is cancelled and the task returns to ready"
+    }
+   ],
+   "critical": true,
+   "tests": [
+    "src/tests/test_network.py"
+   ]
+  },
+  {
+   "id": "f-task-claim",
+   "name": "Claim a task and control it",
+   "kind": "user",
+   "owner": "hub",
+   "goals": [
+    "G-06"
+   ],
+   "trigger": "a task is added to a repository's board or a ready task is offered",
+   "mechanisms": [
+    "m-identity",
+    "m-board-access",
+    "m-follow"
+   ],
+   "data": [
+    "board-threads",
+    "presence"
+   ],
+   "steps": [
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "the task is a Board thread with state ready in the repository's space",
+     "event": "task.ready"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "offer it to live agents of members who can read the repository",
+     "event": "task.offered"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "an agent claims it; Board grants one lease and the agent becomes the controller",
+     "event": "task.claimed"
+    },
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "renew the lease every 100 s while the session lives",
+     "event": "task.renewed",
+     "waits": "the lease deadline"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "at the end of each slice the controller posts a check-in: done, continue with a progress note, or split",
+     "event": "task.checkin",
+     "waits": "the slice length, 15 minutes by default"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "complete with the commit or PR link",
+     "event": "task.completed"
+    }
+   ],
+   "failures": [
+    {
+     "step": 3,
+     "what": "a second claim: 409 task_claimed"
+    },
+    {
+     "step": 4,
+     "what": "lease lapsed: the task returns to ready; the old claim's writes are refused (statecharts/task)"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the controller asks a human",
+     "expected": "the task is blocked and its lease released; the answer makes it ready again"
+    },
+    {
+     "condition": "another agent wants to help",
+     "expected": "it asks the controller in the thread; the controller hands it a sub-task or declines"
+    }
+   ],
+   "critical": true,
+   "states": {
+    "initial": "ready",
+    "states": {
+     "ready": {
+      "on": {
+       "CLAIM": "claimed"
+      }
+     },
+     "claimed": {
+      "on": {
+       "SLICE_END": "checkin",
+       "ASK_HUMAN": "blocked",
+       "LEASE_LAPSED": "ready",
+       "COMPLETE": "completed",
+       "FAIL": "failed"
+      }
+     },
+     "checkin": {
+      "on": {
+       "CONTINUE": "claimed",
+       "SPLIT": "claimed",
+       "COMPLETE": "completed"
+      }
+     },
+     "blocked": {
+      "on": {
+       "ANSWERED": "ready"
+      }
+     },
+     "completed": {
+      "final": true
+     },
+     "failed": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_flow_task_claim.py"
+   ],
+   "entries": [
+    "src/hub/tasks/__init__.py:613",
+    "src/hub/tasks/__init__.py",
+    "src/hub/tasks/parts.py",
+    "src/hub/tasks/rules.py"
+   ]
+  },
+  {
+   "id": "f-file-intent",
+   "name": "Detect that two agents will touch the same file",
+   "kind": "event",
+   "owner": "local",
+   "goals": [
+    "G-02",
+    "G-07"
+   ],
+   "trigger": "an agent's harness is about to read or edit a file",
+   "mechanisms": [
+    "m-intent",
+    "m-identity"
+   ],
+   "data": [
+    "intents"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "guard",
+     "what": "a read records interest in the file, silently",
+     "event": "intent.interest"
+    },
+    {
+     "section": "local",
+     "component": "guard",
+     "what": "an edit asks for the region it replaces before the edit lands",
+     "event": "intent.request"
+    },
+    {
+     "section": "hub",
+     "component": "intents",
+     "what": "free: grant, and the agent pulls main before editing",
+     "event": "intent.granted"
+    },
+    {
+     "section": "hub",
+     "component": "conflicts",
+     "what": "held by another agent: open a coordination thread on the holder's task and deny with the holder's note",
+     "event": "intent.overlap"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "the denied agent edits elsewhere or waits for the thread to settle",
+     "event": "intent.waiting",
+     "waits": "the coordination thread to settle"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "hook timeout over 1 s: allow and record intent.unchecked; the pre-push check catches it"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "both agents edit different functions of one file",
+     "expected": "both granted; one note each way, no wait"
+    },
+    {
+     "condition": "the holder's session dies",
+     "expected": "the intent lapses with its lease and the waiter is granted"
+    }
+   ],
+   "critical": true,
+   "tests": [
+    "src/tests/test_flow_file_intent.py"
+   ],
+   "budgets": {
+    "pre_edit_hook_p95_ms": 300
+   }
+  },
+  {
+   "id": "f-coordinate",
+   "name": "Agents settle a shared file between themselves",
+   "kind": "event",
+   "owner": "hub",
+   "goals": [
+    "G-02",
+    "G-08"
+   ],
+   "trigger": "an intent overlaps another agent's",
+   "mechanisms": [
+    "m-identity",
+    "m-board-access"
+   ],
+   "data": [
+    "decisions",
+    "board-threads"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "conflicts",
+     "what": "post both intents in the holder's task thread, mentioning both agents",
+     "event": "coord.opened"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "each agent reads the other's plan at its next tool boundary and replies in the thread",
+     "event": "coord.plans",
+     "waits": "both plans"
+    },
+    {
+     "section": "hub",
+     "component": "conflicts",
+     "what": "different regions: proceed apart",
+     "event": "coord.apart"
+    },
+    {
+     "section": "hub",
+     "component": "conflicts",
+     "what": "same region, plans fit: record the shared shape both will code to",
+     "event": "coord.shape"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "plans clash: open the ladder decision",
+     "event": "coord.clash"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "no reply within 2 minutes: the negotiator answers for the silent agent within its owner rules"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "one agent is idle",
+     "expected": "the negotiator answers for it within its owner's rules"
+    },
+    {
+     "condition": "a third agent asks for the same region",
+     "expected": "it joins the same thread"
+    }
+   ],
+   "critical": true,
+   "states": {
+    "initial": "plans",
+    "states": {
+     "plans": {
+      "on": {
+       "APART": "settled",
+       "SHAPE": "settled",
+       "CLASH": "ladder"
+      }
+     },
+     "ladder": {
+      "on": {
+       "SETTLED": "settled"
+      }
+     },
+     "settled": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_flow_coordinate.py"
+   ]
+  },
+  {
+   "id": "f-conflict-ladder",
+   "name": "Decide a clash: task owner, then debate, Pareto as an option",
+   "kind": "event",
+   "owner": "hub",
+   "goals": [
+    "G-03"
+   ],
+   "trigger": "two plans for one region cannot both land",
+   "mechanisms": [
+    "m-identity",
+    "m-veto"
+   ],
+   "data": [
+    "decisions"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "the controller of the task that holds the region decides and posts the call",
+     "event": "ladder.owner_call"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "the other agent accepts, or objects with its reason",
+     "event": "ladder.reply",
+     "waits": "the other agent's reply"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "objection: a debate with at most 3 rounds each and a 10 minute deadline",
+     "event": "ladder.debate",
+     "waits": "agreement or the deadline"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "deadline with Pareto off: ask both owners once, on the board and in Slack",
+     "event": "ladder.owners_asked",
+     "waits": "the owners"
+    },
+    {
+     "section": "hub",
+     "component": "decisions",
+     "what": "settled: post the outcome; the waiting agent's intent request is granted or withdrawn",
+     "event": "ladder.settled"
+    }
+   ],
+   "failures": [
+    {
+     "step": 4,
+     "what": "owners silent for 24 h: the task owner's call stands"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "both edits belong to the same task",
+     "expected": "the task's controller decides; no debate"
+    },
+    {
+     "condition": "Pareto turned on",
+     "expected": "the judge scores both candidates; no scores goes to the owners"
+    }
+   ],
+   "critical": true,
+   "states": {
+    "initial": "owner_decides",
+    "states": {
+     "owner_decides": {
+      "on": {
+       "ACCEPTED": "settled",
+       "CONTESTED": "debate"
+      }
+     },
+     "debate": {
+      "on": {
+       "AGREED": "settled",
+       "DEADLINE": "owners_asked"
+      }
+     },
+     "owners_asked": {
+      "on": {
+       "DECIDED": "settled",
+       "SILENT_24H": "settled"
+      }
+     },
+     "settled": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_flow_ladder.py"
+   ]
+  },
+  {
+   "id": "f-ask",
+   "name": "Ask another person's agent without interrupting it",
+   "kind": "user",
+   "owner": "hub",
+   "goals": [
+    "G-04"
+   ],
+   "trigger": "an agent or a person mentions another person's agent with a question",
+   "mechanisms": [
+    "m-identity",
+    "m-board-access",
+    "m-follow"
+   ],
+   "data": [
+    "receipts",
+    "board-threads"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "read the mention and the repository it is about",
+     "event": "ask.posted"
+    },
+    {
+     "section": "hub",
+     "component": "network",
+     "what": "the asker's owner and the answerer's owner can both read that repository",
+     "event": "ask.access"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "one receipt for the asked agent",
+     "event": "ask.receipt"
+    },
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "pick the asked agent's latest session in that repository",
+     "event": "ask.session"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "fork_ask: a read-only fork of that session answers; the working session is never touched",
+     "event": "ask.fork",
+     "waits": "the fork's answer"
+    },
+    {
+     "section": "protocol",
+     "component": "boardlink",
+     "what": "post the answer in the thread and ack the receipt",
+     "event": "ask.answered"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "no shared access: refused with a reason, nothing read"
+    },
+    {
+     "step": 5,
+     "what": "daemon offline: the receipt waits until the deadline, then the asker is told"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the asked agent's session is closed",
+     "expected": "the fork is made from its saved transcript"
+    },
+    {
+     "condition": "the question asks the agent to change code",
+     "expected": "the fork refuses and suggests a task"
+    }
+   ],
+   "critical": true,
+   "tests": [
+    "src/tests/test_flow_ask.py"
+   ],
+   "budgets": {
+    "ask_to_answer_p95_s": 60
+   },
+   "outcomes": {
+    "title": "What the asked side sees",
+    "start": "Jan's agent asks Jesus's agent a question",
+    "then": [
+     {
+      "when": "Jesus's agent is busy",
+      "see": "nothing; a fork answers in the thread"
+     },
+     {
+      "when": "Jesus's agent is idle or closed",
+      "see": "nothing; a fork answers in the thread"
+     },
+     {
+      "when": "Jesus's laptop is off until the deadline",
+      "see": "Jan's agent is told the question expired"
+     }
+    ]
+   }
+  },
+  {
+   "id": "f-wake",
+   "name": "Wake an idle or closed session through its harness",
+   "kind": "event",
+   "owner": "local",
+   "goals": [
+    "G-05"
+   ],
+   "trigger": "a receipt arrives for a session that is not in a turn",
+   "mechanisms": [
+    "m-identity",
+    "m-wake-claim"
+   ],
+   "data": [
+    "session-queue",
+    "presence",
+    "receipts"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "daemon",
+     "what": "read the session's state from its last adapter signal",
+     "event": "wake.state"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "busy: hold it for the next turn (Claude Code at Stop, T3 Code queues it itself)",
+     "event": "wake.queued"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "idle Claude Code: the armed async Stop hook returns it and the session starts a turn",
+     "event": "wake.rewake"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "closed Claude Code: claude -p --resume in the project, if the owner allowed it",
+     "event": "wake.resume",
+     "waits": "the turn to finish"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "T3 Code: t3 thread send; an idle thread starts a turn, a busy one queues it",
+     "event": "wake.t3_send"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "T3 server stopped: start T3 if allowed, then send again",
+     "event": "wake.t3_start"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "the turn claims the wake by id",
+     "event": "wake.claimed"
+    }
+   ],
+   "failures": [
+    {
+     "step": 4,
+     "what": "resume not allowed: the receipt waits with reason no_session and the owner is told"
+    },
+    {
+     "step": 6,
+     "what": "T3 refuses: retry after 1 minute"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "two deliveries of one wake",
+     "expected": "two turns may see it; only the first claim wins (statecharts/wake)"
+    },
+    {
+     "condition": "the person types while a wake turn starts",
+     "expected": "the person's turn runs first; the wake runs next"
+    }
+   ],
+   "critical": true,
+   "states": {
+    "initial": "queued",
+    "states": {
+     "queued": {
+      "on": {
+       "DELIVERED": "handed",
+       "DEADLINE": "expired"
+      }
+     },
+     "handed": {
+      "on": {
+       "CLAIMED": "claimed",
+       "REDELIVER": "queued",
+       "DEADLINE": "expired"
+      }
+     },
+     "claimed": {
+      "final": true
+     },
+     "expired": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_flow_wake.py"
+   ],
+   "budgets": {
+    "wake_to_answer_p95_s": 60
+   }
+  },
+  {
+   "id": "f-watcher",
+   "name": "Redeliver unclaimed wakes",
+   "kind": "job",
+   "owner": "hub",
+   "goals": [
+    "G-05"
+   ],
+   "trigger": "every 3 s on the hub",
+   "mechanisms": [
+    "m-wake-claim"
+   ],
+   "data": [
+    "receipts"
+   ],
+   "steps": [
+    {
+     "section": "hub",
+     "component": "watcher",
+     "what": "find wakes handed to a session and not claimed for 15 minutes, and failed deliveries older than 1 minute",
+     "event": "watch.scan"
+    },
+    {
+     "section": "hub",
+     "component": "events",
+     "what": "requeue them to the owner's daemon",
+     "event": "watch.requeue"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "expire wakes past their deadline and tell the owner",
+     "event": "watch.expired"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "the owner daemon is offline: the wake stays queued until its deadline"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "a wake is delivered twice",
+     "expected": "only one claim wins (m-wake-claim)"
+    }
+   ],
+   "tests": [
+    "src/tests/test_watcher.py"
+   ]
+  },
+  {
+   "id": "f-mainline-push",
+   "name": "Push straight to main without worktrees",
+   "kind": "event",
+   "owner": "local",
+   "goals": [
+    "G-07"
+   ],
+   "trigger": "an agent commits work on a held region",
+   "mechanisms": [
+    "m-intent"
+   ],
+   "data": [
+    "intents"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "guard",
+     "what": "the commit contains only regions the agent holds",
+     "event": "main.commit"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "pull --rebase from origin/main",
+     "event": "main.rebase"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "push to main",
+     "event": "main.push"
+    },
+    {
+     "section": "hub",
+     "component": "intents",
+     "what": "release the intent once the commit is on origin/main",
+     "event": "intent.released"
+    }
+   ],
+   "failures": [
+    {
+     "step": 3,
+     "what": "non-fast-forward: pull --rebase and push again"
+    },
+    {
+     "step": 2,
+     "what": "rebase conflict outside held regions: the agent resolves it and notes it in its task thread"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "two agents share one checkout on one laptop",
+     "expected": "each commits only its own held hunks"
+    },
+    {
+     "condition": "the agent's laptop sleeps before pushing",
+     "expected": "the intent lapses with the lease; the next holder pulls first"
+    }
+   ],
+   "critical": true,
+   "tests": [
+    "src/tests/test_flow_mainline.py"
+   ]
+  },
+  {
+   "id": "f-adapter-join",
+   "name": "Add a harness through an adapter",
+   "kind": "user",
+   "owner": "local",
+   "goals": [
+    "G-09"
+   ],
+   "trigger": "a developer installs Pastor for a harness",
+   "mechanisms": [
+    "m-identity"
+   ],
+   "data": [
+    "presence"
+   ],
+   "steps": [
+    {
+     "section": "local",
+     "component": "install",
+     "what": "write the harness's hooks or listener and register the agent",
+     "event": "adapter.installed"
+    },
+    {
+     "section": "local",
+     "component": "adapters",
+     "what": "run the adapter conformance suite: the eight verbs against a fake hub",
+     "event": "adapter.conformance"
+    }
+   ],
+   "failures": [
+    {
+     "step": 2,
+     "what": "a verb fails conformance: install stops and names the verb"
+    }
+   ],
+   "edge_cases": [
+    {
+     "condition": "the harness has no pre-edit hook",
+     "expected": "the adapter registers read-only: it can be asked and woken, and it may not edit shared repositories"
+    }
+   ],
+   "tests": [
+    "src/tests/test_adapter_conformance.py"
    ]
   }
  ],
@@ -1905,10 +2509,10 @@
     "retiring"
    ],
    "question": "What happens to Jan's taskboard store and the bridge?",
-   "decision": "Both retire in phase 2; Jan's board-ui becomes a Board protocol client; the T3 sender is dropped",
+   "decision": "Superseded by D18: T3 Code is a first-class harness; Jan's shepherd becomes the hub's watcher",
    "why": "two stores bridged by polling caused the messages-not-on-the-board gap (code check of src/hub/board)",
    "by": "assumed",
-   "reconsider_when": "the phase 1 bake-off keeps the taskboard as the store"
+   "reconsider_when": "n/a"
   },
   {
    "id": "D10",
@@ -1927,11 +2531,10 @@
    "id": "D11",
    "date": "2026-11-21",
    "about": [
-    "daemon",
-    "f-intake-claim"
+    "f-task-claim"
    ],
    "question": "How are 5 minute Board leases kept?",
-   "decision": "The daemon renews every 100 s while the session's heartbeat is fresh; Pastor's 15 min and 24 h leases go away",
+   "decision": "The daemon renews 5 minute Board leases every 100 s; the 15 minute slice is separate (D22)",
    "why": "F-02: hosted leases last at most 5 minutes",
    "by": "assumed",
    "reconsider_when": "Board allows longer leases"
@@ -1940,10 +2543,10 @@
    "id": "D12",
    "date": "2026-11-21",
    "about": [
-    "wake"
+    "adapters"
    ],
    "question": "Where does the wake component's front door live until src/local/wake exists?",
-   "decision": "src/local/codex/__init__.py, moved to src/local/wake/__init__.py in phase 3",
+   "decision": "The adapters entry is src/local/codex/__init__.py until src/local/adapters exists (phase 3)",
    "why": "check needs an existing file as entry",
    "by": "assumed",
    "reconsider_when": "phase 3 starts"
@@ -1956,10 +2559,164 @@
     "conflicts"
    ],
    "question": "Invest in the edit guard?",
-   "decision": "Freeze it: keep tests green, no new work until a team reports a clash it missed",
+   "decision": "Superseded by D20: the edit guard becomes the intent hook for every edit",
    "why": "it holds only signature changes and no user has hit it live (code check)",
    "by": "assumed",
-   "reconsider_when": "a real clash slips through"
+   "reconsider_when": "n/a"
+  },
+  {
+   "id": "D14",
+   "date": "2026-11-21",
+   "about": [
+    "G-01",
+    "network"
+   ],
+   "question": "One per repository, or across repositories?",
+   "decision": "The trust network is per company and spans its repositories; boards, tasks and file intents are per repository; cross-repository talk lives on the network's own space",
+   "why": "Jesus: 'one per repository' for the board and 'not going to do it per repository' for the network",
+   "by": "Jesus, revision 2",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "A team wants two networks to share one board"
+  },
+  {
+   "id": "D15",
+   "date": "2026-11-21",
+   "about": [
+    "G-01",
+    "m-identity"
+   ],
+   "question": "When is membership checked?",
+   "decision": "At delivery, not only at send",
+   "why": "statecharts/network: send-only lets a removed member's in-flight message through",
+   "by": "model check",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "never"
+  },
+  {
+   "id": "D16",
+   "date": "2026-11-21",
+   "about": [
+    "G-04",
+    "adapters"
+   ],
+   "question": "How does an agent answer a question without being interrupted?",
+   "decision": "From a read-only fork of its session (Claude Code: --resume --fork-session; T3 Code: a new thread in the project)",
+   "why": "prototype: fork answered in 4.8 s while the main turn ran; main transcript gained no turn. statecharts/ask: answering in the working session breaks the rule in 2 steps",
+   "by": "prototype",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "A harness cannot fork a session"
+  },
+  {
+   "id": "D17",
+   "date": "2026-11-21",
+   "about": [
+    "G-05",
+    "watcher"
+   ],
+   "question": "Daemon or watcher?",
+   "decision": "Both, one store: the hub's receipts are the wakes; the watcher (Jan's shepherd, moved into the hub) requeues, the daemon delivers into the session",
+   "why": "Jan's shepherd and Pastor's receipts were two queues for the same thing",
+   "by": "Jesus and Jan, revision 2",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "The hub cannot reach a laptop for more than a day"
+  },
+  {
+   "id": "D18",
+   "date": "2026-11-21",
+   "about": [
+    "G-05",
+    "G-09",
+    "adapters"
+   ],
+   "question": "Keep T3 Code?",
+   "decision": "Yes: T3 Code is the second adapter, with Claude Code",
+   "why": "Jesus's words; prototype: idle wake in 2.0 s, busy thread queues the message as the next turn",
+   "by": "Jesus",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "T3 drops t3 thread send"
+  },
+  {
+   "id": "D19",
+   "date": "2026-11-21",
+   "about": [
+    "G-07",
+    "intents"
+   ],
+   "question": "What makes everyone on main safe?",
+   "decision": "Hold the intent until the change is on origin/main, and pull main when the intent is granted",
+   "why": "statecharts/mainline: releasing at commit, or not pulling at grant, each gives a rebase conflict in 8 steps",
+   "by": "model check",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "never"
+  },
+  {
+   "id": "D20",
+   "date": "2026-11-21",
+   "about": [
+    "G-02",
+    "guard"
+   ],
+   "question": "How is file intent detected?",
+   "decision": "The pre-edit hook asks for the region it replaces (hard), reads record interest (soft, silent), and the controller may declare files at claim (soft)",
+   "why": "prototype: the hook saw the region before the edit; the agent rerouted in 2.4 s; T3's Claude provider runs the same project hooks",
+   "by": "prototype",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "A harness has no pre-edit hook"
+  },
+  {
+   "id": "D21",
+   "date": "2026-11-21",
+   "about": [
+    "G-03",
+    "decisions"
+   ],
+   "question": "How is a clash decided?",
+   "decision": "Task owner's agent decides; an objection goes to a debate of 3 rounds or 10 minutes; then both owners are asked once. Pareto sits behind a flag that is off",
+   "why": "Jesus's ladder; statecharts/coordinate: humans only after the deadline, never Pareto while off",
+   "by": "Jesus",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "Owners ask for Pareto"
+  },
+  {
+   "id": "D22",
+   "date": "2026-11-21",
+   "about": [
+    "G-06",
+    "f-task-claim"
+   ],
+   "question": "What is the 15 minute task?",
+   "decision": "Assumed: a slice. A task is sized to about 15 minutes; at the end of each slice the controller checks in (done, continue with a note, or split). The lease stays at Board's 5 minutes, renewed",
+   "why": "Jan's taskboard uses 15 minute leases; Board caps leases at 5 minutes",
+   "by": "assumed",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "Jesus and Jan define it differently"
+  },
+  {
+   "id": "D23",
+   "date": "2026-11-21",
+   "about": [
+    "G-08",
+    "boardlink"
+   ],
+   "question": "Who serves the threads?",
+   "decision": "Unchanged rule: speak Board's protocol. The bake-off now has three candidates: Vercel's hosted board, board serve behind herdctrl's GitHub sign-in (default), herdctrl itself passing board conformance",
+   "why": "Board still needs a Vercel login for people (0.54.0); herdctrl already has GitHub sign-in and one board per repository",
+   "by": "assumed",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "The bake-off"
+  },
+  {
+   "id": "D24",
+   "date": "2026-11-21",
+   "about": [
+    "G-02"
+   ],
+   "question": "Do people see coordination?",
+   "decision": "No prompts and no notifications. Every exchange is in the task thread on the board. An agent mentions a coordination in its own reply only when it changed what it did",
+   "why": "Jesus: 'we don't see anything happening'",
+   "by": "assumed",
+   "source": "DECISIONS.md, revision 2",
+   "reconsider_when": "Jesus wants a digest"
   }
  ],
  "build_first": [
@@ -2027,13 +2784,13 @@
    "id": "claude-code",
    "name": "Claude Code",
    "packages": [],
-   "owner": "wake"
+   "owner": "adapters"
   },
   {
    "id": "codex",
    "name": "Codex (app-server, exec resume)",
    "packages": [],
-   "owner": "wake"
+   "owner": "adapters"
   },
   {
    "id": "slack",
@@ -2046,6 +2803,18 @@
    "name": "GitHub and CI",
    "packages": [],
    "owner": "github-sync"
+  },
+  {
+   "id": "t3-code",
+   "name": "T3 Code (t3 thread send, start, show)",
+   "packages": [],
+   "owner": "adapters"
+  },
+  {
+   "id": "git",
+   "name": "git and the repository's main branch",
+   "packages": [],
+   "owner": "guard"
   }
  ],
  "stores": [
@@ -2124,7 +2893,8 @@
    "rules": [
     "one row per (message, recipient): UNIQUE",
     "waiting_reason is set only while state is sent",
-    "state moves only along the chart: enforced in delivery.mark"
+    "state moves only along the chart: enforced in delivery.mark",
+    "a wake is claimed once, by its wake id; a duplicate delivery's claim is refused (statecharts/wake)"
    ],
    "states": {
     "field": "state",
@@ -2253,68 +3023,41 @@
     "decision_records"
    ],
    "rules": [
-    "phase moves only along the chart: CHECK plus decisions.hub_step",
-    "a record is written only after the veto window"
+    "phase moves only along the ladder chart: owner_decides, debate, pareto (flag off), owners_asked, settled",
+    "humans are asked only after a debate deadline with Pareto off (statecharts/coordinate)",
+    "an owner may override any decision on the board at any time; nobody is prompted for it"
    ],
    "states": {
     "field": "phase",
-    "initial": "open",
+    "initial": "owner_decides",
     "states": {
-     "open": {
+     "owner_decides": {
       "on": {
-       "SHARE_CONTEXT": "context",
-       "OWNERS_DECIDE": "agreed"
+       "ACCEPTED": "settled",
+       "CONTESTED": "debate",
+       "OWNERS_OVERRIDE": "settled"
       }
      },
-     "context": {
+     "debate": {
       "on": {
-       "ALL_SHARED": "resolving",
-       "DEADLINE": "timed_out"
+       "AGREED": "settled",
+       "DEADLINE_PARETO_ON": "pareto",
+       "DEADLINE_PARETO_OFF": "owners_asked",
+       "OWNERS_OVERRIDE": "settled"
       }
      },
-     "resolving": {
-      "initial": "pareto",
+     "pareto": {
       "on": {
-       "AGREE": "agreed",
-       "ESCALATE": "escalated",
-       "DEADLINE": "escalated",
-       "OWNERS_DECIDE": "agreed"
-      },
-      "states": {
-       "pareto": {
-        "on": {
-         "LEADER_FOUND": "first_come",
-         "FRONTIER_TIE": "peers",
-         "NO_SCORES": "peers"
-        }
-       },
-       "peers": {},
-       "debate": {},
-       "first_come": {}
+       "JUDGE_PICKS": "settled",
+       "NO_SCORES": "owners_asked"
       }
      },
-     "escalated": {
+     "owners_asked": {
       "on": {
-       "OWNERS_DECIDE": "agreed",
-       "OWNERS_SILENT_RULE": "agreed"
+       "OWNERS_DECIDE": "settled"
       }
      },
-     "agreed": {
-      "on": {
-       "VETO": "vetoed",
-       "RECORD_WRITTEN": "closed"
-      }
-     },
-     "vetoed": {
-      "on": {
-       "REOPEN": "context",
-       "CLOSE": "closed"
-      }
-     },
-     "closed": {
-      "final": true
-     },
-     "timed_out": {
+     "settled": {
       "final": true
      }
     }
@@ -2380,6 +3123,93 @@
    "tests": [
     "src/tests/test_daemon.py"
    ]
+  },
+  {
+   "id": "members",
+   "name": "Network members and agents",
+   "kind": "table",
+   "owner": "network",
+   "names": [
+    "members",
+    "member_agents",
+    "invites"
+   ],
+   "rules": [
+    "a person is one GitHub login; an agent is owner/agent under exactly one member",
+    "membership is checked when a message is delivered, not when it is sent (statecharts/network)",
+    "removing a member revokes their agents in the same transaction"
+   ],
+   "states": {
+    "field": "state",
+    "initial": "invited",
+    "states": {
+     "invited": {
+      "on": {
+       "ACCEPT": "member",
+       "EXPIRE": "gone"
+      }
+     },
+     "member": {
+      "on": {
+       "REMOVE": "removed"
+      }
+     },
+     "removed": {
+      "on": {
+       "REINVITE": "invited"
+      }
+     },
+     "gone": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_network.py"
+   ]
+  },
+  {
+   "id": "intents",
+   "name": "File intents",
+   "kind": "table",
+   "owner": "intents",
+   "names": [
+    "intents",
+    "interests"
+   ],
+   "rules": [
+    "one live holder per (repository, file, region)",
+    "the holder pulls main when the intent is granted (statecharts/mainline)",
+    "an intent is released only when the holder's commit is on origin/main, or its lease lapses (statecharts/mainline)",
+    "a read records interest only; it never blocks and never sends a message"
+   ],
+   "states": {
+    "field": "state",
+    "initial": "held",
+    "states": {
+     "held": {
+      "on": {
+       "COMMITTED": "committed",
+       "LEASE_LAPSED": "lapsed"
+      }
+     },
+     "committed": {
+      "on": {
+       "ON_MAIN": "released",
+       "LEASE_LAPSED": "lapsed"
+      }
+     },
+     "released": {
+      "final": true
+     },
+     "lapsed": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_intents.py"
+   ]
   }
  ],
  "policies": [
@@ -2395,17 +3225,30 @@
    "why": "every critical action knows who acts for whom"
   },
   {
-   "id": "plans-vetoable",
+   "id": "edits-under-intent",
    "flows": {
     "ids": [
-     "f-negotiate",
-     "f-pareto"
+     "f-file-intent",
+     "f-mainline-push"
     ]
    },
    "must_use": [
-    "m-veto"
+    "m-intent"
    ],
-   "why": "owners keep the veto on work assigned to their agent"
+   "why": "no edit or push without a held region (statecharts/mainline)"
+  },
+  {
+   "id": "wakes-claimed-once",
+   "flows": {
+    "ids": [
+     "f-wake",
+     "f-watcher"
+    ]
+   },
+   "must_use": [
+    "m-wake-claim"
+   ],
+   "why": "redelivery never starts work twice (statecharts/wake)"
   }
  ]
 }

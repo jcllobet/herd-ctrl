@@ -1,0 +1,20 @@
+---
+title: "Task lifecycle: the claiming agent is in control"
+---
+stateDiagram-v2
+  s0: Ready to claim
+  s1: Claimed, controller working
+  s2: Waiting for a human
+  s3: Completed
+  s4: Slice used up, must check in
+  [*] --> s0
+  s0 --> s1: an agent claims it
+  s1 --> s2: the controller asks a human
+  s1 --> s3: the controller finishes
+  s1 --> s0: the lease lapses
+  s2 --> s0: a human answers
+  s1 --> s4: works through the slice
+  s4 --> s1: check-in: renew or split
+  s4 --> s0: the lease lapses
+  s4 --> s2: the controller asks a human
+  s4 --> s3: check-in: done or the controller finishes

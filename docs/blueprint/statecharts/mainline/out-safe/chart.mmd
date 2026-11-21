@@ -1,0 +1,38 @@
+---
+title: "Everyone on main, no worktrees"
+---
+stateDiagram-v2
+  direction LR
+  state "At the same time" as all {
+    state "Agent A" as r0 {
+      s0: Planning
+      s1: Holds the region
+      s2: Edited
+      s3: Waiting for the region
+      s4: Committed, not on main
+      s5: On main
+      [*] --> s0
+      s0 --> s1: plans an edit
+      s0 --> s3: plans an edit [unless On main or Planning]
+      s1 --> s2: edits
+      s2 --> s4: commits
+      s4 --> s5: pushes to main
+      s3 --> s1: the region frees up [when On main]
+    }
+    --
+    state "Agent B" as r1 {
+      s6: Planning
+      s7: Holds the region
+      s8: Edited
+      s9: Waiting for the region
+      s10: Committed, not on main
+      s11: On main
+      [*] --> s6
+      s6 --> s7: plans an edit
+      s7 --> s8: edits
+      s6 --> s9: plans an edit [unless On main or Planning]
+      s8 --> s10: commits
+      s10 --> s11: pushes to main
+      s9 --> s7: the region frees up [when On main]
+    }
+  }

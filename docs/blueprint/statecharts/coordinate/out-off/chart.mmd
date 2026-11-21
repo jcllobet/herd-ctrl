@@ -1,0 +1,43 @@
+---
+title: "Two agents, one file: silent coordination and the conflict ladder"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: human
+  }
+  class lg0 blue
+  class lg1 orange
+  s0: A holds the file
+  s1: Agents swap one note
+  s2: Agents compare plans
+  s3: Settled: proceed apart
+  s4: Settled: proceed with shared shape
+  s5: Task owner decides
+  s6: Debate
+  s7: Settled: owner's call stands
+  s8: Settled: debate agreed
+  s9: Owners asked
+  s10: Settled: owners decided
+  [*] --> s0
+  s0 --> s1: B's edit is in another part
+  s0 --> s2: B's edit overlaps, plans fit or B's edit overlaps, plans clash
+  s1 --> s3: notes swapped
+  s2 --> s4: they agree one shape
+  s2 --> s5: the plans cannot both land
+  s5 --> s6: the other agent objects
+  s5 --> s7: the other agent accepts
+  s6 --> s8: they agree
+  s6 --> s9: no agreement by the deadline
+  s9 --> s10: the owners decide
+  class s0 blue
+  class s1 blue
+  class s2 blue
+  class s3 blue
+  class s4 blue
+  class s5 blue
+  class s6 blue
+  class s7 blue
+  class s8 blue
+  class s9 orange
+  class s10 orange

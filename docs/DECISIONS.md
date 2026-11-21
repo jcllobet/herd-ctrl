@@ -135,3 +135,70 @@ Context. Jesús asked to fold the protocol, task threads, the negotiation modes 
 | Jesús owns protocol, hub, daemon, wake and the Pareto judge; Jan owns hosting, the Board UI, Slack and GitHub sync and CI scores. They meet only at the Board protocol, the Pastor control API, the `pastor.*` labels and the shared fixtures | Either person reaching into the other's store for speed | The contract blocks a phase for more than two days |
 
 Corrections to the shaping draft, from the code: pareto is a stub (`src/hub/decisions/rules.py:408`); `render.yaml` has no hub service; a message to a person reaches that person's agents, not the person; the edit guard holds only signature changes; presence has no heartbeat timeout and no `limited` state.
+
+## Pastor v2, revision 2: a trusted network of agents (2026-11-21)
+
+Context. Jesús described Pastor as "a trusted network of agents, for agents": agents coordinate on shared files without asking people, a conflict goes up a ladder, anyone's agent can ask anyone else's without interrupting it, idle harnesses are woken by the daemon and Jan's watcher, worktrees go away, and it works for Claude Code and T3 Code first. His words are quoted in full in `docs/blueprint/PLAN.md`. The design is in `docs/blueprint/BLUEPRINT.md`, the evidence in `docs/blueprint/BRIEF.md`, the models in `docs/blueprint/statecharts/`, the probes in `docs/blueprint/prototypes/harness-probes/`. These are planning decisions; none changes code yet.
+
+### One per repository, or not per repository
+
+Jesús said both. The board is "one per repository, pretty much". The network is "not going to do it per repository, like we did for hindsight". Both hold at different levels.
+
+| Decision | What we give up | Reconsider when |
+|---|---|---|
+| The trust network is per company. Boards, tasks, file intents and ladder decisions are per repository. Talk that names no repository lives in the network's own space. An agent may hear about a repository only when both owners can read it | One network spanning companies; a board that mixes repositories | A team wants two networks to share one board |
+
+### Decisions
+
+| Decision | What we give up | Reconsider when |
+|---|---|---|
+| Membership and repository access are checked when a message is delivered, not only when it is sent | One more lookup per delivery (budget 5 ms p95) | Never: the send-only check lets a removed member's message through (`statecharts/network`) |
+| Questions to another person's agent are answered by a read-only fork of its session: `claude -p --resume ID --fork-session` for Claude Code, a new thread in the project for T3 Code | The fork's cost (about 0.12 USD per answer in the probe, cache writes included) and its staleness: it knows the session up to the fork, not the turn still running | A harness cannot fork, or forks cost more than an interruption |
+| The watcher is Jan's shepherd moved into the hub, running over the hub's receipts. The daemon delivers into sessions. herdctrl's wake table retires in phase 3 | herdctrl as a self-contained wake service; Jan's code moves house | The hub cannot reach laptops for more than a day |
+| A wake is claimed once by its id, and a claim after its deadline is refused | Late work that would still have been useful | Never for the first half (`statecharts/wake`, 6 steps); the second half if owners want late work |
+| A wake expires on a deadline, however many deliveries ran | A wake that would have landed after a long daemon outage | The model checker found the starvation; revisit only with a different liveness argument |
+| T3 Code is the second adapter, with Claude Code. Revision 1's "T3 delivery retires" is reversed | Fewer adapters to keep alive | T3 drops `t3 thread send` |
+| Everyone works on main. An intent is held until the commit is on origin/main, and the holder pulls main when the intent is granted | Worktree isolation; a waiter waits until the holder's push lands; a test run can see another agent's half-done edit in a shared checkout | Never for the two rules (`statecharts/mainline`, 8 steps each); shared-checkout test noise if it bites |
+| File intent: the pre-edit hook asks for the region it replaces (hard). Reads record interest (soft, silent). The controller may declare files at claim (soft) | Earlier warning from reads, which are noisy; a few seconds per contested edit | A harness has no pre-edit hook (it joins read-only) |
+| The ladder: the controller of the task that holds the region decides; an objection goes to a debate of 3 rounds each or 10 minutes; then both owners once; their silence for 24 h leaves the owner's call. Pareto is a flag that is off | A structured judge for hard clashes, until owners ask | Owners ask for Pareto |
+| The 15 minute task is a slice: tasks are sized to about 15 minutes and the controller checks in at each slice end. Leases stay at Board's 5 minutes, renewed every 100 s | herdctrl's 15 minute lease | Jesús and Jan define it differently |
+| People are prompted only on a debate deadline, an expired question or wake, a failed task, or an agent asking them. Agents mention a coordination in their own reply only when it changed what they did | Full transparency in the chat; people read the board instead | Jesús wants a digest |
+| Pastor's adapter contract has eight verbs: identify, presence, intent, inject, wake, resume, fork_ask, and Board's board verbs | Riding Board's per-runtime pages alone | Board ships hooks, wake or an adapter interface |
+| Jesús owns the Claude Code adapter, Jan the T3 Code adapter and the watcher | Each person being the expert on every harness | One adapter blocks a phase for more than two days |
+
+### Prototypes run for this revision
+
+Each settled an A-or-B choice by running it. Scripts and raw results are in `docs/blueprint/prototypes/harness-probes/`. Runs used throwaway repositories under `/tmp`, an isolated T3 data folder, and haiku.
+
+| Question | A | B | Result | Decision |
+|---|---|---|---|---|
+| Can we see file intent before the edit? | Pre-edit hook on Edit | Hook on Read | The hook saw the Read 1.6 s before the Edit, and the Edit's hook carried the exact text being replaced. A deny with a peer's note made the agent keep out of `total()` and retry outside it in 2.4 s | Both: Edit is the gate, Read is silent interest |
+| Does one hook cover T3 Code? | Separate T3 hook | The repository's Claude Code hook | T3 Code's Claude provider ran the project's `.claude/settings.json` PreToolUse hook, same log, same deny, same reroute | One hook for both. T3's Codex provider not probed |
+| Can an idle T3 Code session be woken? | `t3 thread send` | A listener with hooks | Idle 60 s, then answered in 2.0 s. During a 20 s turn, a second send waited and ran as the next turn, 21.5 s later, nothing interrupted. Server stopped: exit 1, "No running T3 Code server uses ...". After restart: 4.7 s | `t3 thread send`, with retry when T3 is down |
+| Answer a question without interrupting? | Into the working session | A read-only fork | Fork answered in 4.8 s while the original ran a 25 s turn; the original finished its work; its transcript gained no question turn | Fork (also `statecharts/ask`) |
+
+What we could not settle by running: the T3 Codex provider's hooks; forking a T3 thread (no fork command in T3 v0.1.11, so T3 answers from a new thread in the project); real latency from a laptop to a Render hub.
+
+### Model checker results
+
+TLC 1.7.4 through the pstack `statechart` command. Details and charts in `docs/blueprint/statecharts/README.md`.
+
+| Model | Design configuration | Naive configuration |
+|---|---|---|
+| Everyone on main | all rules hold (95 states) | release at commit: rebase conflict in 8 steps; no pull at grant: rebase conflict in 8 steps |
+| Coordination and ladder | all 8 rules hold, Pareto off and on (23 states) | none run |
+| Task lifecycle | all rules hold (397 states) | token-only check: a stale claim writes to a completed task in 3 steps |
+| Ask | all rules hold (48 states) | answer in the session: question enters the working turn in 2 steps |
+| Wake | all rules hold (148 states) | no claim by id: two claims in 6 steps, a claim after expiry in 3 |
+| Network | all rules hold (16 states) | check at send: a removed member's message is delivered in 6 steps |
+
+### Jan's watcher
+
+No branch or file is named "watcher". It is the shepherd in `taskboard/taskboard_core/shepherd.py` (a37beb8, 93cc152) and the T3 listener in `taskboard/taskboard_core/notifications.py#listen`, described in `taskboard/README.md` under "Assign work to a named agent". The `herd-ctrl/02` to `04` branches hold no commits beyond main.
+
+### Superseded from revision 1
+
+- "Jan's taskboard store, the 1 s bridge and T3 delivery retire in phase 2": the store and the bridge still retire; T3 delivery stays as the T3 Code adapter; the shepherd becomes the watcher.
+- "The edit guard is frozen": it becomes the intent hook for every edit.
+- "The daemon renews 5 minute Board leases every 100 s; Pastor's 15 minute and 24 hour leases go away": the lease part stands; the 15 minutes returns as a slice.
+- "Pareto ships last (phase 7)": Pareto is an option behind a flag and is not scheduled.

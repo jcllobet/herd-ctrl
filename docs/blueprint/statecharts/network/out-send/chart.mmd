@@ -1,0 +1,49 @@
+---
+title: "Joining the trust network"
+---
+stateDiagram-v2
+  direction LR
+  state "Legend" as legend {
+    lg0: Breaks OnlyMembersReachAgents
+    lg1: Path to the OnlyMembersReachAgents bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  state "At the same time" as all {
+    state "Jan" as r0 {
+      s0: outside
+      s1: invited
+      s2: member
+      s3: removed
+      s4: member with an agent
+      [*] --> s0
+      s0 --> s1: Jesus invites Jan
+      s1 --> s2: Jan joins
+      s2 --> s3: Jan is removed
+      s2 --> s4: registers an agent
+      s4 --> s3: Jan is removed
+    }
+    --
+    state "Message" as r1 {
+      s5: none in flight
+      s6: from jan in flight
+      s7: from jesus in flight
+      s8: a non-member's message was delivered
+      [*] --> s5
+      s5 --> s6: an agent sends [when member with an agent]
+      s5 --> s7: an agent sends [when member with an agent]
+      s6 --> s5: the hub delivers it [when member with an agent]
+      s7 --> s5: the hub delivers it
+      s6 --> s8: the hub delivers it [when removed]
+    }
+  }
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 bugPath
+  class s1 bugPath
+  class s2 bugPath
+  class s3 bugPath
+  class s4 bugPath
+  class s5 bugPath
+  class s6 bugPath
+  class s8 breaks
+  class s8 bugPath

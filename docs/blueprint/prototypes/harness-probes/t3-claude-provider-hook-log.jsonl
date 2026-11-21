@@ -1,0 +1,3 @@
+{"t": 1795287276.452, "tool": "Read", "file": "calc.py", "old": ""}
+{"t": 1795287277.729, "tool": "Edit", "file": "calc.py", "old": "def average(items):\n    return total(items) / len(items)"}
+{"t": 1795287281.355, "tool": "Edit", "file": "calc.py", "old": "def average(items):\n    return total(items) / len(items)"}

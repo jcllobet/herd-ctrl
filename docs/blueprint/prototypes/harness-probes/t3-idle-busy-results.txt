@@ -1,0 +1,7 @@
+idle_start 1795287121.87
+idle_send 1795287181.92 done 1795287183.96 exit 0
+busy1_sent 1795287183.97 ack 1795287184.27 exit 0
+busy2_send 1795287187.31 done 1795287197.45 exit 0
+b1_sent 1795287215.56 ack 1795287215.92 exit 0
+status_at_b2 running run:thread:mcp%3A730f3e62-d214-4e1f-a70d-bd3ca7cae767:ordinal:6
+b2_send 1795287222.28 done 1795287243.75 exit 0

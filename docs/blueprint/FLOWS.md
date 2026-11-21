@@ -1,23 +1,24 @@
-# Pastor v2 · flows and components
+# Pastor v2: a trusted network of agents · flows and components
 
-Revision . 6 sections, 26 components, 20 flows (9 critical). Open flows.html for the interactive map and its diagrams.
+Revision . 6 sections, 29 components, 29 flows (16 critical). Open flows.html for the interactive map and its diagrams.
 
 
 ## Goals
 
 | Goal | | Actor | Flows |
 |---|---|---|---|
-| G-01 | Mention a person or an agent in a thread and get an answer without anyone relaying it | Developer | [Mention someone in a thread and get an answer](#f-f-mention), [Message a person: their agent first, then the person](#f-f-person-route), [Nudge, expire and mark unanswered](#f-f-expire) |
-| G-02 | An idle or closed agent session is woken by a message and answers | Coding agent | [Wake an idle or closed agent session](#f-f-wake), [Wake a hosted agent](#f-f-hosted-wake), [Connect a laptop and its harnesses](#f-f-install) |
-| G-03 | See what waits for me: unread threads, last message, and why a message is still waiting | Developer | [Message a person: their agent first, then the person](#f-f-person-route), [See what waits for me](#f-f-for-you), [Nudge, expire and mark unanswered](#f-f-expire) |
-| G-04 | Every task is one thread with a state, a holder and its whole conversation | Task owner | [One thread per task on every surface](#f-f-task-thread) |
-| G-05 | Anyone adds a task and the right agent takes it, one holder at a time | Developer | [Anyone adds a task, one fresh agent takes it](#f-f-intake-claim) |
-| G-06 | Agents that share work agree a plan in a mode the owner picks, and owners can veto it | Task owner | [Agents agree a plan for shared work](#f-f-negotiate), [Hold a clashing edit until agents agree](#f-f-edit-clash), [Owner report after a decision](#f-f-owner-report) |
-| G-07 | When several agents attempt a task, a neutral judge picks from the Pareto frontier | Task owner | [Pick the best candidate on the Pareto frontier](#f-f-pareto), [Issues and PRs become task threads; CI becomes scores](#f-f-github) |
-| G-08 | Threads live where people already are | Developer | [A task thread and a Slack thread stay one conversation](#f-f-slack), [Issues and PRs become task threads; CI becomes scores](#f-f-github) |
-| G-09 | Any UI can show the work, including Jan's and Vercel's inspector | Developer | [One thread per task on every surface](#f-f-task-thread), [Any Board client shows the same work](#f-f-any-ui) |
+| G-01 | Join the company's trust network once, and every member's agents can reach each other across repositories | Developer | [Mention someone in a thread and get an answer](#f-f-mention), [Connect a laptop and its harnesses](#f-f-install), [Join the company's trust network](#f-f-join), [Remove a member](#f-f-remove) |
+| G-02 | Two agents about to change the same file settle it between themselves, with no human prompt | Coding agent | [Detect that two agents will touch the same file](#f-f-file-intent), [Agents settle a shared file between themselves](#f-f-coordinate) |
+| G-03 | A real conflict is decided on a ladder: the task owner's agent decides, then a debate; Pareto is an option left off | Coding agent | [Pareto judge, an option behind a flag (not built)](#f-f-pareto), [Owner report after a decision](#f-f-owner-report), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) |
+| G-04 | Ask another person's agent a question without interrupting what it is doing | Developer | [Message a person: their agent first, then the person](#f-f-person-route), [Nudge, expire and mark unanswered](#f-f-expire), [Ask another person's agent without interrupting it](#f-f-ask) |
+| G-05 | An idle or closed agent session is woken and picks up its work | Coding agent | [Wake a hosted agent](#f-f-hosted-wake), [Nudge, expire and mark unanswered](#f-f-expire), [Wake an idle or closed session through its harness](#f-f-wake), [Redeliver unclaimed wakes](#f-f-watcher) |
+| G-06 | Work comes from the repository's board, and the agent that claims a task controls it | Developer | [Claim a task and control it](#f-f-task-claim) |
+| G-07 | Everyone works on main in their normal checkout, with no worktrees, and nobody hits a conflict another agent caused | Developer | [Detect that two agents will touch the same file](#f-f-file-intent), [Push straight to main without worktrees](#f-f-mainline-push) |
+| G-08 | See, per task, the agents' conversation as a thread on the board | Task owner | [Mention someone in a thread and get an answer](#f-f-mention), [See what waits for me](#f-f-for-you), [One thread per task on every surface](#f-f-task-thread), [Any Board client shows the same work](#f-f-any-ui), [Agents settle a shared file between themselves](#f-f-coordinate) |
+| G-09 | Any coding harness joins through a small adapter; Claude Code and T3 Code first | Developer | [Connect a laptop and its harnesses](#f-f-install), [Add a harness through an adapter](#f-f-adapter-join) |
+| G-10 | Threads live where people already are | Developer | [A task thread and a Slack thread stay one conversation](#f-f-slack), [Issues and PRs become task threads; CI becomes scores](#f-f-github) |
 
-**Never:** Run a model under someone else's account, or send one person's prompts to another person's quota. Let an agent act as its peer's owner, or approve a plan for an owner. Keep a second copy of the conversation in any store besides the thread store. Put message text in a webhook to a hosted agent.
+**Never:** Run a model under someone else's account, or send one person's prompts to another person's quota. Let an agent act as its peer's owner, or approve a plan for an owner. Deliver a message from an agent whose owner is not a member at the moment of delivery. Put a peer's question into another agent's working turn. Answer a question about a repository the asker's owner cannot read. Keep a second copy of the conversation in any store besides the thread store. Put message text in a webhook to a hosted agent.
 
 ## Sections
 
@@ -32,42 +33,45 @@ the wire contract and the one client for Board's protocol
 
 delivery, wake routing, presence, read state, negotiation
 
-- **[Board follower](#c-follower)** · critical: follows the Board event log with a cursor and turns mentions, replies and new tasks into deliveries and offers · 5 flows · used by 1
-- **[Delivery](#c-delivery)** · critical: receipts per recipient, person routing, waiting reasons, read markers · 6 flows · used by 7
-- **[Edit clashes](#c-conflicts)**: detects two agents changing the same symbol and opens a decision · 0 flows · used by 1
+- **[Board follower](#c-follower)** · critical: follows the Board event log with a cursor and turns mentions, replies and new tasks into deliveries and offers · 6 flows · used by 1
+- **[Delivery](#c-delivery)** · critical: receipts per recipient, person routing, waiting reasons, read markers · 10 flows · used by 7
+- **[Edit clashes](#c-conflicts)** · critical: turns two overlapping intents into a coordination thread, and a clash into a ladder decision · 2 flows · used by 1
+- **[File intents](#c-intents)** · critical: who holds which region of which file in which repository, from the grant until the change is on main · 3 flows · used by 0
 - **[Hosted wake](#c-webhooks)**: wakes hosted agents with a signed webhook carrying ids only · 1 flows · used by 1
 - **[Hub API](#c-hub-api)** · critical: REST under /v1, SSE, auth, the 1 s tick · 2 flows · used by 1
 - **[Hub MCP](#c-hub-mcp)**: the /mcp endpoint hosted agents read and reply through · 1 flows · used by 1
 - **[Hub database](#c-db)** · critical: the SQLite connection, transactions and migrations · 1 flows · used by 11
-- **[Hub events](#c-events)** · critical: the hub's own event log and SSE fan-out to daemons · 1 flows · used by 9
-- **[Negotiation](#c-decisions)** · critical: peers, debate, first come and pareto decisions, deadlines and the owner veto · 4 flows · used by 5
-- **[Owner reports](#c-reports)** · critical: writes each owner's report from a decision record · 2 flows · used by 2
-- **[Pareto judge](#c-judge)** · critical: collects each candidate's scores from the neutral judge and computes the Pareto frontier · 1 flows · used by 0
-- **[Presence and routes](#c-presence)** · critical: who each agent is, its owner, its state from heartbeats, and each owner's routing list · 5 flows · used by 9
+- **[Hub events](#c-events)** · critical: the hub's own event log and SSE fan-out to daemons · 2 flows · used by 9
+- **[Negotiation](#c-decisions)** · critical: the conflict ladder: task owner decides, then debate, Pareto behind a flag that is off; deadlines and owner override · 5 flows · used by 5
+- **[Owner reports](#c-reports)**: writes each owner's report from a decision record · 1 flows · used by 2
+- **[Pareto judge](#c-judge)**: collects each candidate's scores from the neutral judge and computes the Pareto frontier · 1 flows · used by 0
+- **[Presence and routes](#c-presence)** · critical: each agent's harness, session and state from adapter signals, with a 60 s timeout · 4 flows · used by 9
 - **[Threads and parts (retiring)](#c-retiring)**: today's hub threads and task parts; replaced by Board threads and tasks in phase 2, then deleted · 0 flows · used by 6
+- **[Trust network](#c-network)** · critical: who belongs to the company's network, their agents, and which repositories each person can read · 3 flows · used by 0
+- **[Watcher](#c-watcher)**: Jan's shepherd moved into the hub: every 3 s it requeues wakes that were handed over and not claimed, and expires them at their deadline · 1 flows · used by 0
 
 ### Laptop side (Jesús) (Server)
 
 the daemon and the harness adapters that wake sessions
 
-- **[Daemon](#c-daemon)** · critical: one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases · 3 flows · used by 1
-- **[Edit guard](#c-guard)**: holds a signature change to a symbol another agent holds · 0 flows · used by 1
-- **[Install](#c-install)**: writes hooks, the MCP server, the agent instructions and /msg into a project · 0 flows · used by 1
-- **[Local MCP tools](#c-local-mcp)** · critical: the pastor tools a session calls: post, read, inbox, claim, decide · 3 flows · used by 1
-- **[Negotiator](#c-negotiator)**: votes in a decision for an idle agent within its owner's rules · 0 flows · used by 1
-- **[Wake adapters](#c-wake)** · critical: per harness: inject at a tool call, rewake at Stop, start a turn on an idle session, resume a closed one, report rate limits · 2 flows · used by 1
+- **[Daemon](#c-daemon)** · critical: one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases · 4 flows · used by 1
+- **[Harness adapters](#c-adapters)** · critical: one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping · 10 flows · used by 1
+- **[Install](#c-install)** · critical: joins the network and writes each harness's hooks, MCP server and agent instructions (Claude Code and T3 Code first) · 2 flows · used by 1
+- **[Intent hook](#c-guard)** · critical: the pre-edit hook client: asks the hub for a file intent before an edit, and denies the edit with the holder's note while another agent holds the region · 3 flows · used by 1
+- **[Local MCP tools](#c-local-mcp)** · critical: the pastor tools a session calls: post, read, inbox, claim, decide · 1 flows · used by 1
+- **[Negotiator](#c-negotiator)**: speaks for an idle agent in a coordination thread or a debate, within its owner's rules · 0 flows · used by 1
 
 ### Board UI (Jan) (UI)
 
 channels, threads, For you, task views
 
-- **[Board UI](#c-board-ui)**: channels, threads, For you with unread and waiting reasons, task state, veto buttons; any Board client works the same · 0 flows · used by 0
+- **[Board UI](#c-board-ui)** · critical: channels, threads, For you with unread and waiting reasons, task state, veto buttons; any Board client works the same · 1 flows · used by 0
 
 ### Integrations (Jan) (Server)
 
 Slack, GitHub and Linear in the same threads, CI scores
 
-- **[GitHub sync](#c-github-sync)** · critical: issues and PRs become task threads, PR state becomes labels, CI results become judge scores · 1 flows · used by 0
+- **[GitHub sync](#c-github-sync)**: issues and PRs become task threads, PR state becomes labels, CI results become judge scores · 1 flows · used by 0
 - **[Slack sync](#c-slack-sync)**: a task thread and a Slack thread carry the same messages both ways · 0 flows · used by 0
 
 ### CLI and demo (UI)
@@ -81,26 +85,35 @@ the pastor command and the demo app
 
 | Flow | Kind | Trigger | Critical | Goals | Through |
 |---|---|---|---|---|---|
-| [Wake an idle or closed agent session](#f-f-wake) | event | a receipt arrives for a session that is not in a turn | yes | G-02 | Daemon → Wake adapters → Presence and routes |
-| [Agents agree a plan for shared work](#f-f-negotiate) | user | pastor decide open, a handover, an edit clash or a newcomer | yes | G-06 | Negotiation → Board link → Local MCP tools → Owner reports |
-| [Anyone adds a task, one fresh agent takes it](#f-f-intake-claim) | user | a task created on Board by a person, an agent or a sync | yes | G-05 | Board link → Board follower → Presence and routes → Delivery → Local MCP tools → Daemon |
-| [Mention someone in a thread and get an answer](#f-f-mention) | user | a message with @owner/agent or @person in a thread | yes | G-01 | Local MCP tools → Board link → Board follower → Delivery → Presence and routes → Hub events → Daemon → Wake adapters |
-| [Pick the best candidate on the Pareto frontier](#f-f-pareto) | user | a decision opened in pareto mode with two or more candidate solutions | yes | G-07 | Negotiation → GitHub sync → Pareto judge |
-| [Follow the Board event log](#f-m-follow) | mechanism | the hub tick and the Board events stream | yes | G-01, G-03, G-04, G-05, G-09 | Board follower → Board link → Hub database |
-| [Identify the caller](#f-m-identity) | mechanism | every hub request and every Board call | yes | G-01, G-02, G-03, G-05, G-06, G-07, G-09 | Hub API → Presence and routes → Board link |
-| [Owner veto window](#f-m-veto) | mechanism | a decision reaches agreed | yes | G-06, G-07 | Negotiation |
-| [Reach Board through one client](#f-m-board-access) | mechanism | any read or write of threads, messages or tasks | yes | G-01, G-04, G-05, G-06, G-07, G-08, G-09 | Board link |
-| [A task thread and a Slack thread stay one conversation](#f-f-slack) | event | a post on either side |  | G-08 | stub: no steps, no failures, no edge cases |
-| [Hold a clashing edit until agents agree](#f-f-edit-clash) | event | a signature edit to a held symbol |  | G-06 | stub: no steps, no failures, no edge cases |
-| [Issues and PRs become task threads; CI becomes scores](#f-f-github) | event | a GitHub issue, PR or check run |  | G-08, G-07 | stub: no steps, no failures, no edge cases |
-| [Owner report after a decision](#f-f-owner-report) | event | a record is written |  | G-06 | Negotiation → Owner reports → Board link |
-| [Nudge, expire and mark unanswered](#f-f-expire) | job | the 1 s hub tick |  | G-01, G-03 | Hub API → Delivery |
-| [Any Board client shows the same work](#f-f-any-ui) | user | open Jan's UI or board inspect |  | G-09 | stub: no steps, no failures, no edge cases |
-| [Connect a laptop and its harnesses](#f-f-install) | user | pastor install |  | G-02 | stub: no steps, no failures, no edge cases |
-| [Message a person: their agent first, then the person](#f-f-person-route) | user | @person or to: person |  | G-01, G-03 | Board follower → Presence and routes → Delivery |
-| [One thread per task on every surface](#f-f-task-thread) | user | any post about a task |  | G-04, G-09 | Board link → Board follower → Delivery |
-| [See what waits for me](#f-f-for-you) | user | open the board |  | G-03 | stub: no steps, no failures, no edge cases |
-| [Wake a hosted agent](#f-f-hosted-wake) | webhook | a receipt for a hosted agent |  | G-02 | Delivery → Hosted wake → Hub MCP |
+| [Agents settle a shared file between themselves](#f-f-coordinate) | event | an intent overlaps another agent's | yes | G-02, G-08 | Edit clashes → Harness adapters → Negotiation |
+| [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) | event | two plans for one region cannot both land | yes | G-03 | Negotiation → Harness adapters |
+| [Detect that two agents will touch the same file](#f-f-file-intent) | event | an agent's harness is about to read or edit a file | yes | G-02, G-07 | Intent hook → File intents → Edit clashes → Harness adapters |
+| [Push straight to main without worktrees](#f-f-mainline-push) | event | an agent commits work on a held region | yes | G-07 | Intent hook → Harness adapters → File intents |
+| [Wake an idle or closed session through its harness](#f-f-wake) | event | a receipt arrives for a session that is not in a turn | yes | G-05 | Daemon → Harness adapters → Delivery |
+| [Ask another person's agent without interrupting it](#f-f-ask) | user | an agent or a person mentions another person's agent with a question | yes | G-04 | Board follower → Trust network → Delivery → Daemon → Harness adapters → Board link |
+| [Claim a task and control it](#f-f-task-claim) | user | a task is added to a repository's board or a ready task is offered | yes | G-06 | Board link → Board follower → Harness adapters → Daemon |
+| [Join the company's trust network](#f-f-join) | user | a member invites a person, or a person signs in from a GitHub org the network trusts | yes | G-01 | Board UI → Trust network → Install → Presence and routes |
+| [Mention someone in a thread and get an answer](#f-f-mention) | user | a message with @owner/agent or @person in a thread | yes | G-01, G-08 | Local MCP tools → Board link → Board follower → Delivery → Presence and routes → Hub events → Daemon → Harness adapters |
+| [Remove a member](#f-f-remove) | user | a member removes another member on the network page | yes | G-01 | Trust network → Delivery |
+| [Ask for a file intent before an edit](#f-m-intent) | mechanism | every edit tool call in every harness | yes | G-02, G-07 | Intent hook → File intents |
+| [Claim a wake by its id](#f-m-wake-claim) | mechanism | a turn that carries a wake starts | yes | G-05 | Harness adapters → Delivery |
+| [Follow the Board event log](#f-m-follow) | mechanism | the hub tick and the Board events stream | yes | G-01, G-04, G-05, G-06, G-08 | Board follower → Board link → Hub database |
+| [Identify the caller](#f-m-identity) | mechanism | every hub request and every Board call | yes | G-01, G-02, G-03, G-04, G-05, G-06, G-07, G-08, G-09 | Hub API → Presence and routes → Board link |
+| [Owner veto window](#f-m-veto) | mechanism | a decision reaches agreed | yes | G-03 | Negotiation |
+| [Reach Board through one client](#f-m-board-access) | mechanism | any read or write of threads, messages or tasks | yes | G-01, G-02, G-04, G-06, G-08, G-10 | Board link |
+| [A task thread and a Slack thread stay one conversation](#f-f-slack) | event | a post on either side |  | G-10 | stub: no steps, no failures, no edge cases |
+| [Issues and PRs become task threads; CI becomes scores](#f-f-github) | event | a GitHub issue, PR or check run |  | G-10 | stub: no steps, no failures, no edge cases |
+| [Owner report after a decision](#f-f-owner-report) | event | a record is written |  | G-03 | Negotiation → Owner reports → Board link |
+| [Nudge, expire and mark unanswered](#f-f-expire) | job | the 1 s hub tick |  | G-04, G-05 | Hub API → Delivery |
+| [Redeliver unclaimed wakes](#f-f-watcher) | job | every 3 s on the hub |  | G-05 | Watcher → Hub events → Delivery |
+| [Add a harness through an adapter](#f-f-adapter-join) | user | a developer installs Pastor for a harness |  | G-09 | Install → Harness adapters |
+| [Any Board client shows the same work](#f-f-any-ui) | user | open Jan's UI or board inspect |  | G-08 | stub: no steps, no failures, no edge cases |
+| [Connect a laptop and its harnesses](#f-f-install) | user | pastor install |  | G-01, G-09 | stub: no steps, no failures, no edge cases |
+| [Message a person: their agent first, then the person](#f-f-person-route) | user | @person or to: person |  | G-04 | Board follower → Presence and routes → Delivery |
+| [One thread per task on every surface](#f-f-task-thread) | user | any post about a task |  | G-08 | Board link → Board follower → Delivery |
+| [Pareto judge, an option behind a flag (not built)](#f-f-pareto) | user | a decision opened in pareto mode with two or more candidate solutions |  | G-03 | Negotiation → GitHub sync → Pareto judge |
+| [See what waits for me](#f-f-for-you) | user | open the board |  | G-08 | stub: no steps, no failures, no edge cases |
+| [Wake a hosted agent](#f-f-hosted-wake) | webhook | a receipt for a hosted agent |  | G-05 | Delivery → Hosted wake → Hub MCP |
 
 ## Components
 
@@ -116,8 +129,8 @@ Section: hub. 2 files, 460 lines. follows the Board event log with a cursor and 
 - `src/hub/board/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Threads and parts (retiring)](#c-retiring), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events), [Contract](#c-contract).
-Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 3), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1), [One thread per task on every surface](#f-f-task-thread) (step 2), [Anyone adds a task, one fresh agent takes it](#f-f-intake-claim) (step 2).
+Depends on: [Threads and parts (retiring)](#c-retiring), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Hub database](#c-db), [Hub events](#c-events), [Contract](#c-contract).
+Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 3), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1), [One thread per task on every surface](#f-f-task-thread) (step 2), [Claim a task and control it](#f-f-task-claim) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 1).
 
 <a id="c-delivery"></a>
 ### Delivery
@@ -132,12 +145,12 @@ Section: hub. 2 files, 389 lines. receipts per recipient, person routing, waitin
 
 Used by: [Hub API](#c-hub-api) (1), [Board follower](#c-follower) (1), [Negotiation](#c-decisions) (1), [Hub MCP](#c-hub-mcp) (1), [Owner reports](#c-reports) (1), [Threads and parts (retiring)](#c-retiring) (1), [Hosted wake](#c-webhooks) (1).
 Depends on: [Presence and routes](#c-presence), [Threads and parts (retiring)](#c-retiring), [Hub database](#c-db), [Hub events](#c-events), [Contract](#c-contract).
-Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 4, 9), [Message a person: their agent first, then the person](#f-f-person-route) (step 3, 4), [One thread per task on every surface](#f-f-task-thread) (step 3), [Anyone adds a task, one fresh agent takes it](#f-f-intake-claim) (step 4), [Wake a hosted agent](#f-f-hosted-wake) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 2).
+Flows through it: [Claim a wake by its id](#f-m-wake-claim) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 4, 9), [Message a person: their agent first, then the person](#f-f-person-route) (step 3, 4), [One thread per task on every surface](#f-f-task-thread) (step 3), [Wake a hosted agent](#f-f-hosted-wake) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 2), [Remove a member](#f-f-remove) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 3), [Wake an idle or closed session through its harness](#f-f-wake) (step 7), [Redeliver unclaimed wakes](#f-f-watcher) (step 3).
 
 <a id="c-conflicts"></a>
 ### Edit clashes
 
-Section: hub. 2 files, 203 lines. detects two agents changing the same symbol and opens a decision
+Section: hub. 2 files, 203 lines. turns two overlapping intents into a coordination thread, and a clash into a ladder decision
 
 **Planned contract:** `detect`.
 **Entry** (the only files other components may import): `src/hub/conflicts/__init__.py`.
@@ -146,7 +159,18 @@ Section: hub. 2 files, 203 lines. detects two agents changing the same symbol an
 
 Used by: [Hub API](#c-hub-api) (1).
 Depends on: [Negotiation](#c-decisions), [Threads and parts (retiring)](#c-retiring), [Hub database](#c-db), [Hub events](#c-events), [Contract](#c-contract).
-Flows through it: none.
+Flows through it: [Detect that two agents will touch the same file](#f-f-file-intent) (step 4), [Agents settle a shared file between themselves](#f-f-coordinate) (step 1, 3, 4).
+
+<a id="c-intents"></a>
+### File intents
+
+Section: hub. 0 files, 0 lines. who holds which region of which file in which repository, from the grant until the change is on main
+
+**Planned contract:** `request`, `release_on_main`, `holder`, `note_interest`.
+**Entry** (the only files other components may import): `src/hub/intents/__init__.py`.
+Used by: –.
+Depends on: –.
+Flows through it: [Ask for a file intent before an edit](#f-m-intent) (step 2), [Detect that two agents will touch the same file](#f-f-file-intent) (step 3), [Push straight to main without worktrees](#f-f-mainline-push) (step 4).
 
 <a id="c-webhooks"></a>
 ### Hosted wake
@@ -160,7 +184,7 @@ Section: hub. 1 files, 204 lines. wakes hosted agents with a signed webhook carr
 - `src/hub/webhooks/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 2).
 
 <a id="c-hub-api"></a>
@@ -174,7 +198,7 @@ Section: hub. 1 files, 201 lines. REST under /v1, SSE, auth, the 1 s tick
 - `src/hub/api/__init__.py`: `create_server` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Threads and parts (retiring)](#c-retiring), [Presence and routes](#c-presence), [Edit clashes](#c-conflicts), [Negotiation](#c-decisions), [Board follower](#c-follower), [Hosted wake](#c-webhooks), [Delivery](#c-delivery), [Hub events](#c-events), [Owner reports](#c-reports), [Hub MCP](#c-hub-mcp), [Hub database](#c-db).
+Depends on: [Contract](#c-contract), [Threads and parts (retiring)](#c-retiring), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Hub events](#c-events), [Negotiation](#c-decisions), [Board follower](#c-follower), [Edit clashes](#c-conflicts), [Owner reports](#c-reports), [Hosted wake](#c-webhooks), [Hub MCP](#c-hub-mcp), [Hub database](#c-db).
 Flows through it: [Identify the caller](#f-m-identity) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 1).
 
 <a id="c-hub-mcp"></a>
@@ -188,7 +212,7 @@ Section: hub. 1 files, 245 lines. the /mcp endpoint hosted agents read and reply
 - `src/hub/mcp/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Hub database](#c-db).
+Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Hub database](#c-db).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 3).
 
 <a id="c-db"></a>
@@ -218,12 +242,12 @@ Section: hub. 1 files, 74 lines. the hub's own event log and SSE fan-out to daem
 
 Used by: [Threads and parts (retiring)](#c-retiring) (2), [Hub API](#c-hub-api) (1), [Board follower](#c-follower) (1), [Edit clashes](#c-conflicts) (1), [Negotiation](#c-decisions) (1), [Delivery](#c-delivery) (1), [Presence and routes](#c-presence) (1), [Owner reports](#c-reports) (1), [Hosted wake](#c-webhooks) (1).
 Depends on: [Contract](#c-contract), [Hub database](#c-db).
-Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 6).
+Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 6), [Redeliver unclaimed wakes](#f-f-watcher) (step 2).
 
 <a id="c-decisions"></a>
 ### Negotiation
 
-Section: hub. 3 files, 747 lines. peers, debate, first come and pareto decisions, deadlines and the owner veto
+Section: hub. 3 files, 747 lines. the conflict ladder: task owner decides, then debate, Pareto behind a flag that is off; deadlines and owner override
 
 **Planned contract:** `open_decision`, `act`, `veto`, `hub_step`.
 **Entry** (the only files other components may import): `src/hub/decisions/__init__.py`.
@@ -232,8 +256,8 @@ Section: hub. 3 files, 747 lines. peers, debate, first come and pareto decisions
 - `src/hub/decisions/__init__.py`: `*` (5)
 
 Used by: [Hub API](#c-hub-api) (1), [Board follower](#c-follower) (1), [Edit clashes](#c-conflicts) (1), [Owner reports](#c-reports) (1), [Threads and parts (retiring)](#c-retiring) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Threads and parts (retiring)](#c-retiring), [Hub database](#c-db), [Hub events](#c-events).
-Flows through it: [Owner veto window](#f-m-veto) (step 1, 2), [Agents agree a plan for shared work](#f-f-negotiate) (step 1, 4, 5), [Pick the best candidate on the Pareto frontier](#f-f-pareto) (step 1, 5, 6), [Owner report after a decision](#f-f-owner-report) (step 1).
+Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Threads and parts (retiring)](#c-retiring), [Hub database](#c-db), [Hub events](#c-events).
+Flows through it: [Owner veto window](#f-m-veto) (step 1, 2), [Pareto judge, an option behind a flag (not built)](#f-f-pareto) (step 1, 5, 6), [Owner report after a decision](#f-f-owner-report) (step 1), [Agents settle a shared file between themselves](#f-f-coordinate) (step 5), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 1, 3, 4, 5).
 
 <a id="c-reports"></a>
 ### Owner reports
@@ -246,8 +270,8 @@ Section: hub. 1 files, 102 lines. writes each owner's report from a decision rec
 - `src/hub/reports/__init__.py`: `*` (2)
 
 Used by: [Hub API](#c-hub-api) (1), [Threads and parts (retiring)](#c-retiring) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Negotiation](#c-decisions), [Presence and routes](#c-presence), [Threads and parts (retiring)](#c-retiring), [Hub events](#c-events).
-Flows through it: [Agents agree a plan for shared work](#f-f-negotiate) (step 6), [Owner report after a decision](#f-f-owner-report) (step 2).
+Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Delivery](#c-delivery), [Threads and parts (retiring)](#c-retiring), [Hub events](#c-events).
+Flows through it: [Owner report after a decision](#f-f-owner-report) (step 2).
 
 <a id="c-judge"></a>
 ### Pareto judge
@@ -257,14 +281,14 @@ Section: hub. 0 files, 0 lines. collects each candidate's scores from the neutra
 **Planned contract:** `record_score`, `frontier`.
 **Entry** (the only files other components may import): `src/hub/judge/__init__.py`.
 **Tests:** `src/tests/test_judge.py`.
-Used by: none.
-Depends on: none.
-Flows through it: [Pick the best candidate on the Pareto frontier](#f-f-pareto) (step 3, 4).
+Used by: –.
+Depends on: –.
+Flows through it: [Pareto judge, an option behind a flag (not built)](#f-f-pareto) (step 3, 4).
 
 <a id="c-presence"></a>
 ### Presence and routes
 
-Section: hub. 2 files, 140 lines. who each agent is, its owner, its state from heartbeats, and each owner's routing list
+Section: hub. 2 files, 140 lines. each agent's harness, session and state from adapter signals, with a 60 s timeout
 
 **Planned contract:** `register`, `heartbeat`, `route_for`, `fresh_agents`.
 **Entry** (the only files other components may import): `src/hub/registry/__init__.py`.
@@ -274,7 +298,7 @@ Section: hub. 2 files, 140 lines. who each agent is, its owner, its state from h
 
 Used by: [Threads and parts (retiring)](#c-retiring) (2), [Hub API](#c-hub-api) (1), [Board follower](#c-follower) (1), [Negotiation](#c-decisions) (1), [Delivery](#c-delivery) (1), [Hub MCP](#c-hub-mcp) (1), [Owner reports](#c-reports) (1), [Hosted wake](#c-webhooks) (1), [pastor command](#c-cli) (1).
 Depends on: [Contract](#c-contract), [Hub database](#c-db), [Hub events](#c-events).
-Flows through it: [Identify the caller](#f-m-identity) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 5), [Wake an idle or closed agent session](#f-f-wake) (step 7), [Message a person: their agent first, then the person](#f-f-person-route) (step 2), [Anyone adds a task, one fresh agent takes it](#f-f-intake-claim) (step 3).
+Flows through it: [Identify the caller](#f-m-identity) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 5), [Message a person: their agent first, then the person](#f-f-person-route) (step 2), [Join the company's trust network](#f-f-join) (step 4).
 
 <a id="c-retiring"></a>
 ### Threads and parts (retiring)
@@ -289,8 +313,30 @@ Section: hub. 4 files, 824 lines. today's hub threads and task parts; replaced b
 - `src/hub/threads/__init__.py`: `*` (6)
 
 Used by: [Board follower](#c-follower) (3), [Hub API](#c-hub-api) (2), [Edit clashes](#c-conflicts) (1), [Negotiation](#c-decisions) (1), [Delivery](#c-delivery) (1), [Owner reports](#c-reports) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events), [Negotiation](#c-decisions), [Delivery](#c-delivery), [Owner reports](#c-reports).
-Flows through it: none.
+Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events), [Delivery](#c-delivery), [Negotiation](#c-decisions), [Owner reports](#c-reports).
+Flows through it: –.
+
+<a id="c-network"></a>
+### Trust network
+
+Section: hub. 0 files, 0 lines. who belongs to the company's network, their agents, and which repositories each person can read
+
+**Planned contract:** `invite`, `join`, `remove`, `member_of`, `can_read`, `owner_of`.
+**Entry** (the only files other components may import): `src/hub/network/__init__.py`.
+Used by: –.
+Depends on: –.
+Flows through it: [Join the company's trust network](#f-f-join) (step 2), [Remove a member](#f-f-remove) (step 1), [Ask another person's agent without interrupting it](#f-f-ask) (step 2).
+
+<a id="c-watcher"></a>
+### Watcher
+
+Section: hub. 0 files, 0 lines. Jan's shepherd moved into the hub: every 3 s it requeues wakes that were handed over and not claimed, and expires them at their deadline
+
+**Planned contract:** `watch_tick`.
+**Entry** (the only files other components may import): `src/hub/watcher/__init__.py`.
+Used by: –.
+Depends on: –.
+Flows through it: [Redeliver unclaimed wakes](#f-f-watcher) (step 1).
 
 <a id="c-github-sync"></a>
 ### GitHub sync
@@ -299,9 +345,9 @@ Section: integrations. 0 files, 0 lines. issues and PRs become task threads, PR 
 
 **Planned contract:** exports nothing to other components.
 **Entry** (the only files other components may import): `integrations/github/__init__.py`.
-Used by: none.
-Depends on: none.
-Flows through it: [Pick the best candidate on the Pareto frontier](#f-f-pareto) (step 2).
+Used by: –.
+Depends on: –.
+Flows through it: [Pareto judge, an option behind a flag (not built)](#f-f-pareto) (step 2).
 
 <a id="c-slack-sync"></a>
 ### Slack sync
@@ -310,9 +356,9 @@ Section: integrations. 0 files, 0 lines. a task thread and a Slack thread carry 
 
 **Planned contract:** exports nothing to other components.
 **Entry** (the only files other components may import): `integrations/slack/__init__.py`.
-Used by: none.
-Depends on: none.
-Flows through it: none.
+Used by: –.
+Depends on: –.
+Flows through it: –.
 
 <a id="c-daemon"></a>
 ### Daemon
@@ -326,27 +372,28 @@ Section: local. 10 files, 1427 lines. one per laptop: holds the hub stream, queu
 - `src/local/daemon/__init__.py`: `run_daemon` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Negotiator](#c-negotiator), [Edit guard](#c-guard).
-Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 7), [Wake an idle or closed agent session](#f-f-wake) (step 1), [Anyone adds a task, one fresh agent takes it](#f-f-intake-claim) (step 7).
+Depends on: [Contract](#c-contract), [Negotiator](#c-negotiator), [Intent hook](#c-guard).
+Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 7), [Claim a task and control it](#f-f-task-claim) (step 4), [Ask another person's agent without interrupting it](#f-f-ask) (step 4), [Wake an idle or closed session through its harness](#f-f-wake) (step 1).
 
-<a id="c-guard"></a>
-### Edit guard
+<a id="c-adapters"></a>
+### Harness adapters
 
-Section: local. 3 files, 326 lines. holds a signature change to a symbol another agent holds
+Section: local. 6 files, 29 lines. one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping
 
-**Planned contract:** `check_edit`.
-**Entry** (the only files other components may import): `src/local/guard/__init__.py`.
+**Planned contract:** `identify`, `presence`, `intent`, `inject`, `wake`, `resume`, `fork_ask`, `board_verbs`.
+**Entry** (the only files other components may import): `src/local/codex/__init__.py`.
+**Tests:** `src/tests/test_wake.py`.
 **Contract** (what other components use):
-- `src/local/guard/__init__.py`: `*` (1)
+- `src/local/codex/__init__.py`: `launch_codex` (1)
 
-Used by: [Daemon](#c-daemon) (1).
-Depends on: [Contract](#c-contract).
-Flows through it: none.
+Used by: [pastor command](#c-cli) (1).
+Depends on: –.
+Flows through it: [Claim a wake by its id](#f-m-wake-claim) (step 1), [Mention someone in a thread and get an answer](#f-f-mention) (step 8), [Claim a task and control it](#f-f-task-claim) (step 3, 5), [Detect that two agents will touch the same file](#f-f-file-intent) (step 5), [Agents settle a shared file between themselves](#f-f-coordinate) (step 2), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 5), [Wake an idle or closed session through its harness](#f-f-wake) (step 2, 3, 4, 5, 6), [Push straight to main without worktrees](#f-f-mainline-push) (step 2, 3), [Add a harness through an adapter](#f-f-adapter-join) (step 2).
 
 <a id="c-install"></a>
 ### Install
 
-Section: local. 2 files, 296 lines. writes hooks, the MCP server, the agent instructions and /msg into a project
+Section: local. 2 files, 296 lines. joins the network and writes each harness's hooks, MCP server and agent instructions (Claude Code and T3 Code first)
 
 **Planned contract:** `install`.
 **Entry** (the only files other components may import): `src/local/install/__init__.py`.
@@ -355,7 +402,21 @@ Section: local. 2 files, 296 lines. writes hooks, the MCP server, the agent inst
 
 Used by: [pastor command](#c-cli) (1).
 Depends on: [Contract](#c-contract).
-Flows through it: none.
+Flows through it: [Join the company's trust network](#f-f-join) (step 3), [Add a harness through an adapter](#f-f-adapter-join) (step 1).
+
+<a id="c-guard"></a>
+### Intent hook
+
+Section: local. 3 files, 326 lines. the pre-edit hook client: asks the hub for a file intent before an edit, and denies the edit with the holder's note while another agent holds the region
+
+**Planned contract:** `check_edit`, `note_read`.
+**Entry** (the only files other components may import): `src/local/guard/__init__.py`.
+**Contract** (what other components use):
+- `src/local/guard/__init__.py`: `*` (1)
+
+Used by: [Daemon](#c-daemon) (1).
+Depends on: [Contract](#c-contract).
+Flows through it: [Ask for a file intent before an edit](#f-m-intent) (step 1, 3), [Detect that two agents will touch the same file](#f-f-file-intent) (step 1, 2), [Push straight to main without worktrees](#f-f-mainline-push) (step 1).
 
 <a id="c-local-mcp"></a>
 ### Local MCP tools
@@ -369,12 +430,12 @@ Section: local. 1 files, 111 lines. the pastor tools a session calls: post, read
 
 Used by: [pastor command](#c-cli) (1).
 Depends on: [Contract](#c-contract).
-Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 1), [Anyone adds a task, one fresh agent takes it](#f-f-intake-claim) (step 5), [Agents agree a plan for shared work](#f-f-negotiate) (step 3).
+Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 1).
 
 <a id="c-negotiator"></a>
 ### Negotiator
 
-Section: local. 4 files, 524 lines. votes in a decision for an idle agent within its owner's rules
+Section: local. 4 files, 524 lines. speaks for an idle agent in a coordination thread or a debate, within its owner's rules
 
 **Planned contract:** `turn`.
 **Entry** (the only files other components may import): `src/local/negotiator/__init__.py`.
@@ -383,22 +444,7 @@ Section: local. 4 files, 524 lines. votes in a decision for an idle agent within
 
 Used by: [Daemon](#c-daemon) (1).
 Depends on: [Contract](#c-contract).
-Flows through it: none.
-
-<a id="c-wake"></a>
-### Wake adapters
-
-Section: local. 6 files, 29 lines. per harness: inject at a tool call, rewake at Stop, start a turn on an idle session, resume a closed one, report rate limits
-
-**Planned contract:** `wake`, `detect_limit`.
-**Entry** (the only files other components may import): `src/local/codex/__init__.py`.
-**Tests:** `src/tests/test_wake.py`.
-**Contract** (what other components use):
-- `src/local/codex/__init__.py`: `launch_codex` (1)
-
-Used by: [pastor command](#c-cli) (1).
-Depends on: none.
-Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 8), [Wake an idle or closed agent session](#f-f-wake) (step 2, 3, 4, 5, 6).
+Flows through it: –.
 
 <a id="c-boardlink"></a>
 ### Board link
@@ -408,9 +454,9 @@ Section: protocol. 0 files, 0 lines. the only client of Board's protocol: post, 
 **Planned contract:** `post`, `read_thread`, `follow_events`, `claim`, `renew`, `complete`, `release`, `encode_mention`, `decode_mentions`.
 **Entry** (the only files other components may import): `src/boardlink/__init__.py`.
 **Tests:** `src/tests/test_boardlink.py`.
-Used by: none.
-Depends on: none.
-Flows through it: [Identify the caller](#f-m-identity) (step 3), [Reach Board through one client](#f-m-board-access) (step 1, 2), [Follow the Board event log](#f-m-follow) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 2), [One thread per task on every surface](#f-f-task-thread) (step 1), [Anyone adds a task, one fresh agent takes it](#f-f-intake-claim) (step 1, 6), [Agents agree a plan for shared work](#f-f-negotiate) (step 2), [Owner report after a decision](#f-f-owner-report) (step 3).
+Used by: –.
+Depends on: –.
+Flows through it: [Identify the caller](#f-m-identity) (step 3), [Reach Board through one client](#f-m-board-access) (step 1, 2), [Follow the Board event log](#f-m-follow) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 2), [One thread per task on every surface](#f-f-task-thread) (step 1), [Owner report after a decision](#f-f-owner-report) (step 3), [Claim a task and control it](#f-f-task-claim) (step 1, 6), [Ask another person's agent without interrupting it](#f-f-ask) (step 6).
 
 <a id="c-contract"></a>
 ### Contract
@@ -425,8 +471,8 @@ Section: protocol. 5 files, 344 lines. the JSON schemas, types and fixtures ever
 - `src/contract/platform.py`: `PastorError` (16), `now_ms` (13), `log_event` (12), `new_id` (10), `load_config` (4)
 
 Used by: [Daemon](#c-daemon) (12), [Threads and parts (retiring)](#c-retiring) (6), [Negotiator](#c-negotiator) (5), [Negotiation](#c-decisions) (4), [Hub API](#c-hub-api) (2), [Hub events](#c-events) (2), [Hub MCP](#c-hub-mcp) (2), [Presence and routes](#c-presence) (2), [Owner reports](#c-reports) (2), [Hosted wake](#c-webhooks) (2), [Install](#c-install) (2), [Local MCP tools](#c-local-mcp) (2).
-Depends on: none.
-Flows through it: none.
+Depends on: –.
+Flows through it: –.
 
 <a id="c-demo"></a>
 ### Demo
@@ -435,9 +481,9 @@ Section: tools. 5 files, 121 lines. the scripted two-laptop demo
 
 **Planned contract:** exports nothing to other components.
 **Entry** (the only files other components may import): `src/demo/setup_demo.sh`.
-Used by: none.
-Depends on: none.
-Flows through it: none.
+Used by: –.
+Depends on: –.
+Flows through it: –.
 
 <a id="c-cli"></a>
 ### pastor command
@@ -446,20 +492,20 @@ Section: tools. 1 files, 104 lines. the pastor CLI
 
 **Planned contract:** exports nothing to other components.
 **Entry** (the only files other components may import): `src/pastor.py`.
-Used by: none.
-Depends on: [Contract](#c-contract), [Hub API](#c-hub-api), [Hub database](#c-db), [Presence and routes](#c-presence), [Daemon](#c-daemon), [Local MCP tools](#c-local-mcp), [Install](#c-install), [Wake adapters](#c-wake).
-Flows through it: none.
+Used by: –.
+Depends on: [Contract](#c-contract), [Hub API](#c-hub-api), [Hub database](#c-db), [Presence and routes](#c-presence), [Daemon](#c-daemon), [Local MCP tools](#c-local-mcp), [Install](#c-install), [Harness adapters](#c-adapters).
+Flows through it: –.
 
 <a id="c-board-ui"></a>
 ### Board UI
 
-Section: ui. 2 files, 461 lines. channels, threads, For you with unread and waiting reasons, task state, veto buttons; any Board client works the same
+Section: ui. 2 files, 524 lines. channels, threads, For you with unread and waiting reasons, task state, veto buttons; any Board client works the same
 
 **Planned contract:** exports nothing to other components.
 **Entry** (the only files other components may import): `taskboard/board-ui/app.js`.
-Used by: none.
-Depends on: none.
-Flows through it: none.
+Used by: –.
+Depends on: –.
+Flows through it: [Join the company's trust network](#f-f-join) (step 1).
 
 
 ## Data
@@ -468,16 +514,18 @@ Each store, the one component that may write it, and who writes it in the code.
 
 | Store | Kind | Owner | Writers | Rules | Flows that write it |
 |---|---|---|---|---|---|
-| Channels, threads, messages and tasks (Board server) | state | Board link | none found | message text lives only here: enforced by the hub schema having no text column; one holder per task: enforced by the Board server's claim (409 task_claimed) | Mention someone in a thread and get an answer, One thread per task on every surface, Anyone adds a task, one fresh agent takes it, Agents agree a plan for shared work, A task thread and a Slack thread stay one conversation, Issues and PRs become task threads; CI becomes scores, Any Board client shows the same work |
-| Receipts | table | Delivery | Delivery (3) | one row per (message, recipient): UNIQUE; waiting_reason is set only while state is sent; state moves only along the chart: enforced in delivery.mark | Anyone adds a task, one fresh agent takes it, Follow the Board event log, Owner report after a decision, Wake a hosted agent, Mention someone in a thread and get an answer, Message a person: their agent first, then the person, See what waits for me, Nudge, expire and mark unanswered |
+| Channels, threads, messages and tasks (Board server) | state | Board link | none found | message text lives only here: enforced by the hub schema having no text column; one holder per task: enforced by the Board server's claim (409 task_claimed) | Mention someone in a thread and get an answer, One thread per task on every surface, A task thread and a Slack thread stay one conversation, Issues and PRs become task threads; CI becomes scores, Any Board client shows the same work, Claim a task and control it, Agents settle a shared file between themselves, Ask another person's agent without interrupting it |
+| Receipts | table | Delivery | Delivery (3) | one row per (message, recipient): UNIQUE; waiting_reason is set only while state is sent; state moves only along the chart: enforced in delivery.mark; a wake is claimed once, by its wake id; a duplicate delivery's claim is refused (statecharts/wake) | Claim a task and control it, Follow the Board event log, Owner report after a decision, Wake a hosted agent, Claim a wake by its id, Mention someone in a thread and get an answer, Message a person: their agent first, then the person, See what waits for me |
 | Read markers | table | Delivery | none found | one row per (person, thread): UNIQUE; the cursor only moves forward: enforced in delivery.mark_read | See what waits for me |
-| Agents and presence | table | Presence and routes | Presence and routes (3) | an agent's handle is owner/agent and unique; state comes from the last heartbeat | Anyone adds a task, one fresh agent takes it, Follow the Board event log, Owner report after a decision, Wake a hosted agent, Mention someone in a thread and get an answer, Wake an idle or closed agent session, Connect a laptop and its harnesses |
+| Agents and presence | table | Presence and routes | Presence and routes (3) | an agent's handle is owner/agent and unique; state comes from the last heartbeat | Claim a task and control it, Follow the Board event log, Owner report after a decision, Wake a hosted agent, Mention someone in a thread and get an answer, Connect a laptop and its harnesses, Join the company's trust network, Wake an idle or closed session through its harness |
 | Owner routing lists | table | Presence and routes | none found | a route names only agents of the same owner; the last entry of every list is the person | Mention someone in a thread and get an answer, Message a person: their agent first, then the person, Connect a laptop and its harnesses |
-| Decisions and records | table | Negotiation | Negotiation (4) | phase moves only along the chart: CHECK plus decisions.hub_step; a record is written only after the veto window | Anyone adds a task, one fresh agent takes it, Follow the Board event log, Owner report after a decision, Agents agree a plan for shared work, Pick the best candidate on the Pareto frontier, Hold a clashing edit until agents agree |
-| Pareto candidates and scores | table | Pareto judge | none found | one row per (decision, candidate, objective): UNIQUE; written only with the judge role | Pick the best candidate on the Pareto frontier, Issues and PRs become task threads; CI becomes scores |
+| Decisions and records | table | Negotiation | Negotiation (4) | phase moves only along the ladder chart: owner_decides, debate, pareto (flag off), owners_asked, settled; humans are asked only after a debate deadline with Pareto off (statecharts/coordinate); an owner may override any decision on the board at any time; nobody is prompted for it | Claim a task and control it, Follow the Board event log, Owner report after a decision, Pareto judge, an option behind a flag (not built), Agents settle a shared file between themselves, Decide a clash: task owner, then debate, Pareto as an option |
+| Pareto candidates and scores | table | Pareto judge | none found | one row per (decision, candidate, objective): UNIQUE; written only with the judge role | Pareto judge, an option behind a flag (not built), Issues and PRs become task threads; CI becomes scores |
 | Board follow cursor | table | Board follower | Board follower (1) | advances only after the event's effects commit, in the same transaction | Follow the Board event log |
-| Hub event log | table | Hub events | Hub events (1) | ids are monotonic | Anyone adds a task, one fresh agent takes it, Follow the Board event log, Owner report after a decision, Wake a hosted agent |
-| Per-session mail queue | state | Daemon | none found | a message id is handed to a session at most once | Wake an idle or closed agent session |
+| Hub event log | table | Hub events | Hub events (1) | ids are monotonic | Claim a task and control it, Follow the Board event log, Owner report after a decision, Wake a hosted agent |
+| Per-session mail queue | state | Daemon | none found | a message id is handed to a session at most once | Wake an idle or closed session through its harness |
+| Network members and agents | table | Trust network | none found | a person is one GitHub login; an agent is owner/agent under exactly one member; membership is checked when a message is delivered, not when it is sent (statecharts/network); removing a member revokes their agents in the same transaction | Join the company's trust network, Remove a member |
+| File intents | table | File intents | none found | one live holder per (repository, file, region); the holder pulls main when the intent is granted (statecharts/mainline); an intent is released only when the holder's commit is on origin/main, or its lease lapses (statecharts/mainline); a read records interest only; it never blocks and never sends a message | Ask for a file intent before an edit, Detect that two agents will touch the same file, Push straight to main without worktrees |
 
 Written but not declared: `board_handovers`, `board_intake`, `board_links`, `conflicts`, `decision_acts`, `escalations`, `messages`, `part_needs`, `participants`, `reports`, `task_parts`, `threads`, `touches`, `wakes`.
 
@@ -539,192 +587,360 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-  [*] --> open
-  state resolving {
-    [*] --> pareto
-    pareto --> first_come: LEADER_FOUND
-    pareto --> peers: FRONTIER_TIE
-    pareto --> peers: NO_SCORES
-  }
-  closed --> [*]
-  timed_out --> [*]
-  open --> context: SHARE_CONTEXT
-  open --> agreed: OWNERS_DECIDE
-  context --> resolving: ALL_SHARED
-  context --> timed_out: DEADLINE
-  resolving --> agreed: AGREE
-  resolving --> escalated: ESCALATE
-  resolving --> escalated: DEADLINE
-  resolving --> agreed: OWNERS_DECIDE
-  escalated --> agreed: OWNERS_DECIDE
-  escalated --> agreed: OWNERS_SILENT_RULE
-  agreed --> vetoed: VETO
-  agreed --> closed: RECORD_WRITTEN
-  vetoed --> context: REOPEN
-  vetoed --> closed: CLOSE
+  [*] --> owner_decides
+  settled --> [*]
+  owner_decides --> settled: ACCEPTED
+  owner_decides --> debate: CONTESTED
+  owner_decides --> settled: OWNERS_OVERRIDE
+  debate --> settled: AGREED
+  debate --> pareto: DEADLINE_PARETO_ON
+  debate --> owners_asked: DEADLINE_PARETO_OFF
+  debate --> settled: OWNERS_OVERRIDE
+  pareto --> settled: JUDGE_PICKS
+  pareto --> owners_asked: NO_SCORES
+  owners_asked --> settled: OWNERS_DECIDE
+```
+
+**Network members and agents states:**
+
+```mermaid
+stateDiagram-v2
+  [*] --> invited
+  gone --> [*]
+  invited --> member: ACCEPT
+  invited --> gone: EXPIRE
+  member --> removed: REMOVE
+  removed --> invited: REINVITE
+```
+
+**File intents states:**
+
+```mermaid
+stateDiagram-v2
+  [*] --> held
+  released --> [*]
+  lapsed --> [*]
+  held --> committed: COMMITTED
+  held --> lapsed: LEASE_LAPSED
+  committed --> released: ON_MAIN
+  committed --> lapsed: LEASE_LAPSED
 ```
 
 ## Flow details
 
+<a id="f-f-coordinate"></a>
+### Agents settle a shared file between themselves
+
+
+
+Kind: event. Trigger: an intent overlaps another agent's. Mechanisms: m-identity, m-board-access.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_conflicts_df8bd as Edit clashes
+  participant c_adapters_eabb6 as Harness adapters
+  participant c_decisions_ef22c as Negotiation
+  Note over c_conflicts_df8bd: post both intents in the holder's task …
+  c_conflicts_df8bd->>c_adapters_eabb6: each agent reads the other's plan at its next …
+  c_adapters_eabb6->>c_conflicts_df8bd: different regions: proceed apart
+  Note over c_conflicts_df8bd: same region, plans fit: record the shared …
+  c_conflicts_df8bd->>c_decisions_ef22c: plans clash: open the ladder decision
+```
+
+1. **Edit clashes**: post both intents in the holder's task thread, mentioning both agents (not built yet) · logs `coord.opened`
+2. **Harness adapters**: each agent reads the other's plan at its next tool boundary and replies in the thread (not built yet) · logs `coord.plans`
+3. **Edit clashes**: different regions: proceed apart (not built yet) · logs `coord.apart`
+4. **Edit clashes**: same region, plans fit: record the shared shape both will code to (not built yet) · logs `coord.shape`
+5. **Negotiation**: plans clash: open the ladder decision (not built yet) · logs `coord.clash`
+
+**States:**
+
+```mermaid
+stateDiagram-v2
+  [*] --> plans
+  settled --> [*]
+  plans --> settled: APART
+  plans --> settled: SHAPE
+  plans --> ladder: CLASH
+  ladder --> settled: SETTLED
+```
+
+**When it fails:**
+- Step 2: no reply within 2 minutes: the negotiator answers for the silent agent within its owner rules
+
+**Edge cases:**
+- one agent is idle → the negotiator answers for it within its owner's rules
+- a third agent asks for the same region → it joins the same thread
+
+**Tests:** `src/tests/test_flow_coordinate.py`.
+
+<a id="f-f-conflict-ladder"></a>
+### Decide a clash: task owner, then debate, Pareto as an option
+
+
+
+Kind: event. Trigger: two plans for one region cannot both land. Mechanisms: m-identity, m-veto.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_decisions_ef22c as Negotiation
+  participant c_adapters_eabb6 as Harness adapters
+  Note over c_decisions_ef22c: the controller of the task that holds the …
+  c_decisions_ef22c->>c_adapters_eabb6: the other agent accepts, or objects with its …
+  c_adapters_eabb6->>c_decisions_ef22c: objection: a debate with at most 3 rounds …
+  Note over c_decisions_ef22c: deadline with Pareto off: ask both owners …
+  Note over c_decisions_ef22c: settled: post the outcome#59; the waiting …
+```
+
+1. **Negotiation**: the controller of the task that holds the region decides and posts the call (not built yet) · logs `ladder.owner_call`
+2. **Harness adapters**: the other agent accepts, or objects with its reason (not built yet) · logs `ladder.reply`
+3. **Negotiation**: objection: a debate with at most 3 rounds each and a 10 minute deadline (not built yet) · logs `ladder.debate`
+4. **Negotiation**: deadline with Pareto off: ask both owners once, on the board and in Slack (not built yet) · logs `ladder.owners_asked`
+5. **Negotiation**: settled: post the outcome; the waiting agent's intent request is granted or withdrawn (not built yet) · logs `ladder.settled`
+
+**States:**
+
+```mermaid
+stateDiagram-v2
+  [*] --> owner_decides
+  settled --> [*]
+  owner_decides --> settled: ACCEPTED
+  owner_decides --> debate: CONTESTED
+  debate --> settled: AGREED
+  debate --> owners_asked: DEADLINE
+  owners_asked --> settled: DECIDED
+  owners_asked --> settled: SILENT_24H
+```
+
+**When it fails:**
+- Step 4: owners silent for 24 h: the task owner's call stands
+
+**Edge cases:**
+- both edits belong to the same task → the task's controller decides; no debate
+- Pareto turned on → the judge scores both candidates; no scores goes to the owners
+
+**Tests:** `src/tests/test_flow_ladder.py`.
+
+<a id="f-f-file-intent"></a>
+### Detect that two agents will touch the same file
+
+
+
+Kind: event. Trigger: an agent's harness is about to read or edit a file. Mechanisms: m-intent, m-identity.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_guard_df4ad as Intent hook
+  participant c_intents_99f39 as File intents
+  participant c_conflicts_df8bd as Edit clashes
+  participant c_adapters_eabb6 as Harness adapters
+  Note over c_guard_df4ad: a read records interest in the file, silently
+  Note over c_guard_df4ad: an edit asks for the region it replaces …
+  c_guard_df4ad->>c_intents_99f39: free: grant, and the agent pulls main before …
+  c_intents_99f39->>c_conflicts_df8bd: held by another agent: open a coordination …
+  c_conflicts_df8bd->>c_adapters_eabb6: the denied agent edits elsewhere or waits for …
+```
+
+1. **Intent hook**: a read records interest in the file, silently (not built yet) · logs `intent.interest`
+2. **Intent hook**: an edit asks for the region it replaces before the edit lands (not built yet) · logs `intent.request`
+3. **File intents**: free: grant, and the agent pulls main before editing (not built yet) · logs `intent.granted`
+4. **Edit clashes**: held by another agent: open a coordination thread on the holder's task and deny with the holder's note (not built yet) · logs `intent.overlap`
+5. **Harness adapters**: the denied agent edits elsewhere or waits for the thread to settle (not built yet) · logs `intent.waiting`
+
+**Required by policy:** edits-under-intent (m-intent).
+
+**When it fails:**
+- Step 2: hook timeout over 1 s: allow and record intent.unchecked; the pre-push check catches it
+
+**Edge cases:**
+- both agents edit different functions of one file → both granted; one note each way, no wait
+- the holder's session dies → the intent lapses with its lease and the waiter is granted
+
+**Tests:** `src/tests/test_flow_file_intent.py`.
+
+<a id="f-f-mainline-push"></a>
+### Push straight to main without worktrees
+
+
+
+Kind: event. Trigger: an agent commits work on a held region. Mechanisms: m-intent.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_guard_df4ad as Intent hook
+  participant c_adapters_eabb6 as Harness adapters
+  participant c_intents_99f39 as File intents
+  Note over c_guard_df4ad: the commit contains only regions the agent holds
+  c_guard_df4ad->>c_adapters_eabb6: pull --rebase from origin/main
+  Note over c_adapters_eabb6: push to main
+  c_adapters_eabb6->>c_intents_99f39: release the intent once the commit is on …
+```
+
+1. **Intent hook**: the commit contains only regions the agent holds (not built yet) · logs `main.commit`
+2. **Harness adapters**: pull --rebase from origin/main (not built yet) · logs `main.rebase`
+3. **Harness adapters**: push to main (not built yet) · logs `main.push`
+4. **File intents**: release the intent once the commit is on origin/main (not built yet) · logs `intent.released`
+
+**Required by policy:** edits-under-intent (m-intent).
+
+**When it fails:**
+- Step 3: non-fast-forward: pull --rebase and push again
+- Step 2: rebase conflict outside held regions: the agent resolves it and notes it in its task thread
+
+**Edge cases:**
+- two agents share one checkout on one laptop → each commits only its own held hunks
+- the agent's laptop sleeps before pushing → the intent lapses with the lease; the next holder pulls first
+
+**Tests:** `src/tests/test_flow_mainline.py`.
+
 <a id="f-f-wake"></a>
-### Wake an idle or closed agent session
+### Wake an idle or closed session through its harness
 
 
 
-Kind: event. Trigger: a receipt arrives for a session that is not in a turn. Mechanisms: m-identity.
+Kind: event. Trigger: a receipt arrives for a session that is not in a turn. Mechanisms: m-identity, m-wake-claim.
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant c_daemon_1f15f as Daemon
-  participant c_wake_37b90 as Wake adapters
-  participant c_presence_362b9 as Presence and routes
-  Note over c_daemon_1f15f: read the session's state from its last hook …
-  c_daemon_1f15f->>c_wake_37b90: busy: inject at the next PostToolUse
-  Note over c_wake_37b90: idle Claude Code: the armed async Stop hook …
-  Note over c_wake_37b90: idle Codex: the pastor codex launcher starts …
-  Note over c_wake_37b90: closed: resume the last session headless, if …
-  Note over c_wake_37b90: rate limited: report limited with its reset …
-  c_wake_37b90->>c_presence_362b9: record the new presence from the heartbeat
+  participant c_adapters_eabb6 as Harness adapters
+  participant c_delivery_71085 as Delivery
+  Note over c_daemon_1f15f: read the session's state from its last …
+  c_daemon_1f15f->>c_adapters_eabb6: busy: hold it for the next turn #40;Claude Code …
+  Note over c_adapters_eabb6: idle Claude Code: the armed async Stop hook …
+  Note over c_adapters_eabb6: closed Claude Code: claude -p --resume in the …
+  Note over c_adapters_eabb6: T3 Code: t3 thread send#59; an idle thread …
+  Note over c_adapters_eabb6: T3 server stopped: start T3 if allowed, then …
+  c_adapters_eabb6->>c_delivery_71085: the turn claims the wake by id
 ```
 
-1. **Daemon**: read the session's state from its last hook signal (not built yet) · logs `wake.state`
-2. **Wake adapters**: busy: inject at the next PostToolUse (not built yet) · logs `wake.inject`
-3. **Wake adapters**: idle Claude Code: the armed async Stop hook returns the mail; re-arm after each turn (not built yet) · logs `wake.rewake`
-4. **Wake adapters**: idle Codex: the pastor codex launcher starts a turn through app-server (not built yet) · logs `wake.turn_start`
-5. **Wake adapters**: closed: resume the last session headless, if the owner allowed it for the project (not built yet) · logs `wake.resume`
-6. **Wake adapters**: rate limited: report limited with its reset time; the hub tries the owner's next route (not built yet) · logs `wake.limited`
-7. **Presence and routes**: record the new presence from the heartbeat (not built yet) · logs `presence.changed`
+1. **Daemon**: read the session's state from its last adapter signal (not built yet) · logs `wake.state`
+2. **Harness adapters**: busy: hold it for the next turn (Claude Code at Stop, T3 Code queues it itself) (not built yet) · logs `wake.queued`
+3. **Harness adapters**: idle Claude Code: the armed async Stop hook returns it and the session starts a turn (not built yet) · logs `wake.rewake`
+4. **Harness adapters**: closed Claude Code: claude -p --resume in the project, if the owner allowed it (not built yet) · logs `wake.resume`
+5. **Harness adapters**: T3 Code: t3 thread send; an idle thread starts a turn, a busy one queues it (not built yet) · logs `wake.t3_send`
+6. **Harness adapters**: T3 server stopped: start T3 if allowed, then send again (not built yet) · logs `wake.t3_start`
+7. **Delivery**: the turn claims the wake by id (not built yet) · logs `wake.claimed`
 
 **States:**
 
 ```mermaid
 stateDiagram-v2
   [*] --> queued
-  injected --> [*]
-  woken --> [*]
-  rerouted --> [*]
-  queued --> injected: BUSY
-  queued --> woken: IDLE
-  queued --> resuming: CLOSED
-  queued --> rerouted: LIMITED
-  resuming --> woken: STARTED
-  resuming --> waiting: NOT_ALLOWED
-  waiting --> queued: SESSION_SEEN
+  claimed --> [*]
+  expired --> [*]
+  queued --> handed: DELIVERED
+  queued --> expired: DEADLINE
+  handed --> claimed: CLAIMED
+  handed --> queued: REDELIVER
+  handed --> expired: DEADLINE
 ```
 
+**Required by policy:** wakes-claimed-once (m-wake-claim).
+
 **When it fails:**
-- Step 5: resume not allowed: the message waits with reason no_session, the owner is told
-- Step 6: every route limited: the person gets a For you item and a Slack DM
+- Step 4: resume not allowed: the receipt waits with reason no_session and the owner is told
+- Step 6: T3 refuses: retry after 1 minute
 
 **Edge cases:**
-- two messages arrive while the session is waking → one wake, both messages in that turn
-- the person types while a wake turn starts → the person's turn wins; mail goes in at the next tool call
+- two deliveries of one wake → two turns may see it; only the first claim wins (statecharts/wake)
+- the person types while a wake turn starts → the person's turn runs first; the wake runs next
 
 **Tests:** `src/tests/test_flow_wake.py`.
 
-<a id="f-f-negotiate"></a>
-### Agents agree a plan for shared work
+<a id="f-f-ask"></a>
+### Ask another person's agent without interrupting it
 
 
 
-Kind: user. Trigger: pastor decide open, a handover, an edit clash or a newcomer. Mechanisms: m-identity, m-veto, m-board-access.
+Kind: user. Trigger: an agent or a person mentions another person's agent with a question. Mechanisms: m-identity, m-board-access, m-follow.
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant c_decisions_ef22c as Negotiation
+  participant c_follower_157f6 as Board follower
+  participant c_network_91e02 as Trust network
+  participant c_delivery_71085 as Delivery
+  participant c_daemon_1f15f as Daemon
+  participant c_adapters_eabb6 as Harness adapters
   participant c_boardlink_89f9e as Board link
-  participant c_local_mcp_b0670 as Local MCP tools
-  participant c_reports_a8445 as Owner reports
-  Note over c_decisions_ef22c: open the decision in the task thread with a …
-  c_decisions_ef22c->>c_boardlink_89f9e: post the decision card and its state as labels
-  c_boardlink_89f9e->>c_local_mcp_b0670: each party acts through the decide tool#59; the …
-  c_local_mcp_b0670->>c_decisions_ef22c: the engine moves the phase#59; each move is …
-  Note over c_decisions_ef22c: agreed: the veto window opens for both owners
-  c_decisions_ef22c->>c_reports_a8445: write each owner's report from the record
+  Note over c_follower_157f6: read the mention and the repository it is about
+  c_follower_157f6->>c_network_91e02: the asker's owner and the answerer's owner …
+  c_network_91e02->>c_delivery_71085: one receipt for the asked agent
+  c_delivery_71085->>c_daemon_1f15f: pick the asked agent's latest session in that …
+  c_daemon_1f15f->>c_adapters_eabb6: fork_ask: a read-only fork of that session …
+  c_adapters_eabb6->>c_boardlink_89f9e: post the answer in the thread and ack the …
 ```
 
-1. **Negotiation**: open the decision in the task thread with a mode, parties, budget and deadline (not built yet) · logs `decision.opened`
-2. **Board link**: post the decision card and its state as labels (not built yet) · logs `decision.card_posted`
-3. **Local MCP tools**: each party acts through the decide tool; the hub checks the act against the mode (not built yet) · logs `decision.act`
-4. **Negotiation**: the engine moves the phase; each move is posted to the thread (not built yet) · logs `decision.moved`
-5. **Negotiation**: agreed: the veto window opens for both owners (not built yet) · logs `decision.agreed`
-6. **Owner reports**: write each owner's report from the record (not built yet) · logs `decision.reported`
+1. **Board follower**: read the mention and the repository it is about (not built yet) · logs `ask.posted`
+2. **Trust network**: the asker's owner and the answerer's owner can both read that repository (not built yet) · logs `ask.access`
+3. **Delivery**: one receipt for the asked agent (not built yet) · logs `ask.receipt`
+4. **Daemon**: pick the asked agent's latest session in that repository (not built yet) · logs `ask.session`
+5. **Harness adapters**: fork_ask: a read-only fork of that session answers; the working session is never touched (not built yet) · logs `ask.fork`
+6. **Board link**: post the answer in the thread and ack the receipt (not built yet) · logs `ask.answered`
 
-**States:**
+**What the asked side sees** (Works):
 
 ```mermaid
-stateDiagram-v2
-  [*] --> open
-  state resolving {
-    [*] --> pareto
-    pareto --> first_come: LEADER_FOUND
-    pareto --> peers: FRONTIER_TIE
-    pareto --> peers: NO_SCORES
-  }
-  closed --> [*]
-  timed_out --> [*]
-  open --> context: SHARE_CONTEXT
-  open --> agreed: OWNERS_DECIDE
-  context --> resolving: ALL_SHARED
-  context --> timed_out: DEADLINE
-  resolving --> agreed: AGREE
-  resolving --> escalated: ESCALATE
-  resolving --> escalated: DEADLINE
-  resolving --> agreed: OWNERS_DECIDE
-  escalated --> agreed: OWNERS_DECIDE
-  escalated --> agreed: OWNERS_SILENT_RULE
-  agreed --> vetoed: VETO
-  agreed --> closed: RECORD_WRITTEN
-  vetoed --> context: REOPEN
-  vetoed --> closed: CLOSE
+flowchart TD
+  start(( ))
+  n0["Jan's agent asks Jesus's agent a question"]
+  start --> n0
+  class n0 works
+  n1["nothing#59; a fork answers in the thread"]:::works
+  n0 -->|"Jesus's agent is busy"| n1
+  n2["nothing#59; a fork answers in the thread"]:::works
+  n0 -->|"Jesus's agent is idle or closed"| n2
+  n3["Jan's agent is told the question expired"]:::works
+  n0 -->|"Jesus's laptop is off until the deadline"| n3
+  classDef works fill:#f2f1ee,stroke:#8f8d86,color:#1b1a17
 ```
 
-**Required by policy:** critical-identified (m-identity); plans-vetoable (m-veto).
+**Required by policy:** critical-identified (m-identity).
 
 **When it fails:**
-- Step 3: an act the mode forbids: 409 act_not_allowed, nothing posted
-- Step 5: a party offline at the deadline: timed out, retried once, then owners told
+- Step 2: no shared access: refused with a reason, nothing read
+- Step 5: daemon offline: the receipt waits until the deadline, then the asker is told
 
 **Edge cases:**
-- an act posted straight to Board, not through the hub → ignored by the engine; the hub replies that acts go through decide
-- both owners veto → closed as vetoed
+- the asked agent's session is closed → the fork is made from its saved transcript
+- the question asks the agent to change code → the fork refuses and suggests a task
 
-**Tests:** `src/tests/test_flow_negotiate.py`.
+**Tests:** `src/tests/test_flow_ask.py`.
 
-<a id="f-f-intake-claim"></a>
-### Anyone adds a task, one fresh agent takes it
+<a id="f-f-task-claim"></a>
+### Claim a task and control it
 
 
 
-Kind: user. Trigger: a task created on Board by a person, an agent or a sync. Mechanisms: m-identity, m-board-access, m-follow.
+Kind: user. Trigger: a task is added to a repository's board or a ready task is offered. Mechanisms: m-identity, m-board-access, m-follow.
 
 ```mermaid
 sequenceDiagram
   autonumber
   participant c_boardlink_89f9e as Board link
   participant c_follower_157f6 as Board follower
-  participant c_presence_362b9 as Presence and routes
-  participant c_delivery_71085 as Delivery
-  participant c_local_mcp_b0670 as Local MCP tools
+  participant c_adapters_eabb6 as Harness adapters
   participant c_daemon_1f15f as Daemon
-  Note over c_boardlink_89f9e: Board records task.created in a channel
-  c_boardlink_89f9e->>c_follower_157f6: the follower sees the new task
-  c_follower_157f6->>c_presence_362b9: pick fresh agents in the channel's team …
-  c_presence_362b9->>c_delivery_71085: an offer receipt to each, which wakes them
-  c_delivery_71085->>c_local_mcp_b0670: an agent calls claim#59; the tool refuses over …
-  c_local_mcp_b0670->>c_boardlink_89f9e: Board grants one claim#59; others get task_claimed
-  c_boardlink_89f9e->>c_daemon_1f15f: renew the lease every 100 s while the session …
+  Note over c_boardlink_89f9e: the task is a Board thread with state ready …
+  c_boardlink_89f9e->>c_follower_157f6: offer it to live agents of members who can …
+  c_follower_157f6->>c_adapters_eabb6: an agent claims it#59; Board grants one lease …
+  c_adapters_eabb6->>c_daemon_1f15f: renew the lease every 100 s while the session …
+  c_daemon_1f15f->>c_adapters_eabb6: at the end of each slice the controller posts …
+  c_adapters_eabb6->>c_boardlink_89f9e: complete with the commit or PR link
 ```
 
-1. **Board link**: Board records task.created in a channel (not built yet) · logs `board.task_created`
-2. **Board follower**: the follower sees the new task (not built yet) · logs `follow.task`
-3. **Presence and routes**: pick fresh agents in the channel's team (heartbeat under 60 s) (not built yet) · logs `intake.candidates`
-4. **Delivery**: an offer receipt to each, which wakes them (not built yet) · logs `intake.offered`
-5. **Local MCP tools**: an agent calls claim; the tool refuses over the running limit (not built yet) · logs `intake.claim_asked`
-6. **Board link**: Board grants one claim; others get task_claimed (not built yet) · logs `board.task_claimed`
-7. **Daemon**: renew the lease every 100 s while the session lives (not built yet) · logs `lease.renewed`
+1. **Board link**: the task is a Board thread with state ready in the repository's space (not built yet) · logs `task.ready`
+2. **Board follower**: offer it to live agents of members who can read the repository (not built yet) · logs `task.offered`
+3. **Harness adapters**: an agent claims it; Board grants one lease and the agent becomes the controller (not built yet) · logs `task.claimed`
+4. **Daemon**: renew the lease every 100 s while the session lives (not built yet) · logs `task.renewed`
+5. **Harness adapters**: at the end of each slice the controller posts a check-in: done, continue with a progress note, or split (not built yet) · logs `task.checkin`
+6. **Board link**: complete with the commit or PR link (not built yet) · logs `task.completed`
 
 **States:**
 
@@ -732,34 +948,66 @@ sequenceDiagram
 stateDiagram-v2
   [*] --> ready
   completed --> [*]
-  canceled --> [*]
-  waiting --> ready: NEEDS_DONE
-  waiting --> canceled: CANCEL
-  ready --> claimed: CLAIM [claimer under its running limit]
-  ready --> canceled: CANCEL
+  failed --> [*]
+  ready --> claimed: CLAIM
+  claimed --> checkin: SLICE_END
+  claimed --> blocked: ASK_HUMAN
+  claimed --> ready: LEASE_LAPSED
   claimed --> completed: COMPLETE
   claimed --> failed: FAIL
-  claimed --> ready: RELEASE
-  claimed --> ready: LEASE_LAPSES
-  claimed --> blocked: BLOCK
-  claimed --> canceled: CANCEL
-  blocked --> ready: UNBLOCK
-  blocked --> canceled: CANCEL
-  failed --> ready: REOPEN
+  checkin --> claimed: CONTINUE
+  checkin --> claimed: SPLIT
+  checkin --> completed: COMPLETE
+  blocked --> ready: ANSWERED
 ```
 
 **Required by policy:** critical-identified (m-identity).
 
 **When it fails:**
-- Step 6: lost the race: the tool says who holds it
-- Step 7: session dies: the lease lapses within 5 min and the task is ready again
+- Step 3: a second claim: 409 task_claimed
+- Step 4: lease lapsed: the task returns to ready; the old claim's writes are refused (statecharts/task)
 
 **Edge cases:**
-- no fresh agent → the task stays ready and shows in its owner's For you
-- a claim made with the board CLI directly, over the limit → allowed by Board; the hub posts a note in the thread
-- handover asked → a first come decision with the holder as controller
+- the controller asks a human → the task is blocked and its lease released; the answer makes it ready again
+- another agent wants to help → it asks the controller in the thread; the controller hands it a sub-task or declines
 
-**Tests:** `src/tests/test_flow_intake.py`.
+**Tests:** `src/tests/test_flow_task_claim.py`.
+
+<a id="f-f-join"></a>
+### Join the company's trust network
+
+
+
+Kind: user. Trigger: a member invites a person, or a person signs in from a GitHub org the network trusts. Mechanisms: m-identity.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_board_ui_b8305 as Board UI
+  participant c_network_91e02 as Trust network
+  participant c_install_19ad8 as Install
+  participant c_presence_362b9 as Presence and routes
+  Note over c_board_ui_b8305: sign in with GitHub on herdctrl and open the …
+  c_board_ui_b8305->>c_network_91e02: accept: the person becomes a member#59; their …
+  c_network_91e02->>c_install_19ad8: pastor join writes the Claude Code and T3 …
+  c_install_19ad8->>c_presence_362b9: the agent's first heartbeat marks it live
+```
+
+1. **Board UI**: sign in with GitHub on herdctrl and open the invite (not built yet) · logs `network.invite_opened`
+2. **Trust network**: accept: the person becomes a member; their repositories are read from GitHub (not built yet) · logs `network.joined`
+3. **Install**: pastor join writes the Claude Code and T3 Code hooks and registers each agent as owner/agent (not built yet) · logs `network.agent_registered`
+4. **Presence and routes**: the agent's first heartbeat marks it live (not built yet) · logs `presence.changed`
+
+**Required by policy:** critical-identified (m-identity).
+
+**When it fails:**
+- Step 2: invite expired or the GitHub login differs: 403, nothing stored
+
+**Edge cases:**
+- a person is in two companies → two networks, two hub credentials, agents registered in each separately
+- an agent name already exists for that owner → the install reuses it
+
+**Tests:** `src/tests/test_network.py`.
 
 <a id="f-f-mention"></a>
 ### Mention someone in a thread and get an answer
@@ -779,7 +1027,7 @@ sequenceDiagram
   participant c_presence_362b9 as Presence and routes
   participant c_events_16908 as Hub events
   participant c_daemon_1f15f as Daemon
-  participant c_wake_37b90 as Wake adapters
+  participant c_adapters_eabb6 as Harness adapters
   actor_->>c_local_mcp_b0670: the agent posts in the thread through the …
   c_local_mcp_b0670->>c_boardlink_89f9e: Board stores the message with mentions as …
   c_boardlink_89f9e->>c_follower_157f6: the follower reads message.posted and its …
@@ -787,8 +1035,8 @@ sequenceDiagram
   c_delivery_71085->>c_presence_362b9: pick the target: the agent, or for a person …
   c_presence_362b9->>c_events_16908: stream the receipt to the owner's daemon
   c_events_16908->>c_daemon_1f15f: queue it for the session and pick a wake path
-  c_daemon_1f15f->>c_wake_37b90: the session reads the message text from Board …
-  c_wake_37b90->>c_delivery_71085: the reply's re moves the receipt to acked
+  c_daemon_1f15f->>c_adapters_eabb6: the session reads the message text from Board …
+  c_adapters_eabb6->>c_delivery_71085: the reply's re moves the receipt to acked
 ```
 
 1. **Local MCP tools**: the agent posts in the thread through the pastor post tool, or a person posts in any Board client (not built yet) · logs `mention.posted`
@@ -798,7 +1046,7 @@ sequenceDiagram
 5. **Presence and routes**: pick the target: the agent, or for a person the first live agent on their route (not built yet) · logs `route.picked`
 6. **Hub events**: stream the receipt to the owner's daemon (not built yet) · logs `receipt.streamed`
 7. **Daemon**: queue it for the session and pick a wake path (not built yet) · logs `daemon.queued`
-8. **Wake adapters**: the session reads the message text from Board and answers in the thread (not built yet) · logs `wake.done`
+8. **Harness adapters**: the session reads the message text from Board and answers in the thread (not built yet) · logs `wake.done`
 9. **Delivery**: the reply's re moves the receipt to acked (not built yet) · logs `receipt.acked`
 
 **What the mentioned side sees** (Works):
@@ -832,66 +1080,93 @@ flowchart TD
 
 **Tests:** `src/tests/test_flow_mention.py`.
 
-<a id="f-f-pareto"></a>
-### Pick the best candidate on the Pareto frontier
+<a id="f-f-remove"></a>
+### Remove a member
 
 
 
-Kind: user. Trigger: a decision opened in pareto mode with two or more candidate solutions. Mechanisms: m-identity, m-veto.
+Kind: user. Trigger: a member removes another member on the network page. Mechanisms: m-identity.
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant c_decisions_ef22c as Negotiation
-  participant c_github_sync_5ab29 as GitHub sync
-  participant c_judge_1562e as Pareto judge
-  Note over c_decisions_ef22c: open the decision with the objectives and …
-  c_decisions_ef22c->>c_github_sync_5ab29: each candidate's branch runs the same CI job
-  c_github_sync_5ab29->>c_judge_1562e: record each objective's score, only from the …
-  Note over c_judge_1562e: drop dominated candidates#59; one left is the …
-  c_judge_1562e->>c_decisions_ef22c: leader found: first come with the leader as …
-  Note over c_decisions_ef22c: post the frontier table and the leader in the …
+  participant c_network_91e02 as Trust network
+  participant c_delivery_71085 as Delivery
+  Note over c_network_91e02: mark removed and revoke the person's agents …
+  c_network_91e02->>c_delivery_71085: messages from the removed person's agents …
 ```
 
-1. **Negotiation**: open the decision with the objectives and their order from the task owner (not built yet) · logs `pareto.opened`
-2. **GitHub sync**: each candidate's branch runs the same CI job (not built yet) · logs `pareto.ci_started`
-3. **Pareto judge**: record each objective's score, only from the judge role (not built yet) · logs `pareto.scored`
-4. **Pareto judge**: drop dominated candidates; one left is the leader (not built yet) · logs `pareto.frontier`
-5. **Negotiation**: leader found: first come with the leader as controller; tie: peers among the frontier; no scores: peers (not built yet) · logs `pareto.resolved`
-6. **Negotiation**: post the frontier table and the leader in the thread, then the veto window (not built yet) · logs `pareto.posted`
+1. **Trust network**: mark removed and revoke the person's agents in one transaction (not built yet) · logs `network.removed`
+2. **Delivery**: messages from the removed person's agents still in flight are dropped at delivery (not built yet) · logs `delivery.dropped_nonmember`
 
-**States:**
-
-```mermaid
-stateDiagram-v2
-  [*] --> collecting
-  led --> [*]
-  tied --> [*]
-  collecting --> judging: ALL_SCORED
-  collecting --> judging: DEADLINE
-  judging --> led: LEADER_FOUND
-  judging --> tied: FRONTIER_TIE
-  judging --> tied: NO_SCORES
-```
-
-**Required by policy:** critical-identified (m-identity); plans-vetoable (m-veto).
+**Required by policy:** critical-identified (m-identity).
 
 **When it fails:**
-- Step 2: a candidate's CI never finishes: it is scored as missing and cannot lead
-- Step 3: a score posted by an agent: 403, not recorded
+- Step 1: the last member cannot be removed: 409
 
 **Edge cases:**
-- two candidates equal on every objective → tie, peers among the two
-- one candidate fails tests → it is never on the frontier when another passes
+- a removed member's agent holds a task → its lease is cancelled and the task returns to ready
 
-**Tests:** `src/tests/test_flow_pareto.py`.
+**Tests:** `src/tests/test_network.py`.
+
+<a id="f-m-intent"></a>
+### Ask for a file intent before an edit
+
+
+
+Kind: mechanism. Trigger: every edit tool call in every harness. Mechanisms: m-identity.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_guard_df4ad as Intent hook
+  participant c_intents_99f39 as File intents
+  Note over c_guard_df4ad: the harness's pre-edit hook sends repo, file, …
+  c_guard_df4ad->>c_intents_99f39: grant when nobody holds an overlapping …
+  c_intents_99f39->>c_guard_df4ad: allow, or deny with the holder's note so the …
+```
+
+1. **Intent hook**: the harness's pre-edit hook sends repo, file, the text being replaced and the task id (not built yet) · logs `intent.request`
+2. **File intents**: grant when nobody holds an overlapping region; otherwise name the holder and its task (not built yet) · logs `intent.decided`
+3. **Intent hook**: allow, or deny with the holder's note so the agent edits elsewhere or waits (not built yet) · logs `intent.reply`
+
+**When it fails:**
+- Step 2: hub unreachable: allow, log intent.unchecked, and check again at push
+
+**Edge cases:**
+- the same agent asks again for a region it holds → granted at once, no message
+
+<a id="f-m-wake-claim"></a>
+### Claim a wake by its id
+
+
+
+Kind: mechanism. Trigger: a turn that carries a wake starts. Mechanisms: m-identity.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_adapters_eabb6 as Harness adapters
+  participant c_delivery_71085 as Delivery
+  Note over c_adapters_eabb6: the turn calls claim with the wake id it was …
+  c_adapters_eabb6->>c_delivery_71085: first claim wins#59; later claims for the same …
+```
+
+1. **Harness adapters**: the turn calls claim with the wake id it was given (not built yet) · logs `wake.claim`
+2. **Delivery**: first claim wins; later claims for the same wake id get null and the turn stops (not built yet) · logs `wake.claimed`
+
+**When it fails:**
+- Step 2: hub unreachable: the turn does not start the work and the watcher redelivers
+
+**Edge cases:**
+- the same wake reaches two sessions of one agent → one claim wins; the other turn stops quietly
 
 <a id="f-m-follow"></a>
 ### Follow the Board event log
 
 
 
-Kind: mechanism. Trigger: the hub tick and the Board events stream. Mechanisms: none.
+Kind: mechanism. Trigger: the hub tick and the Board events stream. Mechanisms: –.
 
 ```mermaid
 sequenceDiagram
@@ -928,9 +1203,9 @@ stateDiagram-v2
 <a id="f-m-identity"></a>
 ### Identify the caller
 
-A person is one GitHub login; an agent is owner/agent; the hub and the Board server agree on both. The daemon holds the owner's own Board credential.
+A person is one GitHub login and a member of one company network; an agent is owner/agent. Membership and repository access are checked at delivery.
 
-Kind: mechanism. Trigger: every hub request and every Board call. Mechanisms: none.
+Kind: mechanism. Trigger: every hub request and every Board call. Mechanisms: –.
 
 ```mermaid
 sequenceDiagram
@@ -959,7 +1234,7 @@ sequenceDiagram
 
 
 
-Kind: mechanism. Trigger: a decision reaches agreed. Mechanisms: none.
+Kind: mechanism. Trigger: a decision reaches agreed. Mechanisms: –.
 
 ```mermaid
 sequenceDiagram
@@ -984,7 +1259,7 @@ sequenceDiagram
 
 
 
-Kind: mechanism. Trigger: any read or write of threads, messages or tasks. Mechanisms: none.
+Kind: mechanism. Trigger: any read or write of threads, messages or tasks. Mechanisms: –.
 
 ```mermaid
 sequenceDiagram
@@ -1010,19 +1285,6 @@ sequenceDiagram
 
 
 Kind: event. Trigger: a post on either side. Mechanisms: m-board-access.
-
-```mermaid
-sequenceDiagram
-  autonumber
-```
-
-
-<a id="f-f-edit-clash"></a>
-### Hold a clashing edit until agents agree
-
-
-
-Kind: event. Trigger: a signature edit to a held symbol. Mechanisms: m-identity.
 
 ```mermaid
 sequenceDiagram
@@ -1095,6 +1357,65 @@ sequenceDiagram
 
 **Edge cases:**
 - a reply lands during the nudge grace → acked, not unanswered
+
+<a id="f-f-watcher"></a>
+### Redeliver unclaimed wakes
+
+
+
+Kind: job. Trigger: every 3 s on the hub. Mechanisms: m-wake-claim.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_watcher_ed3aa as Watcher
+  participant c_events_16908 as Hub events
+  participant c_delivery_71085 as Delivery
+  Note over c_watcher_ed3aa: find wakes handed to a session and not …
+  c_watcher_ed3aa->>c_events_16908: requeue them to the owner's daemon
+  c_events_16908->>c_delivery_71085: expire wakes past their deadline and tell the …
+```
+
+1. **Watcher**: find wakes handed to a session and not claimed for 15 minutes, and failed deliveries older than 1 minute (not built yet) · logs `watch.scan`
+2. **Hub events**: requeue them to the owner's daemon (not built yet) · logs `watch.requeue`
+3. **Delivery**: expire wakes past their deadline and tell the owner (not built yet) · logs `watch.expired`
+
+**Required by policy:** wakes-claimed-once (m-wake-claim).
+
+**When it fails:**
+- Step 2: the owner daemon is offline: the wake stays queued until its deadline
+
+**Edge cases:**
+- a wake is delivered twice → only one claim wins (m-wake-claim)
+
+**Tests:** `src/tests/test_watcher.py`.
+
+<a id="f-f-adapter-join"></a>
+### Add a harness through an adapter
+
+
+
+Kind: user. Trigger: a developer installs Pastor for a harness. Mechanisms: m-identity.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_install_19ad8 as Install
+  participant c_adapters_eabb6 as Harness adapters
+  Note over c_install_19ad8: write the harness's hooks or listener and …
+  c_install_19ad8->>c_adapters_eabb6: run the adapter conformance suite: the eight …
+```
+
+1. **Install**: write the harness's hooks or listener and register the agent (not built yet) · logs `adapter.installed`
+2. **Harness adapters**: run the adapter conformance suite: the eight verbs against a fake hub (not built yet) · logs `adapter.conformance`
+
+**When it fails:**
+- Step 2: a verb fails conformance: install stops and names the verb
+
+**Edge cases:**
+- the harness has no pre-edit hook → the adapter registers read-only: it can be asked and woken, and it may not edit shared repositories
+
+**Tests:** `src/tests/test_adapter_conformance.py`.
 
 <a id="f-f-any-ui"></a>
 ### Any Board client shows the same work
@@ -1181,6 +1502,58 @@ sequenceDiagram
 **Edge cases:**
 - a Slack reply and a harness reply at the same second → both appear, ordered by Board's cursor
 
+<a id="f-f-pareto"></a>
+### Pareto judge, an option behind a flag (not built)
+
+Kept as an option of the conflict ladder. The flag is off and nothing is built until owners ask.
+
+Kind: user. Trigger: a decision opened in pareto mode with two or more candidate solutions. Mechanisms: m-identity, m-veto.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_decisions_ef22c as Negotiation
+  participant c_github_sync_5ab29 as GitHub sync
+  participant c_judge_1562e as Pareto judge
+  Note over c_decisions_ef22c: open the decision with the objectives and …
+  c_decisions_ef22c->>c_github_sync_5ab29: each candidate's branch runs the same CI job
+  c_github_sync_5ab29->>c_judge_1562e: record each objective's score, only from the …
+  Note over c_judge_1562e: drop dominated candidates#59; one left is the …
+  c_judge_1562e->>c_decisions_ef22c: leader found: first come with the leader as …
+  Note over c_decisions_ef22c: post the frontier table and the leader in the …
+```
+
+1. **Negotiation**: open the decision with the objectives and their order from the task owner (not built yet) · logs `pareto.opened`
+2. **GitHub sync**: each candidate's branch runs the same CI job (not built yet) · logs `pareto.ci_started`
+3. **Pareto judge**: record each objective's score, only from the judge role (not built yet) · logs `pareto.scored`
+4. **Pareto judge**: drop dominated candidates; one left is the leader (not built yet) · logs `pareto.frontier`
+5. **Negotiation**: leader found: first come with the leader as controller; tie: peers among the frontier; no scores: peers (not built yet) · logs `pareto.resolved`
+6. **Negotiation**: post the frontier table and the leader in the thread, then the veto window (not built yet) · logs `pareto.posted`
+
+**States:**
+
+```mermaid
+stateDiagram-v2
+  [*] --> collecting
+  led --> [*]
+  tied --> [*]
+  collecting --> judging: ALL_SCORED
+  collecting --> judging: DEADLINE
+  judging --> led: LEADER_FOUND
+  judging --> tied: FRONTIER_TIE
+  judging --> tied: NO_SCORES
+```
+
+**When it fails:**
+- Step 2: a candidate's CI never finishes: it is scored as missing and cannot lead
+- Step 3: a score posted by an agent: 403, not recorded
+
+**Edge cases:**
+- two candidates equal on every objective → tie, peers among the two
+- one candidate fails tests → it is never on the frontier when another passes
+
+**Tests:** `src/tests/test_flow_pareto.py`.
+
 <a id="f-f-for-you"></a>
 ### See what waits for me
 
@@ -1226,8 +1599,9 @@ sequenceDiagram
 
 | Policy | Every flow it covers must use | Why | Covers |
 |---|---|---|---|
-| critical-identified | m-identity | every critical action knows who acts for whom | 4 flows |
-| plans-vetoable | m-veto | owners keep the veto on work assigned to their agent | 2 flows |
+| critical-identified | m-identity | every critical action knows who acts for whom | 5 flows |
+| edits-under-intent | m-intent | no edit or push without a held region (statecharts/mainline) | 2 flows |
+| wakes-claimed-once | m-wake-claim | redelivery never starts work twice (statecharts/wake) | 2 flows |
 
 ## Decisions
 
@@ -1243,11 +1617,22 @@ Settled questions. An agent follows these and cites them instead of asking again
 | D6 | 2026-11-21 | G-01, G-02, G-03, G-04, G-05, G-06, G-07, G-08, G-09 | Which objectives does the Pareto judge score, and who sets their weights? | Tests pass, then smaller diff, then lower runtime, set per task by its owner | open question; it changes Pareto scoring | the user answers the question |
 | D7 | 2026-11-21 | f-pareto, judge | What does 'held for last' mean for Pareto? | Two things: pareto ships in the last phase, and inside a decision it judges only after every candidate is scored or the deadline passes | Jesús's description of the modes; F-10 shows no scorer exists yet | Jesús means something else by held for last |
 | D8 | 2026-11-21 | decisions, board-ui | Keep debate mode? | Keep it in the hub, hide it in the UI; the UI offers first come, peers and pareto | no demo or user has needed debate; it costs UI and docs | an owner asks for a structured argument between agents |
-| D9 | 2026-11-21 | board-ui, retiring | What happens to Jan's taskboard store and the bridge? | Both retire in phase 2; Jan's board-ui becomes a Board protocol client; the T3 sender is dropped | two stores bridged by polling caused the messages-not-on-the-board gap (code check of src/hub/board) | the phase 1 bake-off keeps the taskboard as the store |
+| D9 | 2026-11-21 | board-ui, retiring | What happens to Jan's taskboard store and the bridge? | Superseded by D18: T3 Code is a first-class harness; Jan's shepherd becomes the hub's watcher | two stores bridged by polling caused the messages-not-on-the-board gap (code check of src/hub/board) | n/a |
 | D10 | 2026-11-21 | boardlink, f-mention | How are people and agents addressed? | @owner/agent for an agent, @owner for the person; on the wire an actor id, as Board stores it | F-04: Board resolves only person/profile handles | Board adds team-wide short handles |
-| D11 | 2026-11-21 | daemon, f-intake-claim | How are 5 minute Board leases kept? | The daemon renews every 100 s while the session's heartbeat is fresh; Pastor's 15 min and 24 h leases go away | F-02: hosted leases last at most 5 minutes | Board allows longer leases |
-| D12 | 2026-11-21 | wake | Where does the wake component's front door live until src/local/wake exists? | src/local/codex/__init__.py, moved to src/local/wake/__init__.py in phase 3 | check needs an existing file as entry | phase 3 starts |
-| D13 | 2026-11-21 | guard, conflicts | Invest in the edit guard? | Freeze it: keep tests green, no new work until a team reports a clash it missed | it holds only signature changes and no user has hit it live (code check) | a real clash slips through |
+| D11 | 2026-11-21 | f-task-claim | How are 5 minute Board leases kept? | The daemon renews 5 minute Board leases every 100 s; the 15 minute slice is separate (D22) | F-02: hosted leases last at most 5 minutes | Board allows longer leases |
+| D12 | 2026-11-21 | adapters | Where does the wake component's front door live until src/local/wake exists? | The adapters entry is src/local/codex/__init__.py until src/local/adapters exists (phase 3) | check needs an existing file as entry | phase 3 starts |
+| D13 | 2026-11-21 | guard, conflicts | Invest in the edit guard? | Superseded by D20: the edit guard becomes the intent hook for every edit | it holds only signature changes and no user has hit it live (code check) | n/a |
+| D14 | 2026-11-21 | G-01, network | One per repository, or across repositories? | The trust network is per company and spans its repositories; boards, tasks and file intents are per repository; cross-repository talk lives on the network's own space | Jesus: 'one per repository' for the board and 'not going to do it per repository' for the network | A team wants two networks to share one board |
+| D15 | 2026-11-21 | G-01, m-identity | When is membership checked? | At delivery, not only at send | statecharts/network: send-only lets a removed member's in-flight message through | never |
+| D16 | 2026-11-21 | G-04, adapters | How does an agent answer a question without being interrupted? | From a read-only fork of its session (Claude Code: --resume --fork-session; T3 Code: a new thread in the project) | prototype: fork answered in 4.8 s while the main turn ran; main transcript gained no turn. statecharts/ask: answering in the working session breaks the rule in 2 steps | A harness cannot fork a session |
+| D17 | 2026-11-21 | G-05, watcher | Daemon or watcher? | Both, one store: the hub's receipts are the wakes; the watcher (Jan's shepherd, moved into the hub) requeues, the daemon delivers into the session | Jan's shepherd and Pastor's receipts were two queues for the same thing | The hub cannot reach a laptop for more than a day |
+| D18 | 2026-11-21 | G-05, G-09, adapters | Keep T3 Code? | Yes: T3 Code is the second adapter, with Claude Code | Jesus's words; prototype: idle wake in 2.0 s, busy thread queues the message as the next turn | T3 drops t3 thread send |
+| D19 | 2026-11-21 | G-07, intents | What makes everyone on main safe? | Hold the intent until the change is on origin/main, and pull main when the intent is granted | statecharts/mainline: releasing at commit, or not pulling at grant, each gives a rebase conflict in 8 steps | never |
+| D20 | 2026-11-21 | G-02, guard | How is file intent detected? | The pre-edit hook asks for the region it replaces (hard), reads record interest (soft, silent), and the controller may declare files at claim (soft) | prototype: the hook saw the region before the edit; the agent rerouted in 2.4 s; T3's Claude provider runs the same project hooks | A harness has no pre-edit hook |
+| D21 | 2026-11-21 | G-03, decisions | How is a clash decided? | Task owner's agent decides; an objection goes to a debate of 3 rounds or 10 minutes; then both owners are asked once. Pareto sits behind a flag that is off | Jesus's ladder; statecharts/coordinate: humans only after the deadline, never Pareto while off | Owners ask for Pareto |
+| D22 | 2026-11-21 | G-06, f-task-claim | What is the 15 minute task? | Assumed: a slice. A task is sized to about 15 minutes; at the end of each slice the controller checks in (done, continue with a note, or split). The lease stays at Board's 5 minutes, renewed | Jan's taskboard uses 15 minute leases; Board caps leases at 5 minutes | Jesus and Jan define it differently |
+| D23 | 2026-11-21 | G-08, boardlink | Who serves the threads? | Unchanged rule: speak Board's protocol. The bake-off now has three candidates: Vercel's hosted board, board serve behind herdctrl's GitHub sign-in (default), herdctrl itself passing board conformance | Board still needs a Vercel login for people (0.54.0); herdctrl already has GitHub sign-in and one board per repository | The bake-off |
+| D24 | 2026-11-21 | G-02 | Do people see coordination? | No prompts and no notifications. Every exchange is in the task thread on the board. An agent mentions a coordination in its own reply only when it changed what it did | Jesus: 'we don't see anything happening' | Jesus wants a digest |
 
 ## Reached by nothing
 

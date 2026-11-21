@@ -1,0 +1,17 @@
+---
+title: "Ask another person's agent without interrupting it"
+---
+stateDiagram-v2
+  s0: Question posted
+  s1: Refused, no repo access
+  s2: At Jesus's daemon
+  s3: Expired, both owners told
+  s4: A read-only fork answers
+  s5: Answered in the thread
+  [*] --> s0
+  s0 --> s3: the deadline passes
+  s0 --> s1: the asker cannot read that repo
+  s0 --> s2: the hub hands it over
+  s2 --> s3: the deadline passes
+  s2 --> s4: the daemon starts an answer
+  s4 --> s5: the answer is posted

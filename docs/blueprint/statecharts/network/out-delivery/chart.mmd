@@ -1,0 +1,34 @@
+---
+title: "Joining the trust network"
+---
+stateDiagram-v2
+  direction LR
+  state "At the same time" as all {
+    state "Jan" as r0 {
+      s0: outside
+      s1: invited
+      s2: member
+      s3: removed
+      s4: member with an agent
+      [*] --> s0
+      s0 --> s1: Jesus invites Jan
+      s1 --> s2: Jan joins
+      s2 --> s3: Jan is removed
+      s2 --> s4: registers an agent
+      s4 --> s3: Jan is removed
+    }
+    --
+    state "Message" as r1 {
+      s5: none in flight
+      s6: from eve in flight
+      s7: from jan in flight
+      s8: from jesus in flight
+      [*] --> s5
+      s5 --> s6: Eve's agent sends
+      s6 --> s5: the hub delivers it
+      s5 --> s7: an agent sends [when member with an agent]
+      s5 --> s8: an agent sends [when member with an agent]
+      s7 --> s5: the hub delivers it
+      s8 --> s5: the hub delivers it
+    }
+  }
