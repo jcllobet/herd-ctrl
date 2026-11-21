@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: pastor-taskboard
+    runtime: python
+    region: frankfurt
+    plan: 0.5c-512mb
+    numInstances: 1
+    rootDir: agents-board/taskboard
+    buildCommand: pip install .
+    startCommand: taskboard --db /var/data/board.sqlite3 serve --bind 0.0.0.0 --port "$PORT"
+    disk:
+      name: taskboard-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: TASKBOARD_TOKEN
+        generateValue: true
