@@ -16,7 +16,7 @@ services:
       - key: TASKBOARD_JWT_SECRET
         generateValue: true
       - key: TASKBOARD_ORIGIN
-        value: https://pastor-taskboard.onrender.com
+        value: https://herdctrl.com
       - key: TASKBOARD_LEGACY_REPO_ID
         value: "1465931076"
       - key: TASKBOARD_CLIENT_ID

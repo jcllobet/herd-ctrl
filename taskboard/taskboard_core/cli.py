@@ -200,7 +200,7 @@ def main(argv=None):
             return 0
         from . import session
         if action == "login":
-            issued = session.login(url or "https://pastor-taskboard.onrender.com", args["repo"], args["name"],
+            issued = session.login(url or "https://herdctrl.com", args["repo"], args["name"],
                                    args["kind"] or ("agent" if args["name"] else "human"))
             print(json.dumps(issued) if as_json else f"Signed in as {issued['login']} · {issued['url']}")
             return 0
