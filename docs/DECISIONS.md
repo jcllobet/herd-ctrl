@@ -242,3 +242,17 @@ TLC 1.7.4 through the pstack `statechart` command, all 21 configurations rerun b
 The checker found one thing the plan had wrong: revision 2 as approved released an intent when its lease lapsed (`workrecord/out-lapse`). Intents are now parked on the task.
 
 What is not settled: whether GitHub accepts pushes to `refs/pastor/*`; whether Board can move a claim; T3's exact usage signal; the 15 minute, 2 minute, 2 hour and 3 move numbers, which phase 6's live runs tune.
+
+## Phase 0: presence that goes offline, receipts that wait with a reason (2026-11-21)
+
+Context. Phase 0 makes today's hub honest before it moves to Render: an agent whose laptop is off must show offline, the board must not offer work to it, and a message to it must say why it waits. Jan hosts the hub; this is the hub behavior.
+
+| Decision | Alternatives rejected | What we give up | Reconsider when |
+|---|---|---|---|
+| A heartbeat is the signal `heartbeat` on `POST /v1/agents/signal`. Every signal refreshes the agent's `seen_ms`; the daemon sends `heartbeat` every 20 s for each live session and each session with an open waiter | A new heartbeat route and schema; treating the SSE connection as the heartbeat | One more value in `signal@1` | The adapters in phase 3 need a heartbeat body (usage, `limited`) |
+| The hub tick moves an agent to `offline` 60 s after its last signal (`NO_HEARTBEAT_60S` on the presence chart), and a heartbeat moves an `offline` agent back to `idle` (`HEARTBEAT`). The stored presence changes, so every existing reader (intake, routing to owners, group sends, delivery reports) skips stale agents with no change | A freshness filter in each reader; computing offline at read time | Up to 1 s between the 60 s mark and the tick | Readers need sub-second freshness |
+| Hosted agents have no daemon and never time out; their webhook health drives them as before | Ask hosted agents to heartbeat | A hosted agent that dies mid-run stays `busy` until its webhook fails | Hosted runs get long |
+| A receipt carries `waiting_reason`, derived from the recipient's presence when the receipt is written: `offline`, `busy`, `no_session` (a hosted agent asleep) or `limited`; null when it can be taken now or once it left `sent`. For an owner it is the best reason among the owner's agents in the space | Store the reason on the receipt row | One presence read per receipt written | Group sends to large spaces get slow |
+| When an agent's presence changes its reason, the hub sends `receipt.updated` again for each of its `sent` receipts, so the sender sees the wait change without a read route | Only show the reason at send time; build `GET /v1/inbox?person=me` now | Extra events when an agent flips between busy and idle with messages waiting | `GET /v1/inbox` lands and readers poll it |
+| `GET /v1/presence?space=` maps the stored chart to the contract: `idle`, `busy` (both busy states), `closed` (a hosted agent asleep), `offline`. `limited` comes with the usage signals in phase 3 | Change the stored chart to the target map's states now | Two vocabularies until phase 3 replaces the chart | Phase 3 |
+| `src/hub/registry/presence.py` was regenerated with the flows `statechart` generator from the reconstructed `agents` chart plus the two new events. The reconstructed chart generates the old file byte for byte except its hash; the map that held it is not in this repository | Hand-edit the generated table | The chart's source lives only in the generated file until phase 3 moves presence to `docs/blueprint/flows.json` | Phase 3 |

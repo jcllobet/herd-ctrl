@@ -1541,7 +1541,8 @@
      "section": "hub",
      "component": "presence",
      "what": "the agent's first heartbeat marks it live",
-     "event": "presence.changed"
+     "event": "presence.changed",
+     "at": "src/hub/registry/__init__.py#record_signal"
     }
    ],
    "failures": [

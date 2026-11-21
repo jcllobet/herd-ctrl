@@ -66,7 +66,10 @@ class PostTaskFlowTest(TaskCase):
     def test_owners_settle_an_escalated_planning_decision_with_the_latest_proposal(self):
         thread, decision = self.desk.post()
         self.desk.propose(thread, split(*REFUNDS))
-        self.tick(600)
+        self.clock.advance(600_000)
+        for agent in (JESUS, JAN):
+            self.desk.signal(agent, "heartbeat")
+        self.tick()
         self.assertEqual(self.desk.show(thread)["decision"]["phase"], "escalated")
         status, _ = self.hub.post("/v1/owner", {"decision": decision["id"], "choice": "decide"}, self.hub.owner_tokens["jan"])
         self.assertEqual(status, 200)

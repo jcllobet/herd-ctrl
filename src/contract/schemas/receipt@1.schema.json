@@ -47,6 +47,19 @@
         "frontend",
         null
       ]
+    },
+    "waiting_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "offline",
+        "busy",
+        "no_session",
+        "limited",
+        null
+      ]
     }
   },
   "additionalProperties": false,

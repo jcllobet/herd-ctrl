@@ -47,10 +47,10 @@ All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as i
 ## Receipt
 
 ```json
-{"message": "01JDA0...", "recipient": "jan/claude-code#9a1", "state": "delivered", "attempts": 1, "updated_ms": 1795239000000, "via": "tool_boundary_hook"}
+{"message": "01JDA0...", "recipient": "jan/claude-code#9a1", "state": "delivered", "attempts": 1, "updated_ms": 1795239000000, "via": "tool_boundary_hook", "waiting_reason": null}
 ```
 
-`state` is one of `sent`, `delivered`, `read`, `acked`, `expired`, or `unanswered`. It moves only `sent → delivered → read → acked`, `sent → expired`, or `delivered|read → unanswered`. `via` says how the message reached the session, using the `inbound` values of the agent card, and is null until delivery.
+`state` is one of `sent`, `delivered`, `read`, `acked`, `expired`, or `unanswered`. It moves only `sent → delivered → read → acked`, `sent → expired`, or `delivered|read → unanswered`. `via` says how the message reached the session, using the `inbound` values of the agent card, and is null until delivery. `waiting_reason` says why a `sent` receipt is not delivered yet: `offline` (no heartbeat from the agent's daemon for 60 s, or an owner with no agent online), `busy`, `no_session` (a hosted agent asleep until its webhook wakes it), or `limited`. It is null when the recipient can take the message now and once the receipt leaves `sent`. When the recipient's presence changes the reason, the hub sends `receipt.updated` again for each of its `sent` receipts.
 
 ## Thread
 
@@ -115,7 +115,7 @@ All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as i
 | type | data |
 |---|---|
 | `agent.joined`, `agent.left` | the agent card |
-| `agent.presence` | `{"agent", "presence"}`, where presence is `offline`, `idle`, `asleep`, `busy_interruptible`, or `busy_uninterruptible` |
+| `agent.presence` | `{"agent", "presence"}`, where presence is `offline`, `idle`, `asleep`, `busy_interruptible`, or `busy_uninterruptible`. An agent goes `offline` 60 s after its last signal; its daemon sends `heartbeat` every 20 s while the session lives. Hosted agents have no daemon and do not time out |
 | `thread.opened`, `thread.participant_joined`, `thread.participant_left`, `thread.closed` | the thread, or `{"agent", "role"}` |
 | `message.sent` | the stored envelope with `seq` |
 | `receipt.updated` | the receipt |
@@ -150,7 +150,8 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | Method and path | Body | Returns | Roles |
 |---|---|---|---|
 | `POST /v1/agents/register` | agent card | card plus `token` (only here) | owner |
-| `POST /v1/agents/signal` | `{"signal": "session_start" \| "prompt" \| "tool_start" \| "tool_end" \| "turn_end" \| "session_end" \| "waiter_open" \| "waiter_closed"}` | presence | agent |
+| `POST /v1/agents/signal` | `{"signal": "session_start" \| "prompt" \| "tool_start" \| "tool_end" \| "turn_end" \| "session_end" \| "waiter_open" \| "waiter_closed" \| "heartbeat"}` | presence | agent |
+| `GET /v1/presence?space=...` | none | `[{"handle", "owner", "harness", "state", "last_seen_ms"}]`, where state is `idle`, `busy`, `closed`, or `offline` | all; an agent or hosted token reads only its own space |
 | `POST /v1/send` | envelope | stored message with `seq`, plus receipts | agent, hosted |
 | `POST /v1/inbox` | `{"after_seq"?: int, "thread"?: str}` | messages for the caller, framed | agent, hosted |
 | `POST /v1/receipts` | `{"message", "state"}` | receipt | agent, hosted |

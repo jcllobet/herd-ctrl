@@ -65,6 +65,14 @@ class OfferTest(IntakeCase):
         self.assertEqual(self.board_row(task)["state"], "open")
         self.assertIn("offered", self.board_row(task)["notes"][-1]["text"])
 
+    def test_an_agent_without_a_heartbeat_for_60_s_is_not_offered_the_task(self):
+        self.tick(30)
+        self.desk.signal(JAN, "heartbeat")
+        self.tick(31)
+        (task,) = self.add("Write the refunds CSV docs")
+        self.assertEqual([e["offered_to"] for e in self.events("board.task_offered")], [[JAN]])
+        self.assertEqual((len(self.desk.notices(JAN, "board_offer")), self.desk.notices(JESUS, "board_offer")), (1, []))
+
     def test_tasks_the_bridge_added_or_addressed_to_a_worker_are_not_offered(self):
         self.planned()
         self.tick()

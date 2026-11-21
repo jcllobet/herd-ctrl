@@ -70,6 +70,7 @@ class _ReceiptRequired(TypedDict):
 
 class Receipt(_ReceiptRequired, total=False):
     via: Optional[str]
+    waiting_reason: Optional[str]
 
 
 class Participant(TypedDict):

@@ -41,6 +41,8 @@ class NegotiateFlowTest(HubCase):
         self.table.shared(thread)
         self.table.ok(JESUS, "propose", thread, data=[plan((JESUS, "keep refund() as is"))])
         self.clock.advance(600_000)
+        for agent in (JESUS, JAN):
+            self.assertEqual(self.hub.post("/v1/agents/signal", {"signal": "heartbeat"}, self.table.tokens[agent])[0], 200)
         self.hub.server.tick()
         self.assertEqual(self.table.show(thread)["decision"]["phase"], "escalated")
         status, body = self.table.owner("jan", decision["id"], "decide", plan((JAN, "switch callers first"))["value"])

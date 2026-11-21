@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 import secrets
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 from contract import AgentCard
 from hub.db import transaction
@@ -27,12 +27,21 @@ class AgentSummary(NamedTuple):
 
 AGENT_ROLES = ("agent", "hosted")
 OFFLINE = "offline"
+OFFLINE_AFTER_MS = 60 * 1000
+TIMEOUT: presence.Event = "NO_HEARTBEAT_60S"
+VIEW = {"offline": "offline", "idle": "idle", "asleep": "closed", "busy_interruptible": "busy",
+        "busy_uninterruptible": "busy"}
+REASONS = ("busy", "no_session", "limited", "offline")
+WAITING = {"busy": "busy", "closed": "no_session", "limited": "limited", "offline": "offline"}
+Watcher = Callable[[Any, str, str, str], None]
+_watchers: List[Watcher] = []
 
 SIGNALS: Dict[str, Optional[presence.Event]] = {
     "session_start": "SESSION_START", "prompt": "PROMPT", "tool_start": "TOOL_START", "tool_end": "TOOL_END",
     "turn_end": "TURN_END", "session_end": "SESSION_END",
     "waiter_open": None, "waiter_closed": None,
     "webhook_healthy": "WEBHOOK_HEALTHY", "wake": "WAKE", "run_end": "RUN_END", "webhook_fails_3x": "WEBHOOK_FAILS_3X",
+    "heartbeat": "HEARTBEAT",
 }
 
 
@@ -87,14 +96,41 @@ def record_signal(tx, agent: str, signal: str) -> str:
     if signal not in SIGNALS:
         raise PastorError("invalid_input", f"$.signal: unknown signal {signal!r}", f"Use one of {', '.join(SIGNALS)}.")
     row = _agent_row(tx, agent)
+    tx.execute("UPDATE agents SET seen_ms = ? WHERE id = ?", (now_ms(), agent))
     event = SIGNALS[signal]
     moved = presence.next(row["presence"], event) if event else None
     if moved is None:
         log_event("presence.unchanged", agent=agent, presence=row["presence"], signal=signal)
         return row["presence"]
-    tx.execute("UPDATE agents SET presence = ?, presence_ms = ? WHERE id = ?", (moved, now_ms(), agent))
-    append(tx, space=row["space"], type="agent.presence", actor=agent, data={"agent": agent, "presence": moved})
+    _move(tx, row, moved, actor=agent)
+    log_event("presence.changed", agent=agent, presence=moved, signal=signal)
     return moved
+
+
+def _move(tx, row, moved: str, actor: str) -> None:
+    tx.execute("UPDATE agents SET presence = ?, presence_ms = ? WHERE id = ?", (moved, now_ms(), row["id"]))
+    append(tx, space=row["space"], type="agent.presence", actor=actor, data={"agent": row["id"], "presence": moved})
+    for watcher in _watchers:
+        watcher(tx, row["id"], row["presence"], moved)
+
+
+def on_presence(watcher: Watcher) -> None:
+    _watchers.append(watcher)
+
+
+def waiting_reason(state: str) -> Optional[str]:
+    return WAITING.get(VIEW[state])
+
+
+def expire_presence(db) -> None:
+    timed_out = [state for state, moves in presence.TRANSITIONS.items() if TIMEOUT in moves]
+    with transaction(db) as tx:
+        rows = tx.execute(f"SELECT id, space, presence FROM agents WHERE role = 'agent' AND presence IN "
+                          f"({', '.join('?' * len(timed_out))}) AND coalesce(seen_ms, 0) <= ?",
+                          (*timed_out, now_ms() - OFFLINE_AFTER_MS)).fetchall()
+        for row in rows:
+            _move(tx, row, presence.next(row["presence"], TIMEOUT), actor="hub")
+            log_event("presence.timed_out", agent=row["id"], was=row["presence"])
 
 
 def set_webhook(tx, agent: str, url: str, secret: str) -> str:
@@ -146,6 +182,20 @@ def _register(ctx, card: dict) -> dict:
     return {**card, "token": token}
 
 
+def _presence(ctx, _body) -> List[dict]:
+    space = normalize_space(ctx.query.get("space") or ctx.caller.space or "")
+    if ctx.caller.space is not None and space != ctx.caller.space:
+        raise PastorError("forbidden", f"{ctx.caller.agent} reads only space {ctx.caller.space}",
+                          "Leave out space, or name your own.")
+    if not space:
+        raise PastorError("invalid_input", "space: required", "Name the space, such as ?space=github.com/org/repo.")
+    with transaction(ctx.db, write=False) as tx:
+        rows = tx.execute("SELECT id, owner, card, presence, seen_ms FROM agents WHERE space = ? AND role IN (?, ?) "
+                          "ORDER BY id", (space, *AGENT_ROLES)).fetchall()
+    return [{"handle": row["id"], "owner": row["owner"], "harness": json.loads(row["card"]).get("harness"),
+             "state": VIEW[row["presence"]], "last_seen_ms": row["seen_ms"]} for row in rows]
+
+
 def _signal(ctx, body: dict) -> dict:
     with transaction(ctx.db) as tx:
         state = record_signal(tx, ctx.caller.agent, body["signal"])
@@ -155,4 +205,5 @@ def _signal(ctx, body: dict) -> dict:
 ROUTES = [
     {"method": "POST", "path": "/v1/agents/register", "roles": ("owner",), "schema": "agent_card@1", "handler": _register},
     {"method": "POST", "path": "/v1/agents/signal", "roles": ("agent",), "schema": "signal@1", "handler": _signal},
+    {"method": "GET", "path": "/v1/presence", "roles": ("owner", "frontend", "agent", "hosted"), "handler": _presence},
 ]

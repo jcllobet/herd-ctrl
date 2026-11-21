@@ -6,7 +6,8 @@
       "state": "delivered",
       "attempts": 1,
       "updated_ms": 1795239000000,
-      "via": "tool_boundary_hook"
+      "via": "tool_boundary_hook",
+      "waiting_reason": null
     },
     {
       "message": "01JDA0",
@@ -14,7 +15,8 @@
       "state": "sent",
       "attempts": 0,
       "updated_ms": 1795239000000,
-      "via": null
+      "via": null,
+      "waiting_reason": "offline"
     }
   ],
   "invalid": [
@@ -36,6 +38,17 @@
         "state": "sent",
         "attempts": true,
         "updated_ms": 1
+      }
+    },
+    {
+      "path": "$.waiting_reason",
+      "value": {
+        "message": "01JDA0",
+        "recipient": "jan",
+        "state": "sent",
+        "attempts": 0,
+        "updated_ms": 1,
+        "waiting_reason": "asleep"
       }
     }
   ]

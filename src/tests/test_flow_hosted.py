@@ -158,7 +158,7 @@ class HostedFlowTest(FlowCase):
         self.clock.advance(60_000)
         self.tick()
         states = [e["state"] for e in self.events("receipt.updated") if e["message"] == asked["id"]]
-        self.assertEqual(states, ["sent", "delivered", "read", "unanswered"])
+        self.assertEqual(states, ["sent", "sent", "delivered", "read", "unanswered"])
         notices = [e["data"][0]["value"]["notice"] for e in self.events("message.sent") if e["from"] == "hub"]
         self.assertEqual(notices, ["nudge", "unanswered"])
         instructions = [json.loads(e["body"])["instructions"] for e in self.logged("in")]

@@ -5,7 +5,7 @@ from collections import OrderedDict
 from typing import Callable, Dict, List, Optional
 
 from contract import parse
-from local.daemon.hub import Hub
+from local.daemon.hub import Hub, HubUnreachable, Refused
 from local.daemon.model import DELIVERED, READ, Entry, Session, frame, receipt_update
 from local.daemon.seams import Guard, Negotiator
 from local.daemon.state import OPEN_PHASES, State
@@ -13,6 +13,7 @@ from contract.platform import PastorError, log_event, now_ms
 
 REPLAY_MS = 10 * 60 * 1000
 FLUSH_S = 0.2
+HEARTBEAT_S = 20.0
 SENT = "sent"
 REMEMBERED = 512
 UNREAD_PREVIEW = 200
@@ -41,7 +42,8 @@ class Daemon:
     def start(self) -> None:
         jobs = [("pastor-hub-queue", self.hub.run_queue), ("pastor-stream", lambda: self.hub.stream(self.on_event)),
                 ("pastor-guard", lambda: self.guard.run(self.stop)),
-                ("pastor-negotiator", lambda: self.negotiator.run(self.stop)), ("pastor-flush", self._flush)]
+                ("pastor-negotiator", lambda: self.negotiator.run(self.stop)), ("pastor-flush", self._flush),
+                ("pastor-heartbeat", self._heartbeat)]
         for name, target in jobs:
             threading.Thread(target=target, name=name, daemon=True).start()
 
@@ -56,6 +58,17 @@ class Daemon:
                 self.state.flush()
             except OSError as exc:
                 log_event("daemon.flush_failed", error=repr(exc))
+
+    def _heartbeat(self) -> None:
+        while not self.stop.wait(HEARTBEAT_S):
+            for s in self.state.beating():
+                try:
+                    self.hub.call_as(s, "/v1/agents/signal", {"signal": "heartbeat"})
+                except Refused as exc:
+                    log_event("daemon.heartbeat_refused", agent=s.agent, status=exc.status)
+                except HubUnreachable as exc:
+                    log_event("daemon.heartbeat_failed", error=str(exc))
+                    break
 
     def signal(self, s: Session, *names: str) -> None:
         for name in names:

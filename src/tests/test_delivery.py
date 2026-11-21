@@ -197,7 +197,7 @@ class MarkTest(HubCase):
         with transaction(self.hub.db) as tx:
             registry.record_signal(tx, JAN, "session_end")
         self.assertEqual(self.mark(JAN, self.mid, DELIVERED, "rewake_waiter", expect=409)["error"], "invalid_state")
-        self.assertEqual(self.trail(self.mid, JAN), [SENT])
+        self.assertEqual(self.trail(self.mid, JAN), [SENT, SENT])
 
     def test_read_or_acked_before_delivered_is_refused(self):
         self.mark(JAN, self.mid, READ, expect=409)
@@ -217,8 +217,10 @@ class MarkTest(HubCase):
     def test_only_a_recipient_moves_its_receipt_and_an_ended_one_stays_ended(self):
         self.assertEqual(self.mark(JESUS, self.mid, DELIVERED, "steer", expect=404)["error"], "not_found")
         self.tick(delivery.DEFAULT_TTL_MS + 1)
+        with transaction(self.hub.db) as tx:
+            registry.record_signal(tx, JAN, "heartbeat")
         self.mark(JAN, self.mid, DELIVERED, "tool_boundary_hook", expect=409)
-        self.assertEqual(self.trail(self.mid, JAN), [SENT, EXPIRED])
+        self.assertEqual(self.trail(self.mid, JAN), [SENT, SENT, EXPIRED])
 
 
 class InboxTest(HubCase):

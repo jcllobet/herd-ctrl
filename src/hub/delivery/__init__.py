@@ -76,9 +76,28 @@ def _held(row) -> Held:
     return Held(*tuple(row)[:len(Held._fields)])
 
 
-def _receipt(held: Held) -> dict:
+def _waiting_reason(tx, held: Held) -> Optional[str]:
+    if held.state != SENT:
+        return None
+    if "/" in held.recipient:
+        states = [registry.presence_of(tx, held.recipient)]
+    else:
+        states = [known.presence for known in registry.agents_in(tx, held.space) if known.owner == held.recipient]
+    reasons = [registry.waiting_reason(state) for state in states] or [registry.OFFLINE]
+    return None if None in reasons else min(reasons, key=registry.REASONS.index)
+
+
+def _receipt(tx, held: Held) -> dict:
     return {"message": held.message, "recipient": held.recipient, "state": held.state, "attempts": held.attempts,
-            "updated_ms": held.updated_ms, "via": held.via}
+            "updated_ms": held.updated_ms, "via": held.via, "waiting_reason": _waiting_reason(tx, held)}
+
+
+def _restate(tx, agent: str, before: str, after: str) -> None:
+    if registry.waiting_reason(before) == registry.waiting_reason(after):
+        return
+    for row in tx.execute(HELD.format(extra="") + "WHERE r.recipient = ? AND r.state = ?", (agent, SENT)).fetchall():
+        held = _held(row)
+        append(tx, space=held.space, type="receipt.updated", actor=HUB, data=_receipt(tx, held), thread=held.thread)
 
 
 def _stored(tx, message: str) -> Optional[dict]:
@@ -88,14 +107,14 @@ def _stored(tx, message: str) -> Optional[dict]:
 
 def _receipts(tx, message: str) -> List[dict]:
     rows = tx.execute(HELD.format(extra="") + "WHERE r.message = ? ORDER BY r.rowid", (message,))
-    return [_receipt(_held(row)) for row in rows]
+    return [_receipt(tx, _held(row)) for row in rows]
 
 
 def _save(tx, held: Held, actor: str) -> Held:
     tx.execute("UPDATE receipts SET state = ?, via = ?, attempts = ?, nudged = ?, updated_ms = ? "
                "WHERE message = ? AND recipient = ?",
                (held.state, held.via, held.attempts, held.nudged, held.updated_ms, held.message, held.recipient))
-    append(tx, space=held.space, type="receipt.updated", actor=actor, data=_receipt(held), thread=held.thread)
+    append(tx, space=held.space, type="receipt.updated", actor=actor, data=_receipt(tx, held), thread=held.thread)
     return held
 
 
@@ -365,7 +384,7 @@ def mark(tx, caller, message: str, state: str, via=None) -> dict:
         raise PastorError("not_found", f"no receipt for {caller.agent} on {message}",
                           "Mark only messages sent to you, by the id in their frame.")
     if state != DELIVERED:
-        return _receipt(_walk(tx, held, state, caller.agent, from_sent=False))
+        return _receipt(tx, _walk(tx, held, state, caller.agent, from_sent=False))
     if via is None:
         raise PastorError("invalid_input", "$.via: required when state is delivered",
                           "Say how the message reached the session, such as tool_boundary_hook.")
@@ -373,9 +392,9 @@ def mark(tx, caller, message: str, state: str, via=None) -> dict:
         raise PastorError("invalid_state", f"{caller.agent} is offline, so nothing is delivered to it",
                           "Send session_start (or let the webhook answer) before reporting a delivery.")
     if held.state == DELIVERED:
-        return _receipt(_save(tx, held._replace(via=via, attempts=held.attempts + 1, updated_ms=now_ms()),
-                              caller.agent))
-    return _receipt(_walk(tx, held, DELIVERED, caller.agent, via, from_sent=True))
+        return _receipt(tx, _save(tx, held._replace(via=via, attempts=held.attempts + 1, updated_ms=now_ms()),
+                                  caller.agent))
+    return _receipt(tx, _walk(tx, held, DELIVERED, caller.agent, via, from_sent=True))
 
 
 def _due(tx, at: str, where: str, args: tuple, kind: str) -> List[Due]:
@@ -460,3 +479,6 @@ ROUTES = [
     {"method": "POST", "path": "/v1/receipts", "roles": ("agent", "hosted"), "schema": "receipt_update@1",
      "handler": _receipts_route},
 ]
+
+
+registry.on_presence(_restate)

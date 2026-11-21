@@ -13,7 +13,8 @@
         "turn_end",
         "session_end",
         "waiter_open",
-        "waiter_closed"
+        "waiter_closed",
+        "heartbeat"
       ]
     }
   },

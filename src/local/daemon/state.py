@@ -100,6 +100,11 @@ class State:
             return [s for s in self.sessions.values() if s.harness and s.activity != "offline" and s.seen_ms >= cutoff
                     and (harness is None or s.harness == harness)]
 
+    def beating(self) -> List[Session]:
+        with self.lock:
+            waiting = [s for key, s in self.sessions.items() if key in self.waiters and s.activity != "offline"]
+        return list({s.key: s for s in self.live() + waiting}.values())
+
     def accept(self, message: dict, recipient: str) -> bool:
         if recipient == self.owner:
             taker: Optional[str] = None

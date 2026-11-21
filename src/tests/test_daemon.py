@@ -302,6 +302,19 @@ class SessionTest(DaemonCase):
                          ["session_start", "prompt", "tool_start", "tool_end", "tool_start", "tool_end", "turn_end",
                           "session_end"])
 
+    def test_the_daemon_heartbeats_each_live_session_until_it_ends(self):
+        with mock.patch("local.daemon.runtime.HEARTBEAT_S", 0.05):
+            daemon = self.start_daemon()
+            daemon.hook("/hook/session", self.body("SessionStart", "beat"))
+            agent = self.hub.wait_for(lambda: next(iter(self.hub.cards), None))
+            self.hub.wait_for(lambda: self.hub.signals(agent).count("heartbeat") >= 2)
+            daemon.hook("/hook/session", self.body("SessionEnd", "beat"))
+            self.hub.wait_for(lambda: "session_end" in self.hub.signals(agent))
+            time.sleep(0.2)
+            beats = self.hub.signals(agent).count("heartbeat")
+            time.sleep(0.3)
+            self.assertEqual(self.hub.signals(agent).count("heartbeat"), beats)
+
     def test_a_hook_without_a_session_fails_open_with_an_empty_answer(self):
         self.assertEqual(self.daemon.hook("/hook/post-tool", {"hook_event_name": "PostToolUse"}), {})
         self.assertEqual(self.daemon.hook("/hook/pre-tool", {}), {})

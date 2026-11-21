@@ -2,14 +2,14 @@ import json
 import unittest
 
 from hub.db import transaction
-from hub.registry import (agents_in, authenticate, card_of, live_sessions, normalize_space, presence,
-                                 presence_of, record_signal, register_agent)
+from hub.registry import (OFFLINE_AFTER_MS, TIMEOUT, agents_in, authenticate, card_of, expire_presence,
+                          live_sessions, normalize_space, presence, presence_of, record_signal, register_agent)
 from contract.platform import PastorError, fake_clock
 from tests.support import LiveHub
 
 SIGNAL_FOR = {"SESSION_START": "session_start", "PROMPT": "prompt", "TOOL_START": "tool_start", "TOOL_END": "tool_end",
               "TURN_END": "turn_end", "SESSION_END": "session_end", "WEBHOOK_HEALTHY": "webhook_healthy",
-              "WAKE": "wake", "RUN_END": "run_end", "WEBHOOK_FAILS_3X": "webhook_fails_3x"}
+              "WAKE": "wake", "RUN_END": "run_end", "WEBHOOK_FAILS_3X": "webhook_fails_3x", "HEARTBEAT": "heartbeat"}
 EVENT_OF = {signal: event for event, signal in SIGNAL_FOR.items()}
 SIGNALS = (*SIGNAL_FOR.values(), "waiter_open", "waiter_closed")
 PATH_TO = {"offline": (), "idle": ("session_start",), "busy_interruptible": ("session_start", "prompt"),
@@ -49,7 +49,7 @@ class RegistryTest(unittest.TestCase):
             return presence_of(tx, agent)
 
     def moves(self, agent):
-        return [data["presence"] for _, actor, data in self.events("agent.presence") if actor == agent]
+        return [data["presence"] for _, _, data in self.events("agent.presence") if data["agent"] == agent]
 
     def test_a_registered_token_speaks_as_its_own_agent(self):
         token = self.hub.register("jan", "jan/claude-code#1", space="demo")
@@ -118,15 +118,19 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(sorted(trail), [("one", "agent.joined"), ("one", "agent.left"), ("two", "agent.joined")])
 
     def test_every_transition_on_the_presence_chart_moves_presence_and_records_it(self):
-        self.assertEqual(set(SIGNAL_FOR), set(presence.EVENTS))
+        self.assertEqual(set(SIGNAL_FOR) | {TIMEOUT}, set(presence.EVENTS))
         for state, moves in presence.TRANSITIONS.items():
             for event, target in moves.items():
-                with self.subTest(state=state, event=event):
+                with self.subTest(state=state, event=event), fake_clock() as clock:
                     agent = self.agent()
                     self.signal(agent, *PATH_TO[state])
                     self.assertEqual(self.presence(agent), state)
                     before = self.moves(agent)
-                    self.assertEqual(self.signal(agent, SIGNAL_FOR[event]), [target])
+                    if event == TIMEOUT:
+                        clock.advance(OFFLINE_AFTER_MS)
+                        expire_presence(self.hub.db)
+                    else:
+                        self.assertEqual(self.signal(agent, SIGNAL_FOR[event]), [target])
                     self.assertEqual((self.presence(agent), self.moves(agent)), (target, before + [target]))
 
     def test_a_signal_the_chart_does_not_allow_leaves_presence_and_records_nothing(self):
@@ -144,10 +148,10 @@ class RegistryTest(unittest.TestCase):
     def test_an_unknown_signal_is_refused(self):
         agent = self.agent()
         with self.assertRaises(PastorError) as raised:
-            self.signal(agent, "heartbeat")
+            self.signal(agent, "sleep")
         self.assertEqual(raised.exception.code, "invalid_input")
         token = self.hub.register("jan", "jan/codex#1")
-        status, body = self.hub.post("/v1/agents/signal", {"signal": "heartbeat"}, token)
+        status, body = self.hub.post("/v1/agents/signal", {"signal": "sleep"}, token)
         self.assertEqual((status, body["error"]), (400, "invalid_input"))
         self.assertIn("$.signal", body["message"])
 

@@ -78,7 +78,7 @@ class AuthAndValidationTest(unittest.TestCase):
         self.assertTrue(result[1]["hint"])
 
     def test_a_body_that_breaks_its_schema_is_400_naming_the_field(self):
-        for body, field in (({"signal": "heartbeat"}, "$.signal"), ({"signal": "prompt", "as": "jesus"}, "$.as"),
+        for body, field in (({"signal": "sleep"}, "$.signal"), ({"signal": "prompt", "as": "jesus"}, "$.as"),
                             ([], "$")):
             with self.subTest(field=field):
                 result = self.hub.post("/t/echo", body, self.agent)
