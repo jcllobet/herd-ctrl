@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from taskboard_core.store import Board, BoardError
-from taskboard_core.web import board_api, reply, static
+from taskboard_core.web import reply, static, viewer_api
 
 
 def connect(db, url):
@@ -34,7 +34,14 @@ def connect(db, url):
     return lambda name, **params: getattr(board, name)(**params), str(Path(*Path(db).resolve().parts[-2:]))
 
 
-def make_handler(operation, about):
+def make_handler(operation, name, where):
+    me = {"login": None, "at": where, "readonly": False, "repos": [{"id": 0, "name": name, "board": True}]}
+
+    def open_board(rid):
+        if rid != 0:
+            raise BoardError("not_found", "this local viewer serves one board, with ID 0")
+        return operation, True
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
@@ -42,7 +49,7 @@ def make_handler(operation, about):
         def answer(self, method):
             path = urlsplit(self.path).path.removeprefix("/")
             found = (static(path) if method == "GET" else None) or \
-                board_api(path, method, self.headers, self.rfile.read, operation, about) or \
+                viewer_api(path, method, self.headers, self.rfile.read, me, open_board) or \
                 reply(404, {"error": "not_found", "message": "unknown page"})
             status, headers, body = found
             self.send_response(status)
@@ -77,7 +84,7 @@ def main():
     except (BoardError, sqlite3.Error, OSError) as exc:
         print(f"cannot open board {url or db}: {exc}", file=sys.stderr)
         return 1
-    with ThreadingHTTPServer((args.bind, args.port), make_handler(operation, {"name": args.name, "at": where})) as server:
+    with ThreadingHTTPServer((args.bind, args.port), make_handler(operation, args.name, where)) as server:
         host, port = server.server_address
         print(f"http://{host}:{port}", flush=True)
         try:

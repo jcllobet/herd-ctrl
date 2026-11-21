@@ -34,6 +34,32 @@ class GitHubApp:
             raise BoardError("invalid_state", "enable Device Flow for the configured GitHub App")
         return device
 
+    def authorize_url(self, redirect_uri, state):
+        query = urlencode({"client_id": self.client_id, "redirect_uri": redirect_uri, "state": state})
+        return "https://github.com/login/oauth/authorize?" + query
+
+    def repositories(self, token):
+        """Return the user and every repository they may use through this App, as {id, name}.
+
+        This applies membership()'s rule to all installations at once: the App is installed
+        on the repository, and the user can read it as a private repository or collaborates
+        on it as a public one.
+        """
+        user = github("https://api.github.com/user", token)
+        found, public = {}, {}
+        for installation in self.pages("/user/installations", "installations", token):
+            if installation["app_slug"] != self.slug or installation.get("suspended_at"):
+                continue
+            path = f"/user/installations/{installation['id']}/repositories"
+            for repository in self.pages(path, "repositories", token):
+                if repository["owner"]["id"] != installation["account"]["id"]:
+                    continue
+                (found if repository["private"] else public)[repository["id"]] = repository["full_name"]
+        if public:
+            mine = {r["id"] for r in self.pages("/user/repos", None, token)}
+            found.update({rid: name for rid, name in public.items() if rid in mine})
+        return user, [{"id": rid, "name": name} for rid, name in sorted(found.items(), key=lambda item: item[1].lower())]
+
     def exchange(self, **fields):
         result = github("https://github.com/login/oauth/access_token", form={
             "client_id": self.client_id, "client_secret": self.secret, **fields})
