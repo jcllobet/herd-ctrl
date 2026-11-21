@@ -11,6 +11,13 @@
       "symbol": "",
       "kind": "create",
       "base_hash": ""
+    },
+    {
+      "file": "src/payments.py",
+      "symbol": "refund",
+      "kind": "signature",
+      "base_hash": "a1b2",
+      "denied": "Pastor held this edit. jesus/codex#01a1 changed the signature of refund() first."
     }
   ],
   "invalid": [
@@ -21,6 +28,16 @@
         "symbol": "refund",
         "kind": "rename",
         "base_hash": "a1b2"
+      }
+    },
+    {
+      "path": "$.denied",
+      "value": {
+        "file": "src/payments.py",
+        "symbol": "refund",
+        "kind": "signature",
+        "base_hash": "a1b2",
+        "denied": ""
       }
     }
   ]

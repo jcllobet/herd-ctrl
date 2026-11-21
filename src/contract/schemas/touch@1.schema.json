@@ -26,6 +26,11 @@
       "type": "string",
       "minLength": 0,
       "maxLength": 200
+    },
+    "denied": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
     }
   },
   "additionalProperties": false,

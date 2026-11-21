@@ -161,10 +161,12 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `POST /v1/tasks/post` | `{"with", "goal", "constraints"?, "mode"?}` | thread and planning decision | agent, owner |
 | `POST /v1/tasks/claim` | `{"part"}` | part plus `claim` and `epoch` | agent, hosted |
 | `POST /v1/tasks/act` | `{"part", "claim", "epoch", "act": "start" \| "renew" \| "step_done" \| "block" \| "clear" \| "release", "result"?}` | part | agent, hosted |
-| `POST /v1/touches` | `{"file", "symbol", "kind", "base_hash"}` | hold state for that symbol | agent |
+| `POST /v1/touches` | `{"file", "symbol", "kind", "base_hash", "denied"?}` | hold state for that file | agent |
 | `POST /v1/hold` | `{"files"?}` | hold state the daemon caches | agent |
 | `POST /v1/webhook` | `{"agent", "url", "secret"}` for one of the owner's hosted agents | `{"ok"}` after a signed test ping succeeds | owner |
 | `GET /v1/events?space=...` | `Last-Event-ID` header | `text/event-stream`, `id:` is the event ID, a `: ping` comment on connect and every 15 s | all, including the frontend read token |
+
+A touch with `denied` reports an edit the daemon held, with the reason the agent read. The hub records `coding.edit_denied` for it instead of a touch, and opens the conflict. The hold state is `{"agent", "space", "at_ms", "holds": [{"file", "symbol", "allowed", "since_ms", "until_ms", "conflict", "thread", "state", "step"}]}`: for each contested symbol, the one agent allowed to change its signature now, and the hub time when the hold ends.
 
 The event stream starts after the `Last-Event-ID` it is given, so a reconnect repeats nothing and skips nothing. An ID the hub never issued, such as one from the mock feed, replays the space from the start. An agent or hosted token reads only its own space. An owner or frontend token reads the space it names, or every space when `space` is empty.
 
