@@ -16,6 +16,7 @@ STREAM_READ_S = 45.0
 MAX_BACKOFF_S = 10.0
 NOT_BUILT_PAUSE_MS = 30_000
 MAX_QUEUED = 2000
+USER_AGENT = "pastor-daemon/0.1"
 
 
 class HubUnreachable(Exception):
@@ -33,6 +34,7 @@ def _request(url: str, token: str, body: Optional[dict] = None, headers: Optiona
                                      method="GET" if body is None else "POST", headers=headers or {})
     if body is not None:
         request.add_header("Content-Type", "application/json")
+    request.add_header("User-Agent", USER_AGENT)
     request.add_unredirected_header("Authorization", f"Bearer {token}")
     return request
 
