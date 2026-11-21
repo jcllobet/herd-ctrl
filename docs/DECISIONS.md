@@ -92,8 +92,10 @@ Decision.
   hub-posted Pastor task with one open part, linked to that board task in `board_links` and `board_intake`. The
   parties are the live agents in the room, and each gets a `board_offer` notice. Notices are messages, so they wake
   idle agents through the normal delivery path (webhook, daemon, inbox).
-- The room is `PASTOR_BOARD_SPACE` when set, otherwise the space of the most recently active live agent. We chose
-  this over "every space" because one board belongs to one team; a demo with several rooms sets the variable.
+- On a repository board the room is that repository's space, so a task is never offered to another repository's
+  agents. On a local board it is `PASTOR_BOARD_SPACE` when set, otherwise the space of the most recently active
+  live agent. We chose this over "every space" because one board belongs to one team; a demo with several rooms
+  sets the variable.
 - On its first sync the hub records the highest board task id and only offers later tasks. Old open tasks on a
   shared board are not dumped on the agents.
 - Claims reuse the part machinery: `pastor_decide(act="claim", part, text=why)`. The part state machine gives one

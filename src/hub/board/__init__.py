@@ -313,11 +313,11 @@ def max_running() -> int:
     return int(os.environ.get("PASTOR_BOARD_MAX_RUNNING", "1"))
 
 
-def _room(tx) -> Optional[str]:
-    if os.environ.get("PASTOR_BOARD_SPACE"):
-        return os.environ["PASTOR_BOARD_SPACE"]
+def _room(tx, scope: Optional[str]) -> Optional[str]:
+    scope = scope or os.environ.get("PASTOR_BOARD_SPACE")
     row = tx.execute("SELECT space FROM agents WHERE role IN ('agent', 'hosted') AND presence <> ? AND space IS NOT NULL "
-                     "ORDER BY presence_ms DESC, id LIMIT 1", (registry.OFFLINE,)).fetchone()
+                     "AND (? IS NULL OR space = ? COLLATE NOCASE) ORDER BY presence_ms DESC, id LIMIT 1",
+                     (registry.OFFLINE, scope, scope)).fetchone()
     return row["space"] if row else None
 
 
@@ -336,8 +336,8 @@ def _offer_text(view: dict, board_task: int) -> str:
             "part and say why.")
 
 
-def _intake_one(tx, item: dict) -> Optional[str]:
-    space = _room(tx)
+def _intake_one(tx, item: dict, scope: Optional[str]) -> Optional[str]:
+    space = _room(tx, scope)
     parties = _live(tx, space) if space else []
     if not parties:
         return None
@@ -375,7 +375,7 @@ def intake(db, board: Board) -> None:
         if item["id"] <= floor or item["id"] in known or item["state"] != "open" or item.get("target"):
             continue
         with transaction(db) as tx:
-            part = _intake_one(tx, item)
+            part = _intake_one(tx, item, board.space)
         if part:
             board("note", task=item["id"], text="Pastor offered this task to the agents in the room.", author="pastor",
                   actor_type="automation")

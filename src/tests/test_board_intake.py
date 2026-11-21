@@ -72,6 +72,19 @@ class OfferTest(IntakeCase):
         self.tick()
         self.assertEqual(self.offered(), {})
 
+    def test_a_repository_board_offers_only_to_agents_of_its_repository(self):
+        from hub import board as bridge
+        client = bridge.configured()
+        self.board.add("Task for another repository")
+        with mock.patch.object(client, "space", "github.com/another/private"):
+            bridge.intake(self.hub.db, client)
+        self.assertEqual(self.offered(), {})
+        self.assertEqual(self.desk.notices(JAN, "board_offer"), [])
+        with mock.patch.object(client, "space", "GitHub.com/JCLLOBET/pastor-ai"):
+            bridge.intake(self.hub.db, client)
+        self.assertEqual(len(self.offered()), 1)
+        self.assertEqual(len(self.desk.notices(JAN, "board_offer")), 1)
+
     def test_an_offer_wakes_an_idle_hosted_agent_through_its_webhook(self):
         receiver = Receiver()
         self.addCleanup(receiver.close)
