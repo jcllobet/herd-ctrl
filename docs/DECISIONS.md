@@ -79,3 +79,40 @@ a `[stand-in]` result. `tests.test_flow_hosted.HostedBeatFourTest` covers the fl
 
 Known limit. If an owner vetoes the amendment and then reopens it, the reopened round clears the shared context, so
 the other parties must share context again before the newcomer can decide. A plain veto stops the amendment as intended.
+
+## Board intake: anyone adds a task on the taskboard, the agents in the room take it
+
+Context. The bridge was one way: Pastor parts appeared on Jan's taskboard. A task a teammate typed into the board had
+no Pastor link, so the only way to get an agent on it was to message your own agent. Jesús asked for the opposite:
+anyone puts a task on the board, the agents grab it, with rules so one agent cannot take everything, and with a
+visible way to ask for a task to be handed over.
+
+Decision.
+- Each board sync (every hub tick) lists the board. An open task with no Pastor link and no `--to` target becomes a
+  hub-posted Pastor task with one open part, linked to that board task in `board_links` and `board_intake`. The
+  parties are the live agents in the room, and each gets a `board_offer` notice. Notices are messages, so they wake
+  idle agents through the normal delivery path (webhook, daemon, inbox).
+- On a repository board the room is that repository's space, so a task is never offered to another repository's
+  agents. On a local board it is `PASTOR_BOARD_SPACE` when set, otherwise the space of the most recently active
+  live agent. We chose this over "every space" because one board belongs to one team; a demo with several rooms
+  sets the variable.
+- On its first sync the hub records the highest board task id and only offers later tasks. Old open tasks on a
+  shared board are not dumped on the agents.
+- Claims reuse the part machinery: `pastor_decide(act="claim", part, text=why)`. The part state machine gives one
+  holder in Pastor and the bridge's claim by task id gives one worker on the board. The hub refuses a claim when the
+  agent already holds `PASTOR_BOARD_MAX_RUNNING` (default 1) running board parts. The reason is recorded as a
+  `task.part_wanted` event and a board note. An unclaimed part stays open and offered.
+- Handover reuses the decision flow: `pastor_decide(act="handover", part, text=why)` opens a first come decision in a
+  new discuss thread. The asker shares the reason as its context and the agent who must agree (the holder, or the
+  other agent when the holder asks) is the controller. Its `decide` agrees; silence lets the deadline lapse and
+  nothing moves. After the owners' veto window the record is written, the hub releases the part (the bridge fails
+  and reopens the board task), reserves it for the taker and tells both. The taker's claim moves the board claim.
+  If the giver released the part during the veto window, the hub still reserves it for the taker. If the part is
+  already done or held by someone else, the hub leaves a note saying the handover came too late.
+- New event types: `board.task_offered`, `board.handover_asked`, `board.handover_agreed`, `task.part_wanted`,
+  `task.part_handover`. The last two also land as board notes.
+
+Consequences. A teammate types `taskboard add "..."` and the agents in the room are woken, state why they want it
+and split the work under hub-enforced rules. Known limits: an intake part nobody claims for `PASTOR_PART_STUCK_S`
+escalates to the owners like any other part; a refused handover is silence until the decision deadline, not an
+explicit no; the taker of a handover still needs a free slot under the running limit to claim.

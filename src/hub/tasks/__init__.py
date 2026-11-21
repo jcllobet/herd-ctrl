@@ -152,7 +152,14 @@ def post_task(tx, caller, body: dict) -> dict:
     return {"thread": {**thread, "decision": decision["id"]}, "decision": decision}
 
 
-def claim(tx, caller, part: str) -> dict:
+_claim_rules: List[Callable] = []
+
+
+def claim_rule(check: Callable) -> None:
+    _claim_rules.append(check)
+
+
+def claim(tx, caller, part: str, why: str = "") -> dict:
     task, row = _part(tx, caller, part)
     if caller.agent not in task.parties:
         raise PastorError("forbidden", f"{caller.agent} is not a party of task {task.id}",
@@ -168,6 +175,8 @@ def claim(tx, caller, part: str) -> dict:
         until = f"until {row['reserved_until_ms']}" if row["reserved_until_ms"] else "until it opens for claims"
         raise PastorError("reserved", f"part {part} is reserved for {row['assignee']} {until}",
                           "Claim a part reserved for you, or wait for the reservation to lapse.")
+    for check in _claim_rules:
+        check(tx, caller, task, row, why)
     token = "pt_" + secrets.token_urlsafe(32)
     try:
         moved = _move(tx, task, row, "CLAIM", caller.agent, holder=caller.agent, claim_hash=_hash(token),
@@ -397,7 +406,8 @@ def _open_plan(tx, task: Task, record: dict, planned: List[Planned]) -> None:
               part=row["id"])
 
 
-def _open_parts(tx, task: Task, decision: str, planned: List[Planned], reuse: Sequence = ()) -> None:
+def _open_parts(tx, task: Task, decision: Optional[str], planned: List[Planned], reuse: Sequence = (),
+                notice: Callable[[TaskPart], str] = _claimable_text, kind: str = "part_open") -> List[str]:
     now = now_ms()
     last = tx.execute("SELECT max(ordinal) FROM task_parts WHERE task = ?", (task.id,)).fetchone()[0]
     ordinals, ids = [], []
@@ -425,8 +435,8 @@ def _open_parts(tx, task: Task, decision: str, planned: List[Planned], reuse: Se
         view = _view(tx, row)
         append(tx, space=task.space, type="task.part_opened", actor=HUB, data=view, thread=task.id)
         if not _needs(tx, row, unmet=True):
-            _tell(tx, task, [view["assignee"]] if view["assignee"] else task.parties, _claimable_text(view), "part_open",
-                  part=part)
+            _tell(tx, task, [view["assignee"]] if view["assignee"] else task.parties, notice(view), kind, part=part)
+    return ids
 
 
 def _amended(tx, task: Task, record: dict, planned: List[Planned]) -> None:
@@ -569,7 +579,7 @@ def _post_route(ctx, body: dict) -> dict:
 
 def _claim_route(ctx, body: dict) -> dict:
     with transaction(ctx.db) as tx:
-        return claim(tx, ctx.caller, body["part"])
+        return claim(tx, ctx.caller, body["part"], body.get("why", ""))
 
 
 ACTS: Dict[str, Callable[..., TaskPart]] = {

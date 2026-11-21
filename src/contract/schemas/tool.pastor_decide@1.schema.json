@@ -28,6 +28,7 @@
         "decide",
         "change_mode",
         "claim",
+        "handover",
         "renew",
         "release",
         "block",

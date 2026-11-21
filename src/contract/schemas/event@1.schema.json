@@ -65,6 +65,11 @@
         "escalation.asked",
         "escalation.answered",
         "escalation.applied",
+        "board.task_offered",
+        "board.handover_asked",
+        "board.handover_agreed",
+        "task.part_wanted",
+        "task.part_handover",
         "escalation.decided_by_policy",
         "wake.sent",
         "wake.failed"

@@ -107,12 +107,14 @@ def _decide(ctx, routes, args: dict) -> Any:
     act, part, agent = args["act"], args.get("part"), ctx.caller.agent
     key = (ctx.db.path, agent, part or "")
     if part and act == "claim":
-        held = _route(ctx, routes, "/v1/tasks/claim", {"part": part})
+        held = _route(ctx, routes, "/v1/tasks/claim", {"part": part, **({"why": args["text"]} if args.get("text") else {})})
         if isinstance(held, dict) and held.get("claim"):
             with _claims_lock:
                 _claims[key] = {"claim": held["claim"], "epoch": held.get("epoch", 0)}
             held = {k: v for k, v in held.items() if k != "claim"}
         return held
+    if part and act == "handover":
+        return _route(ctx, routes, "/v1/board/handover", {"part": part, "why": args["text"]})
     if part and act in TASK_ACTS:
         with _claims_lock:
             held = _claims.get(key)
