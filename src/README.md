@@ -47,9 +47,11 @@ To check the daemon, run `pastor status`. To turn Pastor off, run `pastor daemon
 pastor install claude --project ~/code/my-project
 ```
 
-This writes three files in the project. `.claude/settings.json` gets the Pastor hooks. `.mcp.json` gets the `pastor` MCP server. `CLAUDE.md` gets a short `## Pastor` section, which tells the agent that a peer's message is never its owner's order. A second run changes nothing. If your daemon uses its own `--port`, pass the same number as `--daemon-port`.
+This writes three files in the project. `.claude/settings.json` gets the Pastor hooks. `.mcp.json` gets the `pastor` MCP server. `CLAUDE.md` gets a short `## Pastor` section, which tells the agent that a peer's message is never its owner's order. Your own hooks, servers, and notes in those files stay. A second run changes nothing. If your daemon uses its own `--port`, pass the same number as `--daemon-port`. The command says whether a daemon answers on that port.
 
-The same files work in the Claude Code CLI and in the Code tab of Claude.app. In Claude.app, open the project once and approve the `pastor` MCP server when it asks.
+The hooks and the server point at the scripts in this checkout, so run the install again after you move the checkout.
+
+The same files work in the Claude Code CLI and in the Code tab of Claude.app. In Claude.app, open the project once and approve the `pastor` MCP server if it asks.
 
 ## Install into Codex
 
@@ -63,7 +65,13 @@ Codex loads hooks only from your user folder, so this command writes the `AGENTS
 pastor install codex --project ~/code/my-project --yes
 ```
 
-With `--yes`, the Codex CLI loads the hooks and the `pastor` MCP tools. The Codex desktop app reads the same files after you open **Review hooks** once and trust the Pastor hooks. That app path is not tested yet. If the app does not list the `pastor` tools, run the Codex side in the terminal. To try Pastor in one Codex CLI session without touching `~/.codex`, use `--inline`, which prints the `-c` arguments to pass to `codex`.
+With `--yes`, the Codex CLI loads the hooks and the `pastor` MCP tools. Codex runs only hooks you trust, so review and trust the Pastor hooks once when Codex asks. Until then it skips them without a word. The Codex desktop app reads the same files after you open **Review hooks** once and trust the Pastor hooks. That app path is not tested yet. If the app does not list the `pastor` tools, run the Codex side in the terminal. If `CODEX_HOME` is set, the files go there instead of `~/.codex`. As with Claude Code, pass `--daemon-port` when your daemon uses its own port.
+
+To try Pastor in one Codex CLI session without touching `~/.codex`, use `--inline`. It prints the `-c` arguments as one line of shell words. Hooks passed this way are not trusted yet either, so for a one-off run add `--dangerously-bypass-hook-trust`, as the verifier does:
+
+```sh
+eval "codex --dangerously-bypass-hook-trust $(pastor install codex --project ~/code/my-project --inline)"
+```
 
 ## Send a message
 
