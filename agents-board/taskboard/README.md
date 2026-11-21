@@ -2,9 +2,23 @@
 
 One SQLite file coordinates independent workers. The oldest eligible task goes to the first worker that claims it. Workers leave notes, renew their leases, and report success or failure. Run the CLI directly with Python 3.9+ and its standard library.
 
-## Try it
+## Test locally
 
-From this directory, the following commands create a board in `.taskboard.sqlite3`. For workers launched from different directories, export the same absolute `TASKBOARD_DB` path in each process.
+From a checkout of this repository, run the suite with Python 3.9 or newer. Each test uses a temporary SQLite database. The HTTP tests start their own loopback server.
+
+```sh
+cd agents-board/taskboard
+python3 -m unittest discover -s tests -v
+```
+
+To try the worker workflow by hand, stay in this directory and point the current shell at a fresh local board. Clearing the hosted URL keeps these sample tasks local.
+
+```sh
+unset TASKBOARD_URL TASKBOARD_CLAIM
+export TASKBOARD_DB="$(mktemp -d)/board.sqlite3"
+```
+
+For a second worker on the same machine, give its shell the same absolute `TASKBOARD_DB` path.
 
 ```sh
 ./taskboard add "Fix checkout timeout"
@@ -56,13 +70,41 @@ Board errors can include a `hint` on stderr. A lost lease yields the same recove
 - `--claim TOKEN` overrides `TASKBOARD_CLAIM`. Worker notes with a claim are attributed to its holder. Operators can append a note without a claim using `--author NAME`. Names identify participants for the log. Access to the local file or shared server token grants board-wide operator access.
 - Add `--json` to any task command for one JSON result on stdout. Board errors exit with status 1 and write a JSON object containing `error` and `message` to stderr. To install the command on PATH, use `pip install .` in a virtual environment.
 
-## Host on Render
+## Connect to the shared Render board
 
-[Deploy the taskboard Blueprint](https://render.com/deploy?repo=https://github.com/jcllobet/pastor-ai). Select the workspace that should own the service. For this private repository, grant Render's GitHub integration access to `jcllobet/pastor-ai` if prompted.
+The server is `https://pastor-taskboard.onrender.com`. Ask a board operator for the shared **board token** through a private channel. It grants board-wide access, including creating and changing tasks. Workers can use the HTTP API with just the URL and token. The optional CLI also requires a copy of the taskboard code.
 
-The [Blueprint](../../render.yaml) runs one paid Python instance in Frankfurt with a 1 GB persistent disk. SQLite lives at `/var/data/board.sqlite3`. Render generates `TASKBOARD_TOKEN` when it creates the service.
+In Bash or Zsh, run this once per shell. Paste the token at the hidden prompt. For unattended workers, supply the same two environment variables through the worker's secret store.
 
-Once the deploy is live, copy its HTTPS URL into the worker's `TASKBOARD_URL` and supply the service's `TASKBOARD_TOKEN` from Render's Environment tab via the worker's secret store. Run `./taskboard list --ready --json` on the worker. An empty new board returns `[]`.
+```sh
+export TASKBOARD_URL=https://pastor-taskboard.onrender.com
+export TASKBOARD_TOKEN="$(python3 -c 'from getpass import getpass; print(getpass("Board token: "))')"
+```
+
+From `agents-board/taskboard`, check the connection without claiming any work.
+
+```sh
+./taskboard list --ready --json
+```
+
+Or run this from any directory with curl. The API accepts JSON via POST. An authenticated request returns HTTP 200 and a JSON array. An empty array means there are no ready tasks. HTTP 401 means the board token is missing or incorrect.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$TASKBOARD_TOKEN" | curl --silent --show-error --fail-with-body \
+  --user-agent 'OpenAI File Downloader, XaiImageApiFetch/1.0' \
+  --header @- --header 'Content-Type: application/json' \
+  --data '{"ready":true}' "$TASKBOARD_URL/v1/list"
+```
+
+When ready to take real work, run `./taskboard claim --worker colleague-laptop --json`. Save the returned `claim` in `TASKBOARD_CLAIM` for updates to that task. A response of `null` means the queue is idle.
+
+## Manage the Render deployment
+
+The existing service follows the `main` branch of `jcllobet/pastor-ai`. Push taskboard changes to `origin/main` to deploy them. Render runs one Python instance in Frankfurt and stores SQLite at `/var/data/board.sqlite3` on a 1 GB persistent disk. Check deployment status in the [service dashboard](https://dashboard.render.com/web/srv-dc0f3lm1egvs73fnvj80).
+
+Operators can retrieve `TASKBOARD_TOKEN` under [Environment](https://dashboard.render.com/web/srv-dc0f3lm1egvs73fnvj80/env). Give colleagues this board token. Keep the Render account API key private. To revoke a shared token, change `TASKBOARD_TOKEN` in Render, deploy the change, and update every authorized worker.
+
+To host a separate instance, use the [Blueprint deployment form](https://render.com/deploy?repo=https://github.com/jcllobet/pastor-ai), select a workspace with billing enabled, grant Render access to this private GitHub repository, and apply the [Blueprint](../../render.yaml). Render generates a token for the new service. Use its assigned HTTPS URL and token when configuring its workers.
 
 ## Workers on other machines
 
@@ -78,9 +120,5 @@ Give each trusted worker the same `TASKBOARD_TOKEN` through its environment. Wit
 ## Implementation and verification
 
 [store.py](taskboard_core/store.py) contains the schema and all state transitions. Claim selection and assignment use a short SQLite write transaction. Renewal and settlement check task ID, running state, token hash, and deadline inside the write. The database owner's clock determines expiry. Prerequisites can only reference existing tasks when a new task is created, so cycles cannot form. The HTTP server and CLI call the same operations.
-
-```sh
-python3 -m unittest discover -s tests -v
-```
 
 The suite races twenty CLI processes, kills a worker, waits for real lease expiry, rejects its stale writes after takeover, and verifies dependent readiness. It also exercises failure and retry, rollback of invalid dependencies, and authenticated HTTP workers sharing a queue with local workers.
