@@ -1,9 +1,9 @@
 import json
 import unittest
 
-from pastor.hub import delivery, registry
-from pastor.hub.db import transaction
-from pastor.platform import fake_clock, new_id
+from hub import delivery, registry
+from hub.db import transaction
+from contract.platform import fake_clock, new_id
 from tests.support import LiveHub
 
 JESUS, JAN, JAN2 = "jesus/codex#1", "jan/claude-code#1", "jan/codex#2"

@@ -1,9 +1,9 @@
 import unittest
 from unittest import mock
 
-from pastor.hub import decisions, delivery
-from pastor.hub.db import transaction
-from pastor.platform import PastorError
+from hub import decisions, delivery
+from hub.db import transaction
+from contract.platform import PastorError
 from tests.test_decisions import GROK, JAN, JESUS, SPACE, HubCase, plan
 
 TWO_STEPS = ((JESUS, "add reason to refund options"), (JAN, "switch callers to options"))

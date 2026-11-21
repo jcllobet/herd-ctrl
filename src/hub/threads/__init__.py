@@ -1,11 +1,11 @@
 import json
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence
 
-from pastor.contract import SCHEMAS, Decision, DecisionRecord, Thread
-from pastor.hub import registry
-from pastor.hub.db import transaction
-from pastor.hub.events import append
-from pastor.platform import PastorError, new_id, now_ms
+from contract import SCHEMAS, Decision, DecisionRecord, Thread
+from hub import registry
+from hub.db import transaction
+from hub.events import append
+from contract.platform import PastorError, new_id, now_ms
 
 JOIN_RULES: Dict[Optional[str], str] = {
     None: "free", "open": "free", "context": "free", "resolving": "consent",

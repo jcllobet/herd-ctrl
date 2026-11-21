@@ -7,8 +7,8 @@ import time
 import unittest
 from unittest import mock
 
-from pastor.hub import api, delivery, registry
-from pastor.platform import PastorError
+from hub import api, delivery, registry
+from contract.platform import PastorError
 from tests.support import LiveHub
 
 CONTRACT_STATUS = {

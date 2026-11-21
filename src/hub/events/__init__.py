@@ -4,9 +4,9 @@ import threading
 import time
 from typing import Dict, Iterator, List, Optional
 
-from pastor.contract import PastorEvent, parse
-from pastor.hub.db import transaction
-from pastor.platform import PastorError, log_event, new_id, now_ms
+from contract import PastorEvent, parse
+from hub.db import transaction
+from contract.platform import PastorError, log_event, new_id, now_ms
 
 CURSOR = re.compile(r"^[0-9A-HJKMNP-TV-Z]{26}$")
 BATCH = 500

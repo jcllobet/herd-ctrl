@@ -6,16 +6,16 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from pastor.hub.db import MIGRATIONS, load_migrations, open_db, transaction
-from pastor.platform import PastorError
+from hub.db import MIGRATIONS, load_migrations, open_db, transaction
+from contract.platform import PastorError
 
 CHARTS = [
-    ("agents", "presence", "pastor.hub.registry.presence"),
-    ("receipts", "state", "pastor.hub.delivery.receipts"),
-    ("decisions", "phase", "pastor.hub.decisions.engine"),
-    ("task_parts", "status", "pastor.hub.tasks.parts"),
-    ("conflicts", "state", "pastor.hub.conflicts.detector"),
-    ("escalations", "state", "pastor.hub.board.escalations"),
+    ("agents", "presence", "hub.registry.presence"),
+    ("receipts", "state", "hub.delivery.receipts"),
+    ("decisions", "phase", "hub.decisions.engine"),
+    ("task_parts", "status", "hub.tasks.parts"),
+    ("conflicts", "state", "hub.conflicts.detector"),
+    ("escalations", "state", "hub.board.escalations"),
 ]
 CONFLICT = ("INSERT INTO conflicts(id, space, file, symbol, severity, first_party, second_party, hold_until_ms, "
             "opened_ms, updated_ms) VALUES (?, 's', 'f.py', 'refund', 'breaking', 'jesus/codex#1', 'jan/claude-code#1', 0, 0, 0)")

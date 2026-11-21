@@ -11,11 +11,12 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
-MAIN = Path(__file__).resolve().parents[1] / "main.py"
+SRC = Path(__file__).resolve().parents[1]
+PASTOR = ("-m", "pastor")
 TICK_DOORS = """
 import sys, time
 sys.path.insert(0, {src!r})
-from pastor.hub import delivery, tasks
+from hub import delivery, tasks
 
 def expire_due(db):
     with open({ticks!r}, "a") as out:
@@ -25,7 +26,7 @@ def expire_leases(db):
     raise RuntimeError("the lease store is unreachable")
 
 delivery.expire_due, tasks.expire_leases = expire_due, expire_leases
-from pastor.cli import main
+from pastor import main
 sys.exit(main(sys.argv[1:]))
 """
 
@@ -42,11 +43,11 @@ class ServeFlowTest(unittest.TestCase):
             process.communicate(timeout=5)
         self.folder.cleanup()
 
-    def serve(self, db="hub.sqlite3", program=(str(MAIN),)):
+    def serve(self, db="hub.sqlite3", program=PASTOR):
         process = subprocess.Popen(
-            [sys.executable, "-I", *program, "serve", "--db", str(self.dir / db), "--port", "0",
+            [sys.executable, *program, "serve", "--db", str(self.dir / db), "--port", "0",
              "--bootstrap-owner-tokens", str(self.dir / "tokens.json")],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, "PASTOR_LOG": "on"})
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=SRC, env={**os.environ, "PASTOR_LOG": "on"})
         self.processes.append(process)
         return process, process.stdout.readline().strip()
 
@@ -100,7 +101,7 @@ class ServeFlowTest(unittest.TestCase):
 
     def test_the_ticker_calls_each_front_door_every_second_and_a_crash_never_stops_the_hub(self):
         ticks = self.dir / "ticks.txt"
-        process, url = self.serve(program=("-c", TICK_DOORS.format(src=str(MAIN.parent), ticks=str(ticks))))
+        process, url = self.serve(program=("-I", "-c", TICK_DOORS.format(src=str(SRC), ticks=str(ticks))))
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline and len(ticks.read_text().split() if ticks.exists() else []) < 4:
             time.sleep(0.1)
@@ -116,8 +117,8 @@ class ServeFlowTest(unittest.TestCase):
 
     def test_a_busy_port_exits_1_with_a_json_error(self):
         _, url = self.serve()
-        result = subprocess.run([sys.executable, "-I", str(MAIN), "serve", "--db", str(self.dir / "other.sqlite3"),
-                                 "--port", url.rsplit(":", 1)[1]], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([sys.executable, *PASTOR, "serve", "--db", str(self.dir / "other.sqlite3"),
+                                 "--port", url.rsplit(":", 1)[1]], capture_output=True, text=True, cwd=SRC, timeout=10)
         self.assertEqual((result.returncode, json.loads(result.stderr.splitlines()[-1])["error"]), (1, "invalid_input"))
 
     def test_a_database_from_newer_code_exits_1_with_schema_version(self):

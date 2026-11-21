@@ -7,10 +7,10 @@ import unittest
 from collections import deque
 from unittest import mock
 
-from pastor.hub import decisions, registry, threads
-from pastor.hub.db import open_db, transaction
-from pastor.hub.decisions import rules
-from pastor.platform import PastorError, fake_clock, now_ms
+from hub import decisions, registry, threads
+from hub.db import open_db, transaction
+from hub.decisions import rules
+from contract.platform import PastorError, fake_clock, now_ms
 from tests.models import checker, conv
 
 DEPTH = 12

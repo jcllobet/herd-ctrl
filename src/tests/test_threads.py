@@ -2,12 +2,12 @@ import json
 import unittest
 from unittest import mock
 
-from pastor.contract import parse
-from pastor.hub import decisions, threads
-from pastor.hub.db import transaction
-from pastor.hub.events import append
-from pastor.hub.registry import record_signal
-from pastor.platform import PastorError
+from contract import parse
+from hub import decisions, threads
+from hub.db import transaction
+from hub.events import append
+from hub.registry import record_signal
+from contract.platform import PastorError
 from tests.support import LiveHub
 
 SPACE = "github.com/jcllobet/pastor-ai"

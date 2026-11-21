@@ -45,9 +45,9 @@ class Hub:
         tokens = os.path.join(folder, "tokens.json")
         with open(self.log, "w") as log:
             self.process = subprocess.Popen(
-                [sys.executable, "-I", str(SRC / "main.py"), "serve", "--db", os.path.join(folder, "hub.sqlite3"),
+                [sys.executable, "-m", "pastor", "serve", "--db", os.path.join(folder, "hub.sqlite3"),
                  "--port", "0", "--bootstrap-owner-tokens", tokens],
-                stdout=subprocess.PIPE, stderr=log, text=True,
+                stdout=subprocess.PIPE, stderr=log, text=True, cwd=SRC,
                 env=dict(os.environ, PASTOR_HOME=folder, PASTOR_LOG="on"))
         self.url = self.process.stdout.readline().strip()
         with open(tokens) as file:

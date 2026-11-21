@@ -7,8 +7,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("PASTOR_LOG", "off")
 
-from pastor.hub import decisions, registry
-from pastor.hub.db import transaction
+from hub import decisions, registry
+from hub.db import transaction
 from tests.support import LiveHub
 from tests.test_decisions import JAN, JESUS, SPACE, Table, plan
 

@@ -1,8 +1,8 @@
 import unittest
 
-from pastor.hub.db import transaction
-from pastor.hub.registry import presence_of
-from pastor.platform import fake_clock
+from hub.db import transaction
+from hub.registry import presence_of
+from contract.platform import fake_clock
 from tests.support import LiveHub
 
 SPACE = "github.com/jcllobet/pastor-ai"

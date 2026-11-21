@@ -4,11 +4,11 @@ import os
 import unittest
 from unittest import mock
 
-from pastor.contract import ACTS_BY_MODE, SCHEMAS, parse
-from pastor.hub import decisions
-from pastor.hub.db import transaction
-from pastor.hub.registry import record_signal
-from pastor.platform import PastorError, fake_clock
+from contract import ACTS_BY_MODE, SCHEMAS, parse
+from hub import decisions
+from hub.db import transaction
+from hub.registry import record_signal
+from contract.platform import PastorError, fake_clock
 from tests.support import LiveHub
 
 SPACE = "github.com/jcllobet/pastor-ai"

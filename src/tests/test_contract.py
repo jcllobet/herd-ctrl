@@ -3,13 +3,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from pastor.contract import (ACTS_BY_MODE, SCHEMAS, AgentCard, Budget, DataItem, Decision, DecisionRecord, Envelope,
+from contract import (ACTS_BY_MODE, SCHEMAS, AgentCard, Budget, DataItem, Decision, DecisionRecord, Envelope,
                              Message, Participant, PastorEvent, PlanStep, Reach, Receipt, Recipient, TaskPart, Thread,
                              Wake, parse)
-from pastor.contract.schema import load_schemas
-from pastor.platform import PastorError
+from contract.schema import load_schemas
+from contract.platform import PastorError
 
-CONTRACT = Path(__file__).resolve().parents[1] / "pastor" / "contract"
+CONTRACT = Path(__file__).resolve().parents[1] / "contract"
 
 
 class FixtureTest(unittest.TestCase):

@@ -4,9 +4,9 @@ import threading
 import time
 import unittest
 
-from pastor.hub.db import open_db, transaction
-from pastor.hub.events import append, stream
-from pastor.platform import PastorError, fake_clock
+from hub.db import open_db, transaction
+from hub.events import append, stream
+from contract.platform import PastorError, fake_clock
 
 
 class EventLogTest(unittest.TestCase):
