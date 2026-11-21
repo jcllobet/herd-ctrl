@@ -2,6 +2,11 @@ import argparse
 
 
 def arguments(parser):
+    """Return argument descriptors for one parser, excluding help and subcommands.
+
+    Each descriptor uses the argparse destination as its name. Claim arguments
+    also identify the environment variable that can supply the token.
+    """
     result = []
     for action in parser._actions:
         if isinstance(action, (argparse._HelpAction, argparse._SubParsersAction)):
@@ -26,6 +31,11 @@ def arguments(parser):
 
 
 def command_catalog(parser):
+    """Return the JSON-ready command catalog derived from the root CLI parser.
+
+    Global options and each subcommand's options have separate entries.
+    Exclusive groups refer to arguments by their destination names.
+    """
     commands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
     return {
         "global_arguments": arguments(parser),

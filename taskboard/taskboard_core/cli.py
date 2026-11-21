@@ -12,7 +12,12 @@ from .store import Board, BoardError
 
 class TaskboardParser(argparse.ArgumentParser):
     def _match_arguments_partial(self, actions, pattern):
-        """Keep optional positionals available after intervening flags on Python 3.9+."""
+        """Return argument counts for the positional actions matched in this pass.
+
+        argparse encodes the remaining tokens in pattern, with 'O' marking an
+        option. If an option comes next, drop trailing zero counts so optional
+        positionals can still consume tokens after that option.
+        """
         counts = super()._match_arguments_partial(actions, pattern)
         if pattern[sum(counts):].startswith("O"):
             while counts and counts[-1] == 0:
@@ -72,6 +77,7 @@ def make_parser():
 
 
 def read_input(path):
+    """Return UTF-8 text from path, or from stdin for '-', preserving line endings."""
     try:
         data = sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
         return data.decode("utf-8")
@@ -121,6 +127,12 @@ def human_output(value):
 
 
 def main(argv=None):
+    """Run the CLI with argv, defaulting to sys.argv[1:], and print its output.
+
+    An explicit --db selects a local board even when TASKBOARD_URL is set.
+    Return 0 on success, 1 on a handled error, or 130 on interruption during
+    dispatch. Argument parsing uses argparse's normal SystemExit behavior.
+    """
     parser = make_parser()
     args = vars(parser.parse_args(argv))
     action = args.pop("action")
