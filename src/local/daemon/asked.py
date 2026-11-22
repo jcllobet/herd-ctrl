@@ -63,7 +63,7 @@ class Asked:
         if status != 200:
             log_event("ask.dropped", agent=s.agent, ask=ask, step="ack", status=status)
             return
-        status, shown = hub.get_as(s, f"/v1/asks/{ask}")
+        status, shown = hub.call_as(s, f"/v1/asks/{ask}")
         if status != 200:
             log_event("ask.dropped", agent=s.agent, ask=ask, step="read", status=status)
             return

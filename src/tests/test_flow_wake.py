@@ -25,6 +25,8 @@ class WakeTest(PresenceCase):
         self.assertEqual((wake["reason"], wake["message"]), ("message", message["id"]))
         for _ in range(2):
             self.assertEqual(self.act(JESUS, wake, "ack")[0], 200)
+        self.assertEqual(self.act(JAN, wake, "ack")[0], 404)
+        self.assertEqual(self.hub.get(f"/v1/wakes/next?agent={quote(JESUS)}", self.tokens[JAN])[0], 403)
         status, won = self.act(JESUS, wake, "claim")
         self.assertEqual((status, won["state"], won["deliveries"]), (200, "claimed", 2))
         status, lost = self.act(JESUS, wake, "claim")

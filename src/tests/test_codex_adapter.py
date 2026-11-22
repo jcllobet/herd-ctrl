@@ -29,7 +29,8 @@ class CodexAdapterTest(unittest.TestCase):
         self.daemon = LocalDaemon(self.hub.url, self.hub.owner_tokens["jesus"], owner="jesus", linger_s=2.0)
         self.addCleanup(self.daemon.close)
         environ = {k: v for k, v in os.environ.items() if k != "CODEX_HOME"}
-        with mock.patch.dict(os.environ, {**environ, "HOME": os.path.join(self.root, "home")}, clear=True), \
+        with mock.patch.dict(os.environ, {**environ, "HOME": os.path.join(self.root, "home"),
+                                           "PASTOR_HOME": self.daemon.home}, clear=True), \
                 contextlib.redirect_stdout(io.StringIO()):
             install_codex(["--project", self.project, "--daemon-port", self.daemon.url.rsplit(":", 1)[1], "--yes"])
         self.codex = os.path.join(self.root, "home", ".codex")

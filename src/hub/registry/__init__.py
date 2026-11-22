@@ -8,7 +8,7 @@ from contract import AgentCard
 from hub.db import transaction
 from hub.events import append
 from hub.registry import presence
-from contract.platform import PastorError, log_event, now_ms
+from contract.platform import PastorError, log_event, now_ms, reset_at
 
 
 class Caller(NamedTuple):
@@ -220,7 +220,7 @@ def _tell(tx, row, actor: str, before: str, after: str, **data) -> None:
 
 def set_usage(tx, agent: str, state: str, resets_at_ms: Optional[int], source: str) -> dict:
     row = _agent_row(tx, agent)
-    resets = resets_at_ms if state == LIMITED else None
+    resets = reset_at(resets_at_ms) if state == LIMITED else None
     if (row["usage"], row["usage_resets_ms"]) != (state, resets):
         tx.execute("UPDATE agents SET usage = ?, usage_resets_ms = ?, usage_source = ? WHERE id = ?",
                    (state, resets, source, agent))

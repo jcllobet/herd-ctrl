@@ -35,6 +35,7 @@ class Daemon:
         self.work = Work(self)
         self.asked = Asked(self)
         self._resuming: set = set()
+        self._resume_lock = threading.Lock()
         self.stop = self.hub.stop
         self.started_ms = now_ms()
         self.fresh = self.state.cursor is None
@@ -125,17 +126,24 @@ class Daemon:
         message = self._sent.get(receipt.get("message"))
         if receipt.get("state") != SENT or message is None:
             return
-        if self.state.accept(message, str(receipt.get("recipient", ""))):
-            log_event("daemon.received", message=message["id"], sender=message["from"],
-                      urgency=message.get("urgency"))
+        recipient = str(receipt.get("recipient", ""))
+        if not self.state.accept(message, recipient):
+            return
+        log_event("daemon.received", message=message["id"], sender=message["from"], urgency=message.get("urgency"))
+        woken = self._session_of(recipient) if self.state.has_wake(message["id"], recipient) else None
+        if woken and not self.state.alive(woken):
+            self.start_resume(woken)
+
+    def _session_of(self, agent: str) -> Optional[Session]:
+        with self.state.lock:
+            mine = [s for s in self.state.sessions.values() if s.agent == agent and s.harness]
+        return max(mine, key=lambda s: s.seen_ms) if mine else None
 
     def _on_wake(self, event: dict) -> None:
         wake = event.get("data") or {}
-        with self.state.lock:
-            mine = [s for s in self.state.sessions.values() if s.agent == wake.get("agent") and s.harness]
-        if not mine:
+        s = self._session_of(str(wake.get("agent", "")))
+        if s is None:
             return
-        s = max(mine, key=lambda s: s.seen_ms)
         if wake.get("reason") == "ask":
             self.asked.take(s, wake)
             return
@@ -146,7 +154,7 @@ class Daemon:
         log_event("wake.state", agent=s.agent, wake=wake["wake"], activity=s.activity, alive=self.state.alive(s),
                   waiting=s.key in self.state.waiters)
         if not self.state.alive(s):
-            self.work.submit(self.resume, s)
+            self.start_resume(s)
 
     def listed(self, name: str, cwd: str) -> bool:
         projects = self.state.store.load(name, [])
@@ -179,31 +187,50 @@ class Daemon:
         self.state.drop(gone)
         return admitted
 
+    def start_resume(self, s: Session) -> None:
+        with self._resume_lock:
+            if s.key in self._resuming:
+                return
+            self._resuming.add(s.key)
+        threading.Thread(target=self.resume, args=(s,), name="pastor-resume", daemon=True).start()
+
     def resume(self, s: Session) -> None:
+        try:
+            self._resume(s)
+        except (HubUnreachable, Refused) as exc:
+            log_event("wake.resume_failed", agent=s.agent, error=repr(exc))
+        finally:
+            with self._resume_lock:
+                self._resuming.discard(s.key)
+
+    def _resume(self, s: Session) -> None:
         adapter = adapters.load(s.harness or "")
-        if adapter is None or adapter.VERBS.get("resume") != adapters.BUILT or s.key in self._resuming:
+        if adapter is None or adapter.VERBS.get("resume") != adapters.BUILT:
             return
         if not self.listed(RESUME_FILE, s.cwd):
             log_event("wake.resume_refused", agent=s.agent, cwd=s.cwd, why="resume not allowed for this project")
             return
-        self._resuming.add(s.key)
+        if not self.state.due(s, ("interrupt", "normal")):
+            return
+        self.hub.call_as(s, "/v1/agents/signal", {"signal": "session_start"})
+        entries = self.admit(s, self.state.due(s, ("interrupt", "normal")))
+        if not entries:
+            return
+        text = self.state.take(s, entries)
         try:
-            entries = self.admit(s, self.state.due(s, ("interrupt", "normal")))
-            if not entries:
-                return
-            text = self.state.take(s, entries)
-            self.hub.call_as(s, "/v1/agents/signal", {"signal": "session_start"})
-            proc = adapter.resume(adapters.Identity(s.session_id, s.cwd, s.transcript), text)
-            log_event("wake.resume", agent=s.agent, pid=proc.pid, messages=[e.id for e in entries])
-            self.delivered(s, entries, "resume")
-            for event in adapter.stream(proc):
-                signal = adapter.presence(event)
-                if signal and signal.kind == adapters.LIMITED:
-                    self.usage_signal(s, signal)
-            proc.wait()
-            proc.stdout.close()
-        finally:
-            self._resuming.discard(s.key)
+            proc = adapter.resume(adapters.Identity(s.session_id, s.cwd, s.transcript), adapter.wake(text))
+        except OSError as exc:
+            self.state.give_back(entries)
+            log_event("wake.resume_failed", agent=s.agent, error=repr(exc), messages=[e.id for e in entries])
+            return
+        log_event("wake.resume", agent=s.agent, pid=proc.pid, messages=[e.id for e in entries])
+        self.delivered(s, entries, "resume")
+        for event in adapter.stream(proc):
+            signal = adapter.presence(event)
+            if signal and signal.kind == adapters.LIMITED:
+                self.usage_signal(s, signal)
+        proc.wait()
+        proc.stdout.close()
 
     def usage_signal(self, s: Session, signal: adapters.Signal) -> None:
         if signal.kind == adapters.TROUBLE:
@@ -279,7 +306,7 @@ class Daemon:
                         for s in self.state.sessions.values() if s.harness]
             inbox = len(self.state.inbox)
         return {"owner": self.owner, "hub": self.hub.url, "hub_connected": self.hub.connected, "sessions": sessions,
-                "inbox": inbox, "queued": self.hub.pending()}
+                "inbox": inbox, "queued": self.hub.pending(), "parked": self.hub.parked}
 
     def session_status(self, s: Session) -> dict:
         with self.state.lock:

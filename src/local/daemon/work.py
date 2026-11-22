@@ -1,7 +1,8 @@
-import os
 import queue
 import subprocess
 import threading
+import time
+from concurrent.futures import Future
 from typing import Any, Callable, Optional, Tuple
 
 from local.daemon import snapshot
@@ -10,12 +11,14 @@ from local.daemon.model import Session
 from contract.platform import PastorError, log_event, now_ms
 
 TICK_S = 2.0
+ASK_S = 3 * snapshot.PUSH_SECONDS
 SNAPSHOT_MS = 30 * 1000
+FIRST_RETRY_MS = 5 * 1000
 TROUBLE_MS = 10 * 60 * 1000
 RETRY_MS = 60 * 1000
-EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 STOPPED = ("paused", "offered")
 KINDS = {"checkin": "checkin", "complete": "completed", "pause": "paused"}
+WRITES = {"renew": "renew", "checkin": "records", "complete": "records", "pause": "records"}
 CHECK_IN = ("You ended your turn while you hold task {task}, without checking in. Check in now with "
             "pastor_task(action=\"checkin\", task=\"{task}\", text=\"<what you did and what is next>\"), or complete "
             "it. If you stop again without checking in, Pastor pauses the task with your saved work.")
@@ -35,25 +38,48 @@ def head(root: str) -> Optional[str]:
 class Work:
     def __init__(self, d):
         self.d = d
-        self.jobs: "queue.Queue[Tuple[Callable[..., Any], tuple]]" = queue.Queue()
+        self.jobs: "queue.Queue[Tuple[Callable[..., Any], tuple, Optional[Future]]]" = queue.Queue()
+        self.thread: Optional[threading.Thread] = None
 
     def submit(self, job: Callable[..., Any], *args) -> None:
-        self.jobs.put((job, args))
+        self.jobs.put((job, args, None))
+
+    def ask(self, job: Callable[..., Any], *args) -> Any:
+        if threading.current_thread() is self.thread:
+            return job(*args)
+        done: Future = Future()
+        self.jobs.put((job, args, done))
+        return done.result(timeout=ASK_S)
 
     def run(self, stop: threading.Event) -> None:
+        self.thread = threading.current_thread()
+        next_duty = time.monotonic()
         while not stop.is_set():
+            if time.monotonic() >= next_duty:
+                next_duty = time.monotonic() + TICK_S
+                self._run(self.duties, (), None)
+                continue
             try:
-                job, args = self.jobs.get(timeout=TICK_S)
+                job, args, done = self.jobs.get(timeout=max(0.0, next_duty - time.monotonic()))
             except queue.Empty:
-                job, args = self.duties, ()
-            try:
-                job(*args)
-            except Exception as exc:
+                continue
+            self._run(job, args, done)
+
+    def _run(self, job: Callable[..., Any], args: tuple, done: Optional[Future]) -> None:
+        try:
+            result = job(*args)
+        except Exception as exc:
+            if done is None:
                 log_event("daemon.work_failed", job=getattr(job, "__name__", "job"), error=repr(exc))
+            else:
+                done.set_exception(exc)
+        else:
+            if done is not None:
+                done.set_result(result)
 
     def _call(self, s: Session, path: str, body: Optional[dict]) -> Tuple[int, Any]:
         try:
-            return self.d.hub.call_as(s, path, body) if body is not None else self.d.hub.get_as(s, path)
+            return self.d.hub.call_as(s, path, body)
         except Refused as refused:
             return refused.status, refused.payload
 
@@ -61,64 +87,131 @@ class Work:
         return [(task, held) for task, held in list(s.claims.items()) if not held.get("paused")]
 
     def claimed(self, s: Session, task: str, body: dict) -> None:
+        self.ask(self._claimed, s, task, body)
+
+    def _claimed(self, s: Session, task: str, body: dict) -> None:
         now = now_ms()
         root = self.d.guard.root(s.cwd) if s.cwd else ""
+        since = head(root) if root else None
         held = dict(s.claims.get(task) or {})
-        held.update({"claim": body["claim"], "epoch": body.get("epoch", 0), "root": root, "paused": None,
-                     "claimed_ms": now, "renew_ms": now + max(1, (body.get("lease_until_ms") or now) - now) // 3,
+        held.update({"claim": body["claim"], "epoch": body.get("epoch", 0), "root": root if since else "",
+                     "paused": None, "claimed_ms": now,
+                     "renew_ms": now + max(1, (body.get("lease_until_ms") or now) - now) // 3,
                      "slice_ms": max(1000, (body.get("slice_ends_ms") or now + 900_000) - now),
-                     "checked": False, "asked": False})
-        held.setdefault("since", head(root) if root else None)
-        held.setdefault("files", [])
-        held.setdefault("edited_ms", 0)
+                     "checked": False, "asked": False, "scan_ms": 0, "retry_ms": 0, "backoff_ms": 0})
+        held.setdefault("since", since)
+        held.setdefault("baseline", snapshot.fingerprints(root) if since else {})
         held.setdefault("snap", None)
         self.d.state.keep_claim(s, task, held)
         log_event("daemon.task_held", agent=s.agent, task=task)
 
-    def edited(self, s: Session, tool: str, tool_input: dict) -> None:
-        name = tool_input.get(EDIT_TOOLS.get(tool, ""))
-        if not isinstance(name, str) or not name:
-            return
-        for task, held in self.held(s):
-            path = os.path.relpath(os.path.realpath(os.path.join(s.cwd, name)), os.path.realpath(held["root"]))
-            if path.startswith(os.pardir):
-                continue
-            if path not in held["files"]:
-                held["files"].append(path)
-            held["edited_ms"] = now_ms()
-            self.d.state.keep_claim(s, task, held)
+    def _due(self, s: Session, held: dict, now: int) -> bool:
+        if held["retry_ms"]:
+            return now >= held["retry_ms"]
+        pushed = (held.get("snap") or {}).get("taken_at_ms", 0)
+        return now - held["scan_ms"] >= SNAPSHOT_MS or (s.tool_ms > held["scan_ms"] and now - pushed >= SNAPSHOT_MS)
 
-    def snapshot(self, s: Session, task: str, held: dict, push: bool = True) -> Tuple[snapshot.Saved, Optional[str]]:
-        saved = snapshot.save(held["root"], task, held["files"], since=held.get("since"), keep=push)
-        landed = snapshot.push(held["root"], saved) if push and saved.commit else None
-        if push:
-            held["snap"] = {"taken_at_ms": saved.taken_at_ms, "commit": saved.commit, "landed": landed}
+    def _later(self, s: Session, task: str, held: dict, why: str) -> None:
+        held["backoff_ms"] = min(max(2 * held["backoff_ms"], FIRST_RETRY_MS), SNAPSHOT_MS)
+        held["retry_ms"] = now_ms() + held["backoff_ms"]
+        self.d.state.keep_claim(s, task, held)
+        log_event("record.push_later", agent=s.agent, task=task, why=why, retry_in_ms=held["backoff_ms"])
+
+    def share(self, s: Session, task: str, held: dict) -> Optional[snapshot.Saved]:
+        held["scan_ms"] = now_ms()
+        saved = snapshot.save(held["root"], task, held["baseline"], since=held.get("since"))
+        if not saved.commit or saved.tree == (held.get("snap") or {}).get("tree"):
+            held["retry_ms"] = 0
             self.d.state.keep_claim(s, task, held)
-            log_event("record.snapshot", agent=s.agent, task=task, commit=saved.commit, landed=landed,
-                      files=len(saved.files), withheld=len(saved.withheld))
-        return saved, landed
+            return saved
+        try:
+            status, body = self._call(s, f"/v1/tasks/{task}/snapshot", {"claim": held["claim"]})
+        except HubUnreachable:
+            self._later(s, task, held, "the hub cannot confirm the claim")
+            return saved
+        if status != 200:
+            if isinstance(body, dict) and body.get("error") == "claim_lost":
+                self.lost(s, task, held)
+                return None
+            self._later(s, task, held, f"the claim check answered {status}")
+            return saved
+        landed = snapshot.push(held["root"], task, saved.commit)
+        if not landed:
+            self._later(s, task, held, "the origin refused or cannot be reached")
+            return saved
+        snap = {"ref": landed, "commit": saved.commit, "taken_at_ms": saved.taken_at_ms}
+        held.update({"snap": {**snap, "tree": saved.tree}, "retry_ms": 0, "backoff_ms": 0})
+        self.d.state.keep_claim(s, task, held)
+        log_event("record.snapshot", agent=s.agent, task=task, commit=saved.commit, landed=landed,
+                  files=len(saved.files), withheld=len(saved.withheld))
+        status, _ = self._call(s, f"/v1/tasks/{task}/snapshot", {"claim": held["claim"], "snapshot": snap})
+        if status != 200:
+            log_event("record.snapshot_unreported", agent=s.agent, task=task, status=status)
+        return saved
 
     def record(self, s: Session, task: str, held: dict, kind: str, note: str, reason: Optional[str] = None,
                resets_at_ms: Optional[int] = None) -> dict:
+        if not held["root"]:
+            raise PastorError("invalid_state", f"{s.cwd or 'this session'} is not a git repository with a commit",
+                              "Pastor builds records only from a git repository. Pass your own record instead.")
         status, view = self._call(s, f"/v1/tasks/{task}", None)
         if status != 200:
             raise PastorError("not_found", f"task {task} cannot be read now ({status})", "Try again shortly.")
-        saved, landed = self.snapshot(s, task, held, push=kind != "late_work")
+        if kind == "late_work":
+            taken = (held.get("snap") or {}).get("taken_at_ms") or held["claimed_ms"]
+            saved = snapshot.save(held["root"], task, held["baseline"], since=held.get("since"), after_ms=taken)
+        else:
+            saved = self.share(s, task, held)
+            if saved is None:
+                raise PastorError("claim_lost", f"{s.agent} holds no live claim on task {task}",
+                                  "Read the task with pastor_task(action=\"show\") before writing to it again.")
         return snapshot.work_record(saved, task=task, repo=view["space"], seq=view["record_seq"] + 1, kind=kind,
-                                    agent=s.agent, harness=s.harness, note=note, landed=landed, reason=reason,
+                                    agent=s.agent, harness=s.harness, note=note,
+                                    snap=None if kind == "late_work" else held.get("snap"), reason=reason,
                                     resets_at_ms=resets_at_ms)
+
+    def write(self, s: Session, task: str, action: str, args: dict, shareable: Callable[[Any], Any]) -> Tuple[int, Any]:
+        return self.ask(self._write, s, task, action, args, shareable)
+
+    def _write(self, s: Session, task: str, action: str, args: dict,
+               shareable: Callable[[Any], Any]) -> Tuple[int, Any]:
+        held = s.claims.get(task)
+        if held is None:
+            raise PastorError("claim_lost", f"{s.agent} holds no claim on task {task}",
+                              "Claim it first with pastor_task(action=\"claim\", task=...).")
+        body = {"claim": held["claim"]}
+        if action != "renew" and "record" in args:
+            body["record"] = shareable(args["record"])
+        elif action in KINDS:
+            body["record"] = self.record(s, task, held, KINDS[action], args.get("text") or "",
+                                         "stopped" if action == "pause" else None)
+        if action == "complete" and args.get("text"):
+            body["result"] = args["text"]
+        status, answer = self._call(s, f"/v1/tasks/{task}/{WRITES[action]}", body)
+        state = (answer.get("task") or {}).get("state") if status == 200 and isinstance(answer, dict) else None
+        if state == "completed" or (isinstance(answer, dict) and answer.get("error") == "claim_lost"):
+            self.d.state.keep_claim(s, task, None)
+        elif state == "paused":
+            held["paused"] = "stopped"
+            self.d.state.keep_claim(s, task, held)
+        elif state == "working" and action == "checkin":
+            held["checked"], held["asked"] = True, False
+            self.d.state.keep_claim(s, task, held)
+        return status, answer
 
     def pause(self, s: Session, task: str, reason: str, resets_at_ms: Optional[int] = None) -> None:
         held = s.claims.get(task)
         if not held or held.get("paused"):
             return
-        note = f"Paused by the daemon: {reason}."
-        log_event("pause.snapshot", agent=s.agent, task=task, files=len(held["files"]))
+        log_event("pause.snapshot", agent=s.agent, task=task)
         try:
-            record = self.record(s, task, held, "paused", note, reason, resets_at_ms)
+            record = self.record(s, task, held, "paused", f"Paused by the daemon: {reason}.", reason, resets_at_ms)
             status, body = self._call(s, f"/v1/tasks/{task}/records", {"claim": held["claim"], "record": record})
         except HubUnreachable:
             log_event("daemon.pause_unsent", agent=s.agent, task=task, reason=reason)
+            return
+        except PastorError as exc:
+            log_event("daemon.pause_unsent", agent=s.agent, task=task, reason=reason, error=exc.code)
             return
         if status == 200:
             held["paused"] = reason
@@ -131,10 +224,13 @@ class Work:
                       error=body.get("error") if isinstance(body, dict) else None)
 
     def resumed(self, s: Session, task: str) -> bool:
+        return self.ask(self._resumed, s, task)
+
+    def _resumed(self, s: Session, task: str) -> bool:
         log_event("resume.check", agent=s.agent, task=task)
         status, body = self._call(s, f"/v1/tasks/{task}/resume", {})
         if status == 200 and isinstance(body, dict) and body.get("claim"):
-            self.claimed(s, task, body)
+            self._claimed(s, task, body)
             return True
         log_event("daemon.resume_refused", agent=s.agent, task=task, status=status)
         return False
@@ -142,28 +238,31 @@ class Work:
     def lost(self, s: Session, task: str, held: dict) -> None:
         status, view = self._call(s, f"/v1/tasks/{task}", None)
         if status == 200 and view["state"] in STOPPED and (view.get("paused") or {}).get("by") == s.agent \
-                and self.d.state.alive(s) and self.resumed(s, task):
+                and self.d.state.alive(s) and self._resumed(s, task):
             return
-        taken = (held.get("snap") or {}).get("taken_at_ms") or held.get("claimed_ms", 0)
-        late = snapshot.edited_after(held["root"], held["files"], taken) if held.get("root") else []
-        if late and status == 200:
+        if status == 200 and held.get("root"):
             try:
-                record = self.record(s, task, {**held, "files": late}, "late_work",
-                                     f"Late work: {len(late)} files edited after the last snapshot, never pushed.")
-                answer = self._call(s, f"/v1/tasks/{task}/records", {"claim": held["claim"], "record": record})
-                log_event("record.late_work", agent=s.agent, task=task, status=answer[0], files=late)
+                record = self.record(s, task, held, "late_work", "Late work: edited after the last snapshot, "
+                                                                 "never pushed.")
+                if record["files"] or record["withheld"]:
+                    answer = self._call(s, f"/v1/tasks/{task}/records", {"claim": held["claim"], "record": record})
+                    log_event("record.late_work", agent=s.agent, task=task, status=answer[0],
+                              files=[f["path"] for f in record["files"]])
             except (HubUnreachable, PastorError) as exc:
                 log_event("daemon.late_work_failed", agent=s.agent, task=task, error=repr(exc))
         self.d.state.keep_claim(s, task, None)
         log_event("daemon.claim_lost", agent=s.agent, task=task, state=view.get("state") if status == 200 else None)
 
-    def renew(self, s: Session, task: str, held: dict) -> None:
-        status, body = self._call(s, f"/v1/tasks/{task}/renew", {"claim": held["claim"]})
+    def renew(self, s: Session, task: str, held: dict, alive: bool) -> None:
+        if alive:
+            status, body = self._call(s, f"/v1/tasks/{task}/renew", {"claim": held["claim"]})
+        else:
+            status, body = self._call(s, f"/v1/tasks/{task}/snapshot", {"claim": held["claim"]})
         now = now_ms()
         if status == 200 and isinstance(body, dict):
             held["renew_ms"] = now + max(1000, ((body.get("lease_until_ms") or now) - now) // 3)
             self.d.state.keep_claim(s, task, held)
-            log_event("task.renewed", agent=s.agent, task=task)
+            log_event("task.renewed" if alive else "task.checked", agent=s.agent, task=task)
         elif isinstance(body, dict) and body.get("error") == "claim_lost":
             self.lost(s, task, held)
 
@@ -173,26 +272,27 @@ class Work:
             alive = self.d.state.alive(s)
             for task, held in self.held(s):
                 try:
-                    if alive and now >= held.get("renew_ms", 0):
-                        self.renew(s, task, held)
-                    taken = (held.get("snap") or {}).get("taken_at_ms") or 0
-                    if held.get("edited_ms", 0) > taken and now - taken >= SNAPSHOT_MS and task in s.claims:
-                        self.snapshot(s, task, held)
-                    if alive and s.activity == "busy" and \
-                            now - max(s.tool_ms, held["claimed_ms"]) >= 2 * held["slice_ms"]:
-                        self.pause(s, task, "stalled")
-                except HubUnreachable as exc:
-                    log_event("daemon.duty_failed", agent=s.agent, task=task, error=str(exc))
-                    return
+                    self._duty(s, task, held, alive, now)
+                except Exception as exc:
+                    log_event("daemon.duty_failed", agent=s.agent, task=task, error=repr(exc))
 
-    def checked_in(self, s: Session, task: str) -> None:
-        held = s.claims.get(task)
-        if held:
-            held["checked"], held["asked"] = True, False
-            self.d.state.keep_claim(s, task, held)
+    def _duty(self, s: Session, task: str, held: dict, alive: bool, now: int) -> None:
+        if now >= held.get("renew_ms", 0):
+            self.renew(s, task, held, alive)
+        if s.claims.get(task) is not held:
+            return
+        if held["root"] and self._due(s, held, now):
+            self.share(s, task, held)
+        if s.claims.get(task) is held and alive and s.activity == "busy" and \
+                now - max(s.tool_ms, held["claimed_ms"]) >= 2 * held["slice_ms"]:
+            self.pause(s, task, "stalled")
 
     def at_stop(self, s: Session) -> None:
+        self.submit(self._at_stop, s)
+
+    def _at_stop(self, s: Session) -> None:
         for task, held in self.held(s):
+            held["scan_ms"] = 0
             if held.get("checked"):
                 held["checked"], held["asked"] = False, False
                 self.d.state.keep_claim(s, task, held)
@@ -202,7 +302,7 @@ class Work:
                 self.d.state.tell(s, f"ck_{task}_{now_ms()}", task, CHECK_IN.format(task=task))
                 log_event("pause.checkin_asked", agent=s.agent, task=task)
             else:
-                self.submit(self.pause, s, task, "stopped")
+                self.pause(s, task, "stopped")
 
     def at_end(self, s: Session) -> None:
         for task, _ in self.held(s):

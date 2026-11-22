@@ -8,13 +8,14 @@ import unittest
 
 import local.daemon
 from contract.platform import fake_clock
+from local.daemon.client import key_file
 from tests.fake_hub import FakeHub, LocalDaemon
 
 HOOKS = os.path.join(os.path.dirname(os.path.dirname(local.daemon.__file__)), "hooks")
 
 
-def script(name, url, body, harness):
-    done = subprocess.run([os.path.join(HOOKS, name), url, harness], input=json.dumps(body).encode(),
+def script(name, url, body, harness, key):
+    done = subprocess.run([os.path.join(HOOKS, name), url, harness, key], input=json.dumps(body).encode(),
                           capture_output=True, timeout=45, env={"PATH": os.environ["PATH"]})
     return done.returncode, done.stdout.decode(), done.stderr.decode()
 
@@ -29,6 +30,7 @@ class DeliverIntoSessionFlow(unittest.TestCase):
         self.daemon = LocalDaemon(self.hub.url, self.hub.owner_tokens["jan"], home=tempfile.mkdtemp(dir=self.folder),
                                   linger_s=3.0)
         self.addCleanup(self.daemon.close)
+        self.key = key_file(self.daemon.home)
 
     def hook_input(self, event, session, **extra):
         transcript = os.path.join(self.folder, f"{session}.jsonl")
@@ -63,8 +65,8 @@ class DeliverIntoSessionFlow(unittest.TestCase):
     def test_step_2_an_idle_claude_session_is_woken_by_rewake_sh(self):
         result = {}
         stop = self.hook_input("Stop", "cc-idle", stop_hook_active=False)
-        threading.Thread(target=lambda: result.update(done=script("rewake.sh", self.daemon.url, stop, "claude-code")),
-                         daemon=True).start()
+        threading.Thread(target=lambda: result.update(
+            done=script("rewake.sh", self.daemon.url, stop, "claude-code", self.key)), daemon=True).start()
         agent = self.registered("claude-code")
         self.hub.wait_for(lambda: "waiter_open" in self.hub.signals(agent))
         sent = self.peer_message(agent, "FLOW-IDLE-2")
@@ -77,15 +79,15 @@ class DeliverIntoSessionFlow(unittest.TestCase):
 
     def test_step_1_and_3_codex_gets_it_through_post_sh_when_busy_and_linger_sh_when_idle(self):
         post = self.hook_input("PostToolUse", "cx-1", tool_name="shell", turn_id="turn-1")
-        self.assertEqual(script("post.sh", self.daemon.url, post, "codex"), (0, "{}", ""))
+        self.assertEqual(script("post.sh", self.daemon.url, post, "codex", self.key), (0, "{}", ""))
         agent = self.registered("codex")
         busy = self.peer_message(agent, "FLOW-CX-POST-3")
-        code, out, _ = script("post.sh", self.daemon.url, post, "codex")
+        code, out, _ = script("post.sh", self.daemon.url, post, "codex", self.key)
         self.assertIn("FLOW-CX-POST-3", json.loads(out)["hookSpecificOutput"]["additionalContext"])
         result = {}
         stop = self.hook_input("Stop", "cx-1", turn_id="turn-1", stop_hook_active=False)
-        threading.Thread(target=lambda: result.update(done=script("linger.sh", self.daemon.url, stop, "codex")),
-                         daemon=True).start()
+        threading.Thread(target=lambda: result.update(
+            done=script("linger.sh", self.daemon.url, stop, "codex", self.key)), daemon=True).start()
         self.hub.wait_for(lambda: "waiter_open" in self.hub.signals(agent))
         idle = self.peer_message(agent, "FLOW-CX-LINGER-4")
         self.hub.wait_for(lambda: "done" in result)
@@ -100,7 +102,7 @@ class DeliverIntoSessionFlow(unittest.TestCase):
     def test_step_3_failure_nothing_within_the_linger_window_ends_the_turn_normally(self):
         stop = self.hook_input("Stop", "cx-quiet", turn_id="turn-1")
         began = time.monotonic()
-        self.assertEqual(script("linger.sh", self.daemon.url, stop, "codex"), (0, "{}", ""))
+        self.assertEqual(script("linger.sh", self.daemon.url, stop, "codex", self.key), (0, "{}", ""))
         self.assertGreaterEqual(time.monotonic() - began, 2.9)
 
     def test_step_6_a_delivery_that_never_landed_is_resent_at_a_later_boundary_as_a_repeat(self):

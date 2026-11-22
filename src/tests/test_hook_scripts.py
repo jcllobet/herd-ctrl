@@ -8,6 +8,7 @@ import time
 import unittest
 
 import local.daemon
+from local.daemon.client import key_file
 from tests.fake_hub import FakeHub, LocalDaemon
 
 HOOKS = os.path.join(os.path.dirname(os.path.dirname(local.daemon.__file__)), "hooks")
@@ -15,8 +16,8 @@ SCRIPTS = ("pre.sh", "post.sh", "linger.sh", "rewake.sh", "session.sh")
 QUICK = ("pre.sh", "post.sh", "session.sh")
 
 
-def run(script, url, body=None, harness=None, timeout=45):
-    args = [os.path.join(HOOKS, script), url] + ([harness] if harness else [])
+def run(script, url, body=None, harness=None, timeout=45, key=""):
+    args = [os.path.join(HOOKS, script), url] + ([harness, key] if harness else [])
     began = time.monotonic()
     done = subprocess.run(args, input=json.dumps(body or {"session_id": "s"}).encode(), capture_output=True,
                           timeout=timeout, env={"PATH": os.environ["PATH"]})
@@ -43,9 +44,13 @@ class DaemonDownTest(unittest.TestCase):
         hung.listen(16)
         self.addCleanup(hung.close)
         url = "http://127.0.0.1:%d" % hung.getsockname()[1]
+        key = os.path.join(tempfile.mkdtemp(), "daemon.key")
+        self.addCleanup(os.remove, key)
+        with open(key, "w") as out:
+            out.write("X-Pastor-Key: k\n")
         for script in QUICK:
             with self.subTest(script=script):
-                code, out, err, took = run(script, url)
+                code, out, err, took = run(script, url, harness="codex", key=key)
                 self.assertEqual((code, out, err), (0, b"", b""))
                 self.assertGreaterEqual(took, 0.9)
                 self.assertLess(took, 1.6)
@@ -69,6 +74,7 @@ class WithDaemonTest(unittest.TestCase):
         self.folder = folder.name
         self.daemon = LocalDaemon(self.hub.url, self.hub.owner_tokens["jan"], home=folder.name, linger_s=2.0)
         self.addCleanup(self.daemon.close)
+        self.key = key_file(folder.name)
 
     def body(self, event):
         return {"session_id": "cx-1", "cwd": self.folder, "hook_event_name": event, "turn_id": "turn-1"}
@@ -76,7 +82,7 @@ class WithDaemonTest(unittest.TestCase):
     def test_rewake_exits_2_with_the_framed_message_on_stderr(self):
         result = {}
         thread = threading.Thread(target=lambda: result.update(
-            done=run("rewake.sh", self.daemon.url, self.body("Stop"), "claude-code")), daemon=True)
+            done=run("rewake.sh", self.daemon.url, self.body("Stop"), "claude-code", key=self.key)), daemon=True)
         thread.start()
         agent = self.hub.wait_for(lambda: next(iter(self.hub.cards), None))
         self.hub.wait_for(lambda: "waiter_open" in self.hub.signals(agent))
@@ -87,7 +93,7 @@ class WithDaemonTest(unittest.TestCase):
         self.assertIn(f"[Pastor] Message {sent['id']}", err.decode())
 
     def test_the_harness_argument_names_the_session_and_its_parent_pid_reaches_the_daemon(self):
-        code, out, _, _ = run("session.sh", self.daemon.url, self.body("SessionStart"), "codex")
+        code, out, _, _ = run("session.sh", self.daemon.url, self.body("SessionStart"), "codex", key=self.key)
         self.assertEqual((code, out), (0, b""))
         agent = self.hub.wait_for(lambda: next(iter(self.hub.cards), None))
         self.assertTrue(agent.startswith("jan/codex#"))

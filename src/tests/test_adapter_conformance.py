@@ -36,6 +36,17 @@ class ClaudeCodeDriver:
             out.write(f"#!{sys.executable}\n{FAKE_CLAUDE}")
         os.chmod(script, 0o755)
         self.env = {"PASTOR_CLAUDE_BIN": script, "FAKE_CLAUDE_LOG": self.log}
+        pipe = os.path.join(folder, "pipe.jsonl")
+        os.mkfifo(pipe)
+        usage = ("limited", None, "stop_failure")
+        self.presence = [("session_start", {}, "signal", "session_start"),
+                         ("user_prompt_submit", {}, "signal", "prompt"),
+                         ("stop_failure_usage_limit", {}, "usage", ("limited", 1795356818000, "stop_failure")),
+                         ("stop_failure_rate_limit", {}, "usage", usage),
+                         ("stop_failure_rate_limit", {"transcript_path": pipe}, "usage", usage),
+                         ("stop_failure_billing_error", {}, "usage", usage),
+                         ("session_end", {}, "signal", "session_end")]
+        self.passing = ("stop_failure_overloaded", "stop_failure_server_error")
 
     def payload(self, name: str) -> dict:
         body = {k: v for k, v in self.fixtures["payloads"][name].items() if k != "recorded"}
@@ -45,8 +56,8 @@ class ClaudeCodeDriver:
                 out.write(json.dumps(line) + "\n")
         return {**body, "cwd": self.project, "transcript_path": transcript}
 
-    def send(self, name: str) -> None:
-        self.daemon.hook("/hook/session", self.payload(name))
+    def send(self, name: str, **changes) -> None:
+        self.daemon.hook("/hook/session", {**self.payload(name), **changes})
 
     def tool(self) -> dict:
         body = {**self.payload("session_start"), "tool_name": "Read", "tool_input": {"file_path": "README.md"}}
@@ -81,6 +92,9 @@ class ClaudeCodeDriver:
                         found[path] = file.read()
         return found
 
+    def resumed_session(self, run: dict) -> str:
+        return run["argv"][run["argv"].index("--resume") + 1]
+
     def forks(self) -> int:
         return sum("--fork-session" in run["argv"] for run in self.resumed())
 
@@ -114,8 +128,9 @@ class AdapterConformance(unittest.TestCase):
         if when != adapters.BUILT:
             self.skipTest(f"{ADAPTER} {verb} is a stub until {when}")
 
-    def message(self, text: str) -> dict:
-        return self.hub.message("jesus/codex#01a1", [{"kind": "agent", "id": self.harness.agent}], text, "normal")
+    def message(self, text: str, **wake) -> dict:
+        return self.hub.message("jesus/codex#01a1", [{"kind": "agent", "id": self.harness.agent}], text, "normal",
+                                **wake)
 
     def test_every_verb_is_built_or_named_a_stub(self):
         self.assertEqual(set(self.adapter.VERBS), set(adapters.VERBS))
@@ -130,25 +145,21 @@ class AdapterConformance(unittest.TestCase):
     def test_presence_from_recorded_payloads(self):
         self.built("presence")
         usage = f"/v1/agents/{self.harness.agent.replace('/', '%2F').replace('#', '%23')}/usage"
-        table = [("session_start", "signal", "session_start"), ("user_prompt_submit", "signal", "prompt"),
-                 ("stop_failure_usage_limit", "usage", ("limited", 1795356818000, "stop_failure")),
-                 ("stop_failure_rate_limit", "usage", ("limited", None, "stop_failure")),
-                 ("stop_failure_billing_error", "usage", ("limited", None, "stop_failure")),
-                 ("session_end", "signal", "session_end")]
-        for name, kind, expected in table:
-            with self.subTest(name):
+        for name, changes, kind, expected in self.harness.presence:
+            with self.subTest(name, **changes):
                 before = len(self.hub.called(usage))
-                self.harness.send(name)
+                self.harness.send(name, **changes)
                 if kind == "signal":
                     self.hub.wait_for(lambda: expected in self.hub.signals(self.harness.agent))
                 else:
                     body = self.hub.wait_for(lambda: self.hub.called(usage)[before:])[0]["body"]
                     self.assertEqual((body["state"], body["resets_at_ms"], body["source"]), expected)
-        for passing in ("stop_failure_overloaded", "stop_failure_server_error"):
+        posted = len(self.hub.called(usage))
+        for passing in self.harness.passing:
             self.harness.send(passing)
         self.harness.send("session_start")
         self.hub.wait_for(lambda: self.hub.signals(self.harness.agent).count("session_start") == 2)
-        self.assertEqual(len(self.hub.called(usage)), 3)
+        self.assertEqual(len(self.hub.called(usage)), posted)
 
     def test_inject(self):
         self.built("inject")
@@ -163,11 +174,13 @@ class AdapterConformance(unittest.TestCase):
         woke = self.harness.park()
         self.hub.wait_for(lambda: self.harness.agent in [s["agent"] for s in self.daemon.daemon.status()["sessions"]
                                                         if s["waiting"]])
-        sent = self.message("which test database?")
-        wake = self.hub.wake(self.harness.agent, sent["id"])
+        self.message("a question whose wake expired", wake_ms=0)
+        sent = self.message("which test database?", wake_ms=60000)
+        wake = sent["wake"]
         self.hub.wake(self.harness.agent, sent["id"], wake["wake"])
         woke["thread"].join(15)
         self.assertIn("which test database?", woke.get("text", ""))
+        self.assertNotIn("expired", woke.get("text", ""))
         self.assertEqual(self.hub.claimed, {wake["wake"]: self.harness.agent})
         self.assertEqual(len(self.hub.called(f"/v1/wakes/{wake['wake']}/claim")), 1)
 
@@ -176,17 +189,16 @@ class AdapterConformance(unittest.TestCase):
         self.harness.send("session_start")
         self.harness.send("session_end")
         self.hub.wait_for(lambda: "session_end" in self.hub.signals(self.harness.agent))
-        refused = self.message("are you there?")
-        self.hub.wake(self.harness.agent, refused["id"])
+        self.message("are you there?", wake_ms=60000)
         self.hub.wait_for(lambda: self.daemon.daemon.state.cursor == self.hub.events[-1]["id"])
         time.sleep(0.5)
         self.assertEqual(self.harness.resumed(), [])
         self.harness.allow_resume()
-        sent = self.message("which test database?")
-        wake = self.hub.wake(self.harness.agent, sent["id"])
+        sent = self.message("which test database?", wake_ms=60000)
+        wake = sent["wake"]
         runs = self.hub.wait_for(lambda: self.harness.resumed(), timeout=15)
         self.assertEqual(len(runs), 1)
-        self.assertEqual(runs[0]["argv"][:3], ["-p", "--resume", self.harness.session_id])
+        self.assertEqual(self.harness.resumed_session(runs[0]), self.harness.session_id)
         self.assertEqual(os.path.realpath(runs[0]["cwd"]), os.path.realpath(self.harness.project))
         self.assertIn("which test database?", runs[0]["stdin"])
         self.assertEqual(self.hub.claimed.get(wake["wake"]), self.harness.agent)

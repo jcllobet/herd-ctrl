@@ -2,6 +2,7 @@ import json
 import os
 import re
 import secrets
+import stat
 import sys
 import threading
 import time
@@ -34,6 +35,37 @@ _fake: Optional[FakeClock] = None
 def now_ms() -> int:
     fake = _fake
     return fake.ms if fake is not None else time.time_ns() // 1_000_000
+
+
+RESET_HORIZON_MS = 8 * 24 * 60 * 60 * 1000
+
+
+def read_regular(path: str, limit: int, start: int = 0, tail: bool = False) -> bytes:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        return b""
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return b""
+        os.lseek(fd, max(0, info.st_size - limit) if tail else start, os.SEEK_SET)
+        chunks, left = [], limit
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def reset_at(ms) -> Optional[int]:
+    if type(ms) is not int or not 0 < ms <= now_ms() + RESET_HORIZON_MS:
+        return None
+    return ms
 
 
 @contextmanager

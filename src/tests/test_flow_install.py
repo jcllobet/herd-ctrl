@@ -51,7 +51,7 @@ class InstallFlow(unittest.TestCase):
 
     def pastor(self, *argv):
         done = subprocess.run([sys.executable, MAIN, *argv], capture_output=True, text=True, timeout=30,
-                              env={"PATH": os.environ["PATH"], "HOME": self.home})
+                              env={"PATH": os.environ["PATH"], "HOME": self.home, "PASTOR_HOME": self.daemon.home})
         self.assertEqual(done.returncode, 0, done.stderr)
         return done
 
@@ -128,7 +128,7 @@ class InstallFlow(unittest.TestCase):
         words = shlex.split(done.stdout)
         self.assertEqual(words[::2], ["-c"] * (len(words) // 2))
         self.assertIn(f'command="{os.path.join(SRC, "local", "hooks", "linger.sh")} '
-                      f'http://127.0.0.1:{self.port} codex",timeout=35', done.stdout)
+                      f'http://127.0.0.1:{self.port} codex {self.daemon.home}/daemon.key",timeout=35', done.stdout)
 
 
 if __name__ == "__main__":

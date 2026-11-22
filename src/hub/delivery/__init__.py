@@ -327,13 +327,13 @@ def _store(tx, message: dict, recipients: Sequence[str], board_id: Optional[str]
                    [(message["id"], name, SENT, message["sent_ms"]) for name in recipients])
     append(tx, space=message["space"], type="message.sent", actor=message["from"], data=message,
            thread=message["thread"])
-    receipts = _receipts(tx, message["id"])
-    for receipt in receipts:
-        append(tx, space=message["space"], type="receipt.updated", actor=HUB, data=receipt, thread=message["thread"])
     for name in recipients:
         if "/" in name and registry.card_of(tx, name).get("kind") == "local_harness":
             wakes.queue(tx, agent=name, space=message["space"], thread=message["thread"], reason=wakes.MESSAGE,
                         message=message["id"], deadline_ms=message["ttl_ms"])
+    receipts = _receipts(tx, message["id"])
+    for receipt in receipts:
+        append(tx, space=message["space"], type="receipt.updated", actor=HUB, data=receipt, thread=message["thread"])
     return {"message": message, "receipts": receipts}
 
 

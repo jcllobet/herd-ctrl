@@ -1,0 +1,31 @@
+{
+  "valid": [
+    {
+      "claim": "tc_01JDA0"
+    },
+    {
+      "claim": "tc_01JDA0",
+      "snapshot": {
+        "ref": "refs/pastor/work/t_12",
+        "commit": "4b7d2a91c0ffee0000000000000000000000beef",
+        "taken_at_ms": 1795246000000
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.claim",
+      "value": {}
+    },
+    {
+      "path": "$.snapshot.commit",
+      "value": {
+        "claim": "tc_01JDA0",
+        "snapshot": {
+          "ref": "refs/pastor/work/t_12",
+          "taken_at_ms": 1795246000000
+        }
+      }
+    }
+  ]
+}

@@ -1,12 +1,14 @@
 import json
+import math
 import os
 import shutil
 import signal
 import subprocess
 from typing import Iterator, List, Optional
 
-from contract.platform import log_event
-from local.adapters import BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, ForkFailed, Identity, Signal
+from contract.platform import log_event, read_regular, reset_at
+from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, ForkFailed, Identity, Signal, identify,
+                            inject, wake)
 
 HARNESS = "claude-code"
 VERBS = {"identify": BUILT, "presence": BUILT, "intent": "phase 5", "inject": BUILT, "wake": BUILT, "resume": BUILT,
@@ -25,25 +27,17 @@ BOARD_VERBS = {"spawn": "Agent -> board tasks create", "send": "SendMessage -> b
                "idle": "Stop hook -> the pastor.phase label"}
 
 
-def identify(payload: dict) -> Identity:
-    return Identity(str(payload.get("session_id") or ""), str(payload.get("cwd") or ""),
-                    str(payload.get("transcript_path") or ""))
-
-
 def _rejected(info: dict) -> Optional[int]:
     if info.get("status") != "rejected":
         return None
     resets = info.get("resetsAt")
-    return int(resets * 1000) if isinstance(resets, (int, float)) else 0
+    if type(resets) not in (int, float) or not math.isfinite(resets):
+        return 0
+    return reset_at(int(resets * 1000)) or 0
 
 
 def _last_error(transcript: str) -> dict:
-    try:
-        with open(transcript, "rb") as file:
-            file.seek(max(0, os.path.getsize(transcript) - TRANSCRIPT_TAIL))
-            lines = file.read().decode("utf-8", "replace").splitlines()
-    except OSError:
-        return {}
+    lines = read_regular(transcript, TRANSCRIPT_TAIL, tail=True).decode("utf-8", "replace").splitlines()
     for line in reversed(lines):
         try:
             entry = json.loads(line)
@@ -73,14 +67,6 @@ def presence(payload: dict) -> Optional[Signal]:
     usage = error == "billing_error" or entry.get("apiError") in USAGE_ERRORS or resets is not None
     log_event("pause.signal", error=error, usage=usage, resets_at_ms=resets or None)
     return Signal(LIMITED, "usage_limit" if usage else "rate_limit", resets or None, "stop_failure", error)
-
-
-def inject(text: str) -> dict:
-    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
-
-
-def wake(text: str) -> str:
-    return text
 
 
 def binary() -> str:

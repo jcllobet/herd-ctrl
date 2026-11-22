@@ -295,6 +295,7 @@ class NetworkTest(unittest.TestCase):
             ("GET", "/v1/tasks/{id}/records"): both(f"{task}/records", None),
             ("POST", "/v1/tasks/{id}/claim"): {"agent": (f"{task}/claim", {})},
             ("POST", "/v1/tasks/{id}/renew"): {"agent": (f"{task}/renew", claim)},
+            ("POST", "/v1/tasks/{id}/snapshot"): {"agent": (f"{task}/snapshot", claim)},
             ("POST", "/v1/tasks/{id}/records"): {"agent": (f"{task}/records", claim)},
             ("POST", "/v1/tasks/{id}/resume"): {"agent": (f"{task}/resume", {})},
             ("POST", "/v1/tasks/{id}/ask"): {"agent": (f"{task}/ask", {**claim, "question": "q"})},

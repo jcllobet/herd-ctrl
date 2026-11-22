@@ -1,6 +1,7 @@
 import importlib
+import sys
 from types import ModuleType
-from typing import Dict, NamedTuple, Optional
+from typing import Callable, Dict, NamedTuple, Optional
 
 VERBS = ("identify", "presence", "intent", "inject", "wake", "resume", "fork_ask", "board_verbs")
 BUILT = "built"
@@ -46,9 +47,26 @@ def fork_prompt(owner: str, asker: str, repo: Optional[str], question: str) -> s
     return f"{rules}\n<<<PASTOR_QUESTION\n{question.replace('PASTOR_QUESTION', 'PASTOR-QUESTION')}\n{QUESTION_END}"
 
 
+def identify(payload: dict) -> Identity:
+    return Identity(*(value if isinstance(value, str) else "" for value in
+                      (payload.get("session_id"), payload.get("cwd"), payload.get("transcript_path"))))
+
+
+def inject(text: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
+
+
+def wake(text: str) -> str:
+    return text
+
+
 def load(harness: str) -> Optional[ModuleType]:
     name = MODULES.get(harness)
     return importlib.import_module(name) if name else None
+
+
+def verb(harness: str, name: str) -> Callable:
+    return getattr(load(harness) or sys.modules[__name__], name)
 
 
 def stubs(adapter: ModuleType) -> Dict[str, str]:

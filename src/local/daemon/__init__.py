@@ -5,11 +5,12 @@ import signal
 import threading
 from typing import List
 
-from local.daemon.client import COMMANDS, DEFAULT_PORT, remove_pidfile, write_pidfile
+from local.daemon.client import (COMMANDS, DEFAULT_PORT, KEY_HEADER, ensure_key, key_file, read_key, remove_pidfile,
+                                 write_pidfile)
 from local.daemon.hooks import HOOKS
 from contract.platform import PastorError, load_config
 
-__all__ = ["HOOKS", "run_daemon"]
+__all__ = ["HOOKS", "KEY_HEADER", "ensure_key", "key_file", "read_key", "run_daemon"]
 
 
 def run_daemon(argv) -> int:

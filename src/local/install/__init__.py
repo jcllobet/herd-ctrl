@@ -11,6 +11,7 @@ from typing import List, Optional
 from local.install.files import (Change, Hook, json_object, json_text, merge_hooks, object_at, read,
                                         toml_value, with_section, with_table, write)
 from contract.platform import PastorError, load_config, log_event
+from local.daemon import KEY_HEADER, ensure_key, key_file, read_key
 
 SRC = Path(__file__).resolve().parents[2]
 HOOKS = SRC / "local" / "hooks"
@@ -53,6 +54,7 @@ def install_claude(argv) -> int:
                         help="never answer another person's question from a fork of this project's sessions")
     args = parser.parse_args(argv)
     project, url = _project(args.project), _daemon_url(args.daemon_port)
+    ensure_key(load_config().home)
     changes = [_claude_settings(os.path.join(project, ".claude", "settings.json"), url),
                _mcp_json(os.path.join(project, ".mcp.json"), url),
                _section(os.path.join(project, "CLAUDE.md")),
@@ -77,6 +79,7 @@ def install_codex(argv) -> int:
                        help="merge the hooks into ~/.codex/hooks.json and the MCP server into ~/.codex/config.toml")
     args = parser.parse_args(argv)
     project, url = _project(args.project), _daemon_url(args.daemon_port)
+    ensure_key(load_config().home)
     home = codex_home()
     changes = [_section(os.path.join(project, "AGENTS.md"))]
     if args.yes:
@@ -115,7 +118,8 @@ def codex_hooks(url: str) -> List[Hook]:
 
 def mcp_server(url: str, harness: str) -> dict:
     server = {"command": sys.executable or "python3",
-              "args": [str(MAIN), "mcp", "--daemon", url, "--harness", harness]}
+              "args": [str(MAIN), "mcp", "--daemon", url, "--harness", harness, "--key-file",
+                       key_file(load_config().home)]}
     if harness == CODEX:
         server["default_tools_approval_mode"] = "approve"
     return server
@@ -135,8 +139,9 @@ def codex_home() -> str:
 
 
 def next_steps(harness: str, url: str, inline: bool = False) -> str:
+    request = urllib.request.Request(f"{url}/status", headers={KEY_HEADER: read_key(key_file(load_config().home))})
     try:
-        with urllib.request.urlopen(f"{url}/status", timeout=0.5):
+        with urllib.request.urlopen(request, timeout=0.5):
             daemon = f"Your Pastor daemon answers at {url}."
     except (OSError, ValueError):
         port = url.rsplit(":", 1)[1]
@@ -175,7 +180,7 @@ def _daemon_url(port: Optional[int]) -> str:
 
 
 def _command(script: str, url: str, harness: str) -> str:
-    return f"{shlex.quote(str(HOOKS / script))} {url} {harness}"
+    return f"{shlex.quote(str(HOOKS / script))} {url} {harness} {shlex.quote(key_file(load_config().home))}"
 
 
 def _section(path: str) -> Change:

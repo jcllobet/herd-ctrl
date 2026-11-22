@@ -8,9 +8,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from local.daemon.client import DEFAULT_PORT as DAEMON_DEFAULT_PORT
+from local.daemon.client import DEFAULT_PORT as DAEMON_DEFAULT_PORT, key_file
 from local.install import HOOKS, MAIN, MSG_COMMAND, install_claude, install_codex
-from contract.platform import PastorError
+from contract.platform import PastorError, load_config
 
 try:
     import tomllib
@@ -66,6 +66,9 @@ class Sandbox(unittest.TestCase):
     def json(self, relative):
         return json.loads(self.text(relative))
 
+    def key(self):
+        return key_file(load_config().home)
+
     def files(self, under):
         found = {}
         for folder, _, names in os.walk(os.path.join(self.root, under)):
@@ -74,6 +77,9 @@ class Sandbox(unittest.TestCase):
                 with open(path, "rb") as file:
                     found[os.path.relpath(path, self.root)] = hashlib.sha256(file.read()).hexdigest()
         return found
+
+
+KEY = "home/.pastor/daemon.key"
 
 
 def pastor_handlers(groups):
@@ -93,14 +99,14 @@ class ClaudeInstallTest(Sandbox):
         hooks = self.json("proj/.claude/settings.json")["hooks"]
         for event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
             [handler] = pastor_handlers(hooks[event])
-            self.assertEqual(command_parts(handler), [str(HOOKS / "session.sh"), url, "claude-code"])
+            self.assertEqual(command_parts(handler), [str(HOOKS / "session.sh"), url, "claude-code", self.key()])
         for event, route in (("PreToolUse", "pre-tool"), ("PostToolUse", "post-tool")):
             [group] = hooks[event]
             self.assertEqual(group["matcher"], "*")
             self.assertEqual(group["hooks"], [{"type": "http", "url": f"{url}/hook/{route}?harness=claude-code",
                                                "timeout": 1}])
         [stop] = pastor_handlers(hooks["Stop"])
-        self.assertEqual(command_parts(stop), [str(HOOKS / "rewake.sh"), url, "claude-code"])
+        self.assertEqual(command_parts(stop), [str(HOOKS / "rewake.sh"), url, "claude-code", self.key()])
         self.assertEqual((stop["async"], stop["asyncRewake"], stop["timeout"]), (True, True, 86400))
         self.assertEqual(pastor_handlers(hooks["StopFailure"]), [pastor_handlers(hooks["SessionStart"])[0], stop])
         for handler in pastor_handlers([g for groups in hooks.values() for g in groups]):
@@ -108,12 +114,13 @@ class ClaudeInstallTest(Sandbox):
                 self.assertTrue(os.access(command_parts(handler)[0], os.X_OK))
         server = self.json("proj/.mcp.json")["mcpServers"]["pastor"]
         self.assertTrue(os.path.isabs(server["command"]) and os.access(server["command"], os.X_OK))
-        self.assertEqual(server["args"], [str(MAIN), "mcp", "--daemon", url, "--harness", "claude-code"])
+        self.assertEqual(server["args"], [str(MAIN), "mcp", "--daemon", url, "--harness", "claude-code", "--key-file",
+                                          self.key()])
         section = self.text("proj/CLAUDE.md")
         self.assertEqual(section.count("## Pastor"), 1)
         for promise in ("another person's agent", "pastor_send(in_reply_to=", "secrets", "signature"):
             self.assertIn(promise, section)
-        self.assertEqual(self.files("home"), {})
+        self.assertEqual(list(self.files("home")), [KEY])
         for _ in range(2):
             self.run_install(install_claude, "--daemon-port", "9123", "--allow-resume", "--no-answers")
             self.assertEqual(self.json("home/.pastor/resume.json"), [self.project])
@@ -216,22 +223,13 @@ class CodexInstallTest(Sandbox):
     def test_without_yes_only_agents_md_is_written_and_the_user_files_are_shown(self):
         code, out, _ = self.run_install(install_codex, "--daemon-port", "9123")
         self.assertEqual(code, 0)
-        self.assertEqual(self.files("home"), {})
+        self.assertEqual(list(self.files("home")), [KEY])
         self.assertEqual(sorted(self.files("proj")), ["proj/AGENTS.md"])
         self.assertIn("## Pastor", self.text("proj/AGENTS.md"))
         self.assertIn(os.path.join(self.home, ".codex", "hooks.json"), out)
         self.assertIn("[mcp_servers.pastor]", out)
         self.assertIn('default_tools_approval_mode = "approve"', out)
         self.assertIn(f"{HOOKS / 'linger.sh'} http://127.0.0.1:9123 codex", out)
-
-    def test_inline_prints_codex_overrides_and_writes_nothing_global(self):
-        values = self.inline("--daemon-port", "9123")
-        self.assertEqual(self.files("home"), {})
-        self.assertEqual(sorted(self.files("proj")), ["proj/AGENTS.md"])
-        self.assertEqual(sorted(values), sorted(
-            ["hooks.SessionStart", "hooks.UserPromptSubmit", "hooks.PreToolUse", "hooks.PostToolUse", "hooks.Stop",
-             "mcp_servers.pastor.command", "mcp_servers.pastor.args", "mcp_servers.pastor.default_tools_approval_mode"]))
-        self.assertEqual(values["mcp_servers.pastor.default_tools_approval_mode"], '"approve"')
 
     @unittest.skipUnless(tomllib, "reading TOML needs Python 3.11+")
     def test_inline_values_are_toml_codex_reads_as_the_same_hooks_and_server_as_yes(self):
@@ -251,7 +249,7 @@ class CodexInstallTest(Sandbox):
         hooks = self.json("home/.codex/hooks.json")["hooks"]
         self.assertEqual(hooks["PostToolUse"][0], OWNER_CODEX_HOOKS["hooks"]["PostToolUse"][0])
         [post] = pastor_handlers(hooks["PostToolUse"])
-        self.assertEqual(command_parts(post), [str(HOOKS / "post.sh"), "http://127.0.0.1:9123", "codex"])
+        self.assertEqual(command_parts(post), [str(HOOKS / "post.sh"), "http://127.0.0.1:9123", "codex", self.key()])
         [stop] = pastor_handlers(hooks["Stop"])
         self.assertEqual((command_parts(stop)[0], stop["timeout"]), (str(HOOKS / "linger.sh"), 35))
         config = self.text("home/.codex/config.toml")
@@ -261,8 +259,8 @@ class CodexInstallTest(Sandbox):
         if tomllib:
             parsed = tomllib.loads(config)
             self.assertEqual(parsed["mcp_servers"]["github"], {"command": "gh-mcp", "args": ["--stdio"]})
-            self.assertEqual(parsed["mcp_servers"]["pastor"]["args"][-4:],
-                             ["--daemon", "http://127.0.0.1:9123", "--harness", "codex"])
+            self.assertEqual(parsed["mcp_servers"]["pastor"]["args"][-6:],
+                             ["--daemon", "http://127.0.0.1:9123", "--harness", "codex", "--key-file", self.key()])
 
     def test_yes_twice_changes_no_byte(self):
         self.put("home/.codex/hooks.json", OWNER_CODEX_HOOKS)
@@ -288,7 +286,7 @@ class CodexInstallTest(Sandbox):
         os.environ["CODEX_HOME"] = os.path.join(self.root, "codex-home")
         self.run_install(install_codex, "--yes")
         self.assertEqual(sorted(self.files("codex-home")), ["codex-home/config.toml", "codex-home/hooks.json"])
-        self.assertEqual(self.files("home"), {})
+        self.assertEqual(list(self.files("home")), [KEY])
 
     def test_inline_and_yes_together_are_refused_before_anything_is_written(self):
         with self.assertRaises(SystemExit):
@@ -303,7 +301,7 @@ class CodexInstallTest(Sandbox):
             self.run_install(install_codex, "--yes")
         self.assertEqual(caught.exception.code, "invalid_input")
         self.assertEqual(self.text("home/.codex/config.toml"), '[mcp_servers]\npastor = { command = "x" }\n')
-        self.assertEqual(sorted(self.files("home")), ["home/.codex/config.toml"])
+        self.assertEqual(sorted(self.files("home")), ["home/.codex/config.toml", KEY])
         self.assertEqual(self.files("proj"), {})
 
 

@@ -1,14 +1,18 @@
 import json
 import os
+import re
 import threading
 import time
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
+from local.adapters import Identity
 from local.daemon.model import TRANSCRIPT_TAIL, Entry, Session, agent_id, frame, presence_step
-from contract.platform import log_event, now_ms
+from contract.platform import log_event, now_ms, read_regular
 
 LIVE_MS = 30 * 60 * 1000
 SCAN_CAP = 1024 * 1024
+WAKES_AHEAD = 512
+SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 OPEN_PHASES = ("open", "context", "resolving", "escalated")
 PHASE_AFTER = {"decision.made": "agreed", "decision.vetoed": "vetoed", "decision.closed": "closed",
                "decision.timed_out": "timed_out"}
@@ -62,15 +66,16 @@ class State:
                     offset=_size(item.get("transcript", "")), activity=item.get("activity", "offline"),
                     seen_ms=item.get("seen_ms", 0), ppids=set(item.get("ppids", [])), space=item.get("space"),
                     claims=self.claims.setdefault(item["agent"], {}))
+        self._ahead: Dict[str, str] = {}
         self.inbox: Dict[str, Entry] = {}
         for item in self.store.load("inbox.json", []):
             entry = Entry(item["message"], item.get("recipient"), item.get("deliveries", 0), item.get("last_ms", 0))
             self.inbox[item.get("key") or _key(entry.id, entry.recipient)] = entry
 
-    def session(self, harness: str, hook: dict, ppid: Optional[int] = None) -> Session:
-        sid = str(hook.get("session_id") or "")
-        if not sid:
-            raise LookupError("the hook input has no session_id")
+    def session(self, harness: str, identity: Identity, ppid: Optional[int] = None) -> Session:
+        sid = identity.session_id
+        if not SESSION_ID.match(sid):
+            raise LookupError("the hook input has no session_id Pastor can use")
         key = f"{harness}:{sid}"
         with self.lock:
             s = self.sessions.get(key)
@@ -79,11 +84,10 @@ class State:
                 s = self.sessions[key] = Session(key=key, agent=agent, owner=self.owner, harness=harness,
                                                  session_id=sid, claims=self.claims.setdefault(agent, {}))
                 self._dirty.set()
-            if hook.get("cwd"):
-                s.cwd = hook["cwd"]
-            path = hook.get("transcript_path")
-            if path and path != s.transcript:
-                s.transcript, s.offset, s.tail = path, _size(path), b""
+            if identity.cwd:
+                s.cwd = identity.cwd
+            if identity.transcript and identity.transcript != s.transcript:
+                s.transcript, s.offset, s.tail = identity.transcript, _size(identity.transcript), b""
             if ppid and len(s.ppids) < 16:
                 s.ppids.add(ppid)
             s.seen_ms = now_ms()
@@ -143,10 +147,18 @@ class State:
         with self.lock:
             entry = self.inbox.get(_key(message_id, agent))
             if entry is None:
+                self._ahead[_key(message_id, agent)] = wake
+                while len(self._ahead) > WAKES_AHEAD:
+                    self._ahead.pop(next(iter(self._ahead)))
                 return False
             entry.message["wake"] = wake
             self._dirty.set()
             return True
+
+    def has_wake(self, message_id: str, agent: str) -> bool:
+        with self.lock:
+            entry = self.inbox.get(_key(message_id, agent))
+            return bool(entry and entry.message.get("wake"))
 
     def drop(self, entries: List[Entry]) -> None:
         with self.lock:
@@ -163,7 +175,8 @@ class State:
         with self.lock:
             if key in self.inbox:
                 return False
-            self.inbox[key] = Entry(message, taker)
+            wake = self._ahead.pop(key, None)
+            self.inbox[key] = Entry({**message, "wake": wake} if wake else message, taker)
             self._dirty.set()
             self.changed.notify_all()
             return True
@@ -209,14 +222,7 @@ class State:
             path, offset, tail = s.transcript, s.offset, s.tail
         if not unread:
             return [], []
-        data = b""
-        if path:
-            try:
-                with open(path, "rb") as file:
-                    file.seek(offset)
-                    data = file.read(SCAN_CAP)
-            except OSError:
-                pass
+        data = read_regular(path, SCAN_CAP, start=offset) if path else b""
         with self.lock:
             if s.offset == offset:
                 s.offset, s.tail = offset + len(data), (tail + data)[-TRANSCRIPT_TAIL:]

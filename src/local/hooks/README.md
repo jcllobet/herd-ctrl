@@ -1,6 +1,6 @@
 # Pastor hook scripts
 
-POSIX `sh` scripts that pass a hook's JSON input to the local daemon with `curl` and print what it answers. Each takes the daemon URL as its first argument (or `PASTOR_DAEMON_URL`, default `http://127.0.0.1:8788`) and the harness as its second (or `PASTOR_HARNESS`). Every script exits 0 and prints nothing when the daemon is down, and gives up after its `curl -m` limit when the daemon hangs, so Pastor never blocks a session (D21).
+POSIX `sh` scripts that pass a hook's JSON input to the local daemon with `curl` and print what it answers. Each takes the daemon URL as its first argument (or `PASTOR_DAEMON_URL`, default `http://127.0.0.1:8788`), the harness as its second (or `PASTOR_HARNESS`), and the daemon key file as its third (default `$PASTOR_HOME/daemon.key`), which curl sends as the `X-Pastor-Key` header with `-H @file` so the key never shows in a process list. Every script exits 0 and prints nothing when the daemon is down, and gives up after its `curl -m` limit when the daemon hangs, so Pastor never blocks a session (D21).
 
 | Script | Hook | Daemon route | Default harness | Answer |
 |---|---|---|---|---|

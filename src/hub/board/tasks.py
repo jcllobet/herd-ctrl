@@ -8,7 +8,7 @@ from typing import List, Optional, Tuple
 
 import boardlink
 from contract import BLOCK_SCHEMA, SCHEMAS, check_work_record, diff_sha256, summary
-from contract.platform import PastorError, log_event, new_id, now_ms
+from contract.platform import PastorError, log_event, new_id, now_ms, reset_at
 from hub import delivery, network, registry
 from hub.board import chart
 from hub.events import append
@@ -27,7 +27,7 @@ PASTOR_LABELS = ("pastor.task", "pastor.phase", "pastor.paused")
 RECORD_MOVES = {"checkin": "CHECKIN", "completed": "COMPLETE", "paused": "PAUSE"}
 COLUMNS = ("id, space, board_task, title, state, controller, claim_hash, epoch, lease_until_ms, slice_ends_ms, "
            "board_epoch, board_token, board_until_ms, paused_by, paused_reason, resets_at_ms, park_deadline_ms, "
-           "question, record_seq, snapshot_commit, result, created_ms, updated_ms")
+           "question, record_seq, snapshot_commit, snapshot_ref, snapshot_taken_ms, result, created_ms, updated_ms")
 
 
 def _seconds(name: str, default: int) -> int:
@@ -240,6 +240,20 @@ def renew(tx, caller, task: str, claim: str) -> dict:
     return view(_row(tx, task))
 
 
+def snapshot(tx, caller, task: str, claim: str, snap: Optional[dict]) -> dict:
+    _held(tx, caller, task, claim)
+    if snap:
+        _keep_snapshot(tx, task, snap)
+        log_event("task.snapshot", task=task, agent=caller.agent, commit=snap["commit"])
+    return view(_row(tx, task))
+
+
+def _keep_snapshot(tx, task: str, snap: dict) -> None:
+    tx.execute("UPDATE tasks SET snapshot_commit = ?, snapshot_ref = ?, snapshot_taken_ms = ?, updated_ms = ? "
+               "WHERE id = ? AND coalesce(snapshot_taken_ms, -1) <= ?",
+               (snap["commit"], snap["ref"], snap["taken_at_ms"], now_ms(), task, snap["taken_at_ms"]))
+
+
 def _board_schema(tx) -> None:
     database = tx.database
     if database.board_schema_ready:
@@ -289,8 +303,9 @@ def _index_record(tx, row, record: dict, board_message: str, landed: str, author
     tx.execute("INSERT INTO work_records(task, seq, kind, agent, board_message, attachment, posted_ms, claim_hash) "
                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (row["id"], record["seq"], record["kind"], record["agent"],
                                                    board_message, landed, now_ms(), row["claim_hash"]))
-    tx.execute("UPDATE tasks SET record_seq = ?, snapshot_commit = coalesce(?, snapshot_commit), updated_ms = ? "
-               "WHERE id = ?", (record["seq"], (record.get("snapshot") or {}).get("commit"), now_ms(), row["id"]))
+    tx.execute("UPDATE tasks SET record_seq = ?, updated_ms = ? WHERE id = ?", (record["seq"], now_ms(), row["id"]))
+    if record.get("snapshot"):
+        _keep_snapshot(tx, row["id"], record["snapshot"])
     append(tx, space=row["space"], type="record.posted", actor=author, thread=row["id"],
            data={"task": row["id"], "seq": record["seq"], "kind": record["kind"], "board_message": board_message,
                  "snapshot": record.get("snapshot")})
@@ -365,7 +380,8 @@ def _apply_record(tx, caller, row, record: dict, result: Optional[str]) -> dict:
 
 
 def _stop(tx, row, event: str, actor: str, reason: str, resets_at_ms: Optional[int] = None):
-    return _move(tx, row, event, actor, paused_by=row["controller"], paused_reason=reason, resets_at_ms=resets_at_ms,
+    return _move(tx, row, event, actor, paused_by=row["controller"], paused_reason=reason,
+                 resets_at_ms=reset_at(resets_at_ms),
                  park_deadline_ms=now_ms() + park_ms())
 
 
@@ -411,12 +427,15 @@ def answer(tx, caller, task: str, text: str) -> dict:
 
 
 def _hub_record(row, reason: str) -> dict:
-    saved = row["record_seq"]
-    note = (f"Paused by the hub: {reason}. The latest saved work is record {saved}." if saved
-            else f"Paused by the hub: {reason}. No work record was saved before the pause.")
+    saved, snap = row["record_seq"], None
+    if row["snapshot_commit"] and row["snapshot_ref"]:
+        snap = {"ref": row["snapshot_ref"], "commit": row["snapshot_commit"], "taken_at_ms": row["snapshot_taken_ms"]}
+    newest = f" The newest snapshot is {snap['commit'][:12]} on {snap['ref']}." if snap else " No snapshot was pushed."
+    note = (f"Paused by the hub: {reason}. The latest work record is {saved}." if saved
+            else f"Paused by the hub: {reason}. No work record was saved before the pause.") + newest
     return {"task": row["id"], "repo": row["space"], "seq": saved + 1, "kind": "paused", "agent": HUB,
             "harness": None, "at_ms": now_ms(), "reason": reason, "resets_at_ms": None, "base": None, "on_main": [],
-            "snapshot": None, "files": [], "diff": "", "diff_truncated": False, "diff_sha256": diff_sha256(""),
+            "snapshot": snap, "files": [], "diff": "", "diff_truncated": False, "diff_sha256": diff_sha256(""),
             "withheld": [], "note": note}
 
 

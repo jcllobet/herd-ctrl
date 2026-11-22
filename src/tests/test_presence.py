@@ -148,6 +148,15 @@ class WaitingReasonTest(PresenceCase):
         self.assertEqual([r["waiting_reason"] for r in updates], [None, "limited", None])
         self.assertEqual(self.state(JESUS), "idle")
 
+    def test_a_reset_time_too_big_to_store_is_refused_and_one_too_far_away_is_read_as_unknown(self):
+        usage = f"/v1/agents/{quote(JESUS, safe='')}/usage"
+        for resets, status in ((10 ** 20, 400), (2 ** 53, 400), (self.clock.ms + 30 * 24 * 3600 * 1000, 200)):
+            with self.subTest(resets=resets):
+                answer = self.hub.post(usage, {"state": "limited", "resets_at_ms": resets, "source": "stop_failure"},
+                                       self.tokens[JESUS])
+                self.assertEqual(answer[0], status, answer)
+                self.assertEqual(self.presence()[JESUS].get("resets_at_ms"), None)
+
 
 if __name__ == "__main__":
     unittest.main()

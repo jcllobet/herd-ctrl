@@ -11,7 +11,9 @@ from contract.records import check_work_record, diff_sha256, record_bytes
 from hub import delivery
 from local.daemon import snapshot
 from hub.board import follow_step
-from tests.task_support import JAN, JESUS, SPACE, HeldCase, TaskHubCase, record
+from local.daemon import work
+from tests.fake_hub import LocalDaemon
+from tests.task_support import JAN, JESUS, SPACE, HeldCase, TaskHubCase, git, record
 
 
 def _big_diff(size: int) -> str:
@@ -184,40 +186,64 @@ class SnapshotTest(unittest.TestCase):
         return (_git(self.root, "status", "--porcelain"), _git(self.root, "ls-files", "-s"),
                 _git(self.root, "diff", "--cached"), _git(self.root, "rev-parse", "HEAD"), content)
 
-    def test_a_snapshot_leaves_the_persons_work_alone_and_reaches_the_origin(self):
+    def test_a_snapshot_holds_the_tasks_changes_leaves_the_persons_work_alone_and_reaches_the_origin(self):
         self.write({"staged.py": "c = 30\n", "unstaged.py": "d = 40\n", "untracked.py": "e = 5\n"})
         _git(self.root, "add", "staged.py")
+        baseline = snapshot.fingerprints(self.root)
         self.write({"app.py": "a = 10\n", "new.py": "n = 1\n"})
+        os.remove(os.path.join(self.root, "lib.py"))
         before = self.person()
-        saved = snapshot.save(self.root, "t_1", ["app.py", "new.py"])
-        landed = snapshot.push(self.root, saved)
+        saved = snapshot.save(self.root, "t_1", baseline)
+        landed = snapshot.push(self.root, "t_1", saved.commit)
         self.assertEqual(self.person(), before)
         self.assertEqual((saved.base, landed), (self.base, "refs/pastor/work/t_1"))
-        self.assertEqual((_git(self.root, "show", f"{saved.commit}:app.py"),
-                          _git(self.root, "show", f"{saved.commit}:new.py")), ("a = 10\n", "n = 1\n"))
+        self.assertEqual(sorted((f["path"], f["change"]) for f in saved.files),
+                         [("app.py", "modified"), ("lib.py", "deleted"), ("new.py", "added")])
+        self.assertEqual((_git(self.root, "show", f"{saved.commit}:app.py"), _git(self.root, "show", f"{saved.commit}:new.py"),
+                          _git(self.root, "show", f"{saved.commit}:staged.py")), ("a = 10\n", "n = 1\n", "c = 3\n"))
         self.assertEqual(_git(self.origin, "rev-parse", "refs/pastor/work/t_1").strip(), saved.commit)
 
-    def test_secrets_are_withheld_whole_from_the_tree_the_diff_and_the_record(self):
-        aws = "AKIA" + "IOSFODNN7EXAMPLE"
-        token = "q8ZtL2vX9mPf4RkW7sYbN3cHd6JgE1uA"
-        planted = {".env": ("API=" + token + "\n", "never_share"), "id_rsa": ("key material\n", "never_share"),
-                   "cloud.py": (f"region = 'eu'\naws = '{aws}'\n", "secret"),
-                   "settings.py": (f'session_token = "{token}"\n', "secret"),
-                   "debug.log": ("token " + token + "\n", "ignored"),
-                   "big.bin": (b"\0" * (5 * 1024 * 1024 + 1), "too_large")}
-        self.write({path: text for path, (text, _) in planted.items()})
-        self.write({"app.py": "a = 11\n"})
-        saved = snapshot.save(self.root, "t_2", ["app.py", *planted])
+    def test_each_hostile_path_is_included_withheld_or_skipped_before_a_byte_leaves(self):
+        outside = os.path.join(os.path.dirname(self.root), "outside")
+        os.makedirs(outside)
+        planted = {"aws": "AKIA" + "IOSFODNN7EXAMPLE", "token": "q8ZtL2vX9mPf4RkW7sYbN3cHd6JgE1uA",
+                   "key": "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2", "outside": "TEXT-FROM-OUTSIDE-THE-REPO"}
+        with open(os.path.join(outside, "notes.txt"), "w") as out:
+            out.write(planted["outside"])
+        self.write({".gitattributes": "*.cfg -diff\n"})
+        _git(self.root, "add", ".gitattributes")
+        _git(self.root, "commit", "-q", "-m", "attributes")
+        os.symlink(os.path.join(outside, "notes.txt"), os.path.join(self.root, "beta.py"))
+        os.symlink(outside, os.path.join(self.root, "linkdir"))
+        os.mkfifo(os.path.join(self.root, "pipe"))
+        self.write({"app.cfg": f'api_key = "{planted["key"]}"\n', "nul.py": b"x = 1\0\npassword = 'Zq8LmN2pR7vX4kT9'\n",
+                    "latin.txt": b"caf\xe9\n", "logo.png": b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "blob.bin": b"\0\1\2\3",
+                    "cloud.py": f"aws = '{planted['aws']}'\n", "settings.py": f'session_token = "{planted["token"]}"\n',
+                    ".env": "API=" + planted["token"] + "\n", "id_rsa": "key material\n",
+                    "big.txt": "x" * (5 * 1024 * 1024 + 1), "debug.log": planted["token"], "ok.py": "ok = 1\n"})
+        table = {"ok.py": ("include", None), "beta.py": ("include", None), "linkdir": ("include", None),
+                 "logo.png": ("include", None), "linkdir/notes.txt": ("skip", "beyond_link"),
+                 "../outside/notes.txt": ("skip", "outside"), ".git/config": ("skip", "outside"),
+                 "pipe": ("skip", "not_a_file"), "app.cfg": ("withhold", "secret"), "cloud.py": ("withhold", "secret"),
+                 "settings.py": ("withhold", "secret"), "nul.py": ("withhold", "binary"),
+                 "latin.txt": ("withhold", "binary"), "blob.bin": ("withhold", "binary"),
+                 ".env": ("withhold", "never_share"), "id_rsa": ("withhold", "never_share"),
+                 "big.txt": ("withhold", "too_large")}
+        for path, verdict in table.items():
+            with self.subTest(path):
+                self.assertEqual(snapshot.decide(self.root, path)[1:3], verdict)
+        saved = snapshot.save(self.root, "t_2", {})
+        self.assertEqual(snapshot.push(self.root, "t_2", saved.commit), "refs/pastor/work/t_2")
+        self.assertEqual(sorted(f["path"] for f in saved.files), ["beta.py", "linkdir", "logo.png", "ok.py"])
+        self.assertEqual(sorted((w["path"], w["why"]) for w in saved.withheld),
+                         sorted((p, why) for p, (verdict, why) in table.items() if verdict == "withhold"))
+        stored = "".join(subprocess.run(["git", "cat-file", "--batch-all-objects", "--batch"], cwd=where,
+                                        capture_output=True, check=True).stdout.decode("utf-8", "replace")
+                         for where in (self.origin, self.root))
         made = snapshot.work_record(saved, task="t_2", repo="github.com/x/y", seq=1, kind="paused", agent="jesus",
-                                    harness="claude-code", note="half done", landed=None, reason="usage_limit")
-        check_work_record(made)
-        self.assertEqual(sorted((w["path"], w["why"]) for w in made["withheld"]),
-                         sorted((path, why) for path, (_, why) in planted.items()))
-        tree = _git(self.root, "ls-tree", "-r", "--name-only", saved.commit).split()
-        self.assertEqual([p for p in planted if p in tree], [])
-        self.assertEqual([f["path"] for f in made["files"]], ["app.py"])
-        for value in (aws, token, "key material"):
-            self.assertNotIn(value, saved.diff + json.dumps(made))
+                                    harness="claude-code", note="half done", snap=None, reason="usage_limit")
+        for value in (*planted.values(), "Zq8LmN2pR7vX4kT9", "key material"):
+            self.assertNotIn(value, stored + saved.diff + json.dumps(made))
 
     def test_a_push_the_origin_refuses_under_refs_pastor_lands_on_a_branch(self):
         hook = os.path.join(self.origin, "hooks", "pre-receive")
@@ -225,33 +251,63 @@ class SnapshotTest(unittest.TestCase):
             out.write("#!/bin/sh\nif grep -q ' refs/pastor/'; then exit 1; fi\n")
         os.chmod(hook, 0o755)
         self.write({"app.py": "a = 12\n"})
-        saved = snapshot.save(self.root, "t_3", ["app.py"])
-        self.assertEqual(snapshot.push(self.root, saved), "refs/heads/pastor/work/t_3")
+        saved = snapshot.save(self.root, "t_3", {})
+        self.assertEqual(snapshot.push(self.root, "t_3", saved.commit), "refs/heads/pastor/work/t_3")
         self.assertEqual(_git(self.origin, "rev-parse", "refs/heads/pastor/work/t_3").strip(), saved.commit)
         self.assertEqual(_git(self.origin, "for-each-ref", "refs/pastor"), "")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LateWorkTest(HeldCase):
-    lease_s = "3"
+    def ref(self, task: str) -> str:
+        return subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/pastor/work/{task}"], cwd=self.origin,
+                              capture_output=True, text=True).stdout.strip()
 
     def test_edits_after_the_task_moved_on_are_posted_as_late_work_and_never_pushed(self):
-        session = "s-late"
-        task = self.hold(session)
-        self.edit(session, "refunds.py", "def refund(amount):\n    return amount\n")
-        pushed = self.wait_for(lambda: subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/pastor/work/{task}"],
-                                                      cwd=self.origin, capture_output=True, text=True).stdout.strip())
-        board = self.task(task)["board_task"]
-        follow_step(self.hub.db)
-        self.hub.db.board._call("POST", f"/tasks/{board}/cancel", {"reason": "done elsewhere"})
-        follow_step(self.hub.db)
-        self.assertEqual(self.task(task)["state"], "canceled")
-        self.edit(session, "refunds.py", "def refund(amount):\n    assert amount > 0\n    return amount\n")
-        late = self.wait_for(lambda: [r for r in self.records(task) if r["kind"] == "late_work"])
-        self.assertEqual(([f["path"] for f in late[0]["files"]], late[0]["snapshot"]), (["refunds.py"], None))
-        self.assertIn("+    assert amount > 0", late[0]["diff"])
-        self.assertEqual(self.on_origin(task), pushed)
+        for restart in (False, True):
+            with self.subTest(restart=restart), mock.patch.object(work, "SNAPSHOT_MS", 500):
+                session, path = f"s-late-{restart}", f"refunds_{restart}.py"
+                life = subprocess.Popen(["sleep", "60"])
+                self.addCleanup(lambda: (life.kill(), life.wait()))
+                task = self.hold(session, ppid=life.pid)
+                self.edit(session, path, "def refund(amount):\n    return amount\n")
+                pushed = self.wait_for(lambda: self.ref(task))
+                if restart:
+                    self.daemon.close()
+                follow_step(self.hub.db)
+                self.hub.db.board._call("POST", f"/tasks/{self.task(task)['board_task']}/cancel", {"reason": "elsewhere"})
+                follow_step(self.hub.db)
+                self.assertEqual(self.task(task)["state"], "canceled")
+                late_text = "def refund(amount):\n    assert amount > 0\n    return amount\n"
+                if restart:
+                    with open(os.path.join(self.repo, path), "w") as out:
+                        out.write(late_text)
+                    life.kill()
+                    life.wait()
+                    self.daemon = LocalDaemon(self.hub.url, self.hub.owner_tokens["jesus"], owner="jesus",
+                                              home=self.daemon.home, space=SPACE)
+                    self.addCleanup(self.daemon.close)
+                else:
+                    self.edit(session, path, late_text)
+                late = self.wait_for(lambda: [r for r in self.records(task) if r["kind"] == "late_work"])
+                self.assertEqual(([f["path"] for f in late[0]["files"]], late[0]["snapshot"]), ([path], None))
+                self.assertIn("+    assert amount > 0", late[0]["diff"])
+                self.assertEqual(self.ref(task), pushed)
 
+    def test_a_failed_push_is_retried_and_a_record_names_the_last_good_snapshot(self):
+        caller = self.caller("s-retry")
+        with mock.patch.object(work, "SNAPSHOT_MS", 500), mock.patch.object(work, "FIRST_RETRY_MS", 200):
+            task = self.hold("s-retry")
+            self.edit("s-retry", "retry.py", "step = 1\n")
+            good = self.wait_for(lambda: self.ref(task))
+            os.rename(self.origin, self.origin + ".away")
+            self.edit("s-retry", "retry.py", "step = 2\n")
+            status, answer = self.daemon.local("pastor_task", {"action": "checkin", "task": task, "text": "half"}, caller)
+            self.assertEqual(status, 200, answer)
+            self.assertEqual(self.records(task)[-1]["snapshot"]["commit"], good)
+            os.rename(self.origin + ".away", self.origin)
+            newer = self.wait_for(lambda: self.ref(task) not in ("", good) and self.ref(task))
+        self.assertEqual(git(self.origin, "show", f"{newer}:retry.py"), "step = 2")
+
+
+if __name__ == "__main__":
+    unittest.main()

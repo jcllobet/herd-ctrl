@@ -120,10 +120,10 @@ class HeldCase(unittest.TestCase):
         self.assertEqual(status, 200, held)
         return task["id"]
 
-    def edit(self, session: str, path: str, text: str) -> None:
+    def edit(self, session: str, path: str, text: str, ppid: Optional[int] = None) -> None:
         with open(os.path.join(self.repo, path), "w") as out:
             out.write(text)
-        self.hook(session, "session_start", "/hook/post-tool", hook_event_name="PostToolUse", tool_name="Write",
+        self.hook(session, "session_start", "/hook/post-tool", ppid, hook_event_name="PostToolUse", tool_name="Write",
                   tool_input={"file_path": os.path.join(self.repo, path), "content": text})
 
     def task(self, task: str) -> dict:

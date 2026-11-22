@@ -10,10 +10,12 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.request
 from unittest import mock
+from urllib.error import HTTPError
 
 from hub.registry import presence
-from local.daemon import runtime
+from local.daemon import hub, runtime
 from local.daemon.server import watchdog
 from contract.platform import fake_clock
 from tests import live_claude
@@ -201,8 +203,9 @@ class WaiterTest(DaemonCase):
         agent = self.agent()
         body = json.dumps(self.body("Stop")).encode()
         stale = socket.create_connection(("127.0.0.1", self.daemon.server.server_address[1]))
-        stale.sendall(b"POST /hook/wait?harness=claude-code HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
-                      b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+        head = (f"POST /hook/wait?harness=claude-code HTTP/1.1\r\nHost: 127.0.0.1:{self.daemon.server.server_address[1]}"
+                f"\r\nX-Pastor-Key: {self.daemon.server.key}\r\nContent-Type: application/json\r\n")
+        stale.sendall(head.encode() + b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
         self.hub.wait_for(self.waiting)
         stale.close()
         self.hub.wait_for(lambda: not self.waiting(), timeout=1.5)
@@ -316,10 +319,51 @@ class SessionTest(DaemonCase):
             time.sleep(0.3)
             self.assertEqual(self.hub.signals(agent).count("heartbeat"), beats)
 
-    def test_a_hook_without_a_session_fails_open_with_an_empty_answer(self):
+    def test_a_hook_without_a_usable_session_id_fails_open_and_starts_no_session(self):
         self.assertEqual(self.daemon.hook("/hook/post-tool", {"hook_event_name": "PostToolUse"}), {})
         self.assertEqual(self.daemon.hook("/hook/pre-tool", {}), {})
         self.assertEqual(self.daemon.hook("/hook/wait", {}), "")
+        for sid in ("--resume", "../s1", 7):
+            self.assertEqual(self.daemon.hook("/hook/session", {**self.body("SessionStart"), "session_id": sid}), {})
+        self.assertEqual(self.daemon.daemon.state.sessions, {})
+
+    def test_a_resumed_turn_never_holds_up_another_sessions_lease(self):
+        slow = os.path.join(self.folder.name, "claude")
+        with open(slow, "w") as out:
+            out.write("#!/bin/sh\ncat >/dev/null\nsleep 5\n")
+        os.chmod(slow, 0o755)
+        with open(os.path.join(self.daemon.home, "resume.json"), "w") as out:
+            json.dump([os.path.realpath(self.folder.name)], out)
+        closed = self.agent("closed")
+        self.daemon.hook("/hook/session", self.body("SessionEnd", "closed"))
+        self.daemon.hook("/hook/session", self.body("SessionStart", "live"), ppid=str(os.getpid()))
+        self.daemon.local("pastor_task", {"action": "claim", "task": "t_9"}, {"harness": "claude-code", "session": "live"})
+        with mock.patch.dict(os.environ, {"PASTOR_CLAUDE_BIN": slow}):
+            self.send_to(closed, "wake the closed session", wake_ms=60000)
+            self.hub.wait_for(lambda: self.hub.signals(closed).count("session_start") == 2)
+            renewed = len(self.hub.called("/v1/tasks/t_9/renew"))
+            time.sleep(3)
+        self.assertGreater(len(self.hub.called("/v1/tasks/t_9/renew")), renewed)
+
+    def test_only_a_local_program_with_the_daemon_key_gets_an_answer(self):
+        key = {"X-Pastor-Key": self.daemon.server.key}
+        local = {"Content-Type": "application/json", **key}
+        table = [("/status", None, key, 200), ("/status", None, {}, 401),
+                 ("/local/pastor_status", b"{}", {"Content-Type": "text/plain", **key}, 415),
+                 ("/local/pastor_status", b"{}", {**local, "Origin": "https://evil.example"}, 403),
+                 ("/local/pastor_status", b"{}", {**local, "Host": "evil.example:80"}, 403),
+                 ("/hook/session", b"{}", {"Content-Type": "application/json"}, 401),
+                 ("/hook/post-tool", b"{}", {"Content-Type": "application/json"}, 200),
+                 ("/hook/post-tool", b"{}", {"Content-Type": "application/json", "Origin": "null"}, 403)]
+        for path, data, headers, status in table:
+            with self.subTest(path, headers=sorted(headers)):
+                request = urllib.request.Request(self.daemon.url + path, data=data, headers=headers)
+                try:
+                    with urllib.request.urlopen(request, timeout=5) as response:
+                        self.assertEqual(response.status, status)
+                except HTTPError as exc:
+                    exc.close()
+                    self.assertEqual(exc.code, status)
 
     def test_a_hook_whose_handler_breaks_fails_open(self):
         with mock.patch.object(self.daemon.daemon.state, "due", side_effect=RuntimeError("boom")):
@@ -408,6 +452,15 @@ class HubLinkTest(DaemonCase):
             self.daemon = self.start_daemon(home=self.daemon.home)
             self.hub.wait_for(lambda: [c for c in self.hub.calls[calls:] if c["agent"] == agent
                                        and c["body"].get("signal") == "heartbeat"])
+
+    def test_a_job_the_hub_keeps_refusing_is_parked_and_the_queue_moves_on(self):
+        agent = self.agent()
+        usage = f"/v1/agents/{agent.replace('/', '%2F').replace('#', '%23')}/usage"
+        self.hub.fail[usage] = 500
+        self.daemon.hook("/hook/session", self.body("StopFailure", error="billing_error"))
+        self.daemon.hook("/hook/session", self.body("UserPromptSubmit"))
+        self.hub.wait_for(lambda: "prompt" in self.hub.signals(agent), timeout=15)
+        self.assertEqual((self.daemon.daemon.status()["parked"], len(self.hub.called(usage))), (1, hub.JOB_TRIES))
 
     def test_a_record_whose_diff_holds_a_secret_is_refused_before_it_leaves_the_laptop(self):
         self.agent()

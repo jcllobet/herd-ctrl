@@ -98,7 +98,7 @@ class WithDaemonTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.cwd = folder.name
-        self.daemon = LocalDaemon(self.hub.url, self.hub.owner_tokens["jan"], home=tempfile.mkdtemp(dir=self.cwd))
+        self.daemon = LocalDaemon(self.hub.url, self.hub.owner_tokens["jan"], home=self.cwd)
         self.addCleanup(self.daemon.close)
 
     def session(self, sid, ppid=None):

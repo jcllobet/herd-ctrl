@@ -35,7 +35,7 @@ class Reply(NamedTuple):
 
 
 def _arrive(d, req: Request, event: Optional[str]) -> Session:
-    s = d.state.session(req.harness, req.body, req.ppid)
+    s = d.state.session(req.harness, adapters.verb(req.harness, "identify")(req.body), req.ppid)
     if event:
         d.signal(s, *d.state.step(s, event))
     d.settle(s)
@@ -55,7 +55,6 @@ def pre_tool(d, req: Request) -> Reply:
 def post_tool(d, req: Request) -> Reply:
     s = _arrive(d, req, None if req.body.get("agent_id") else "tool_post")
     s.tool_ms = now_ms()
-    d.work.edited(s, req.body.get("tool_name") or "", req.body.get("tool_input") or {})
     if req.body.get("agent_id"):
         return Reply({})
     entries = d.admit(s, d.state.due(s, NOW))
@@ -63,8 +62,7 @@ def post_tool(d, req: Request) -> Reply:
         return Reply({})
     text = d.state.take(s, entries)
     log_event("delivery.boundary", agent=s.agent, messages=[e.id for e in entries])
-    return Reply({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}},
-                 (s, entries, BOUNDARY))
+    return Reply(adapters.verb(req.harness, "inject")(text), (s, entries, BOUNDARY))
 
 
 def _park(d, req: Request, via: str, seconds: float) -> Tuple[Session, List[Entry], str]:
@@ -82,7 +80,7 @@ def _park(d, req: Request, via: str, seconds: float) -> Tuple[Session, List[Entr
             admitted = d.admit(s, entries)
             if admitted:
                 log_event("wake.rewake", agent=s.agent, via=via, messages=[e.id for e in admitted])
-                return s, admitted, d.state.take(s, admitted)
+                return s, admitted, adapters.verb(req.harness, "wake")(d.state.take(s, admitted))
             time.sleep(1.0)
     finally:
         d.state.close_waiter(waiter)

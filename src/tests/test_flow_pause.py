@@ -15,30 +15,40 @@ class PauseTest(HeldCase):
         self.assertIn("Check in now", text)
         threading.Thread(target=self.hook, args=(session, "stop", "/hook/wait"), daemon=True).start()
 
+    def passing_then_limited(self, session: str):
+        self.hook(session, "stop_failure_overloaded")
+        self.hook(session, "stop_failure_usage_limit")
+
+    def reset_too_far(self, session: str):
+        info = self.fixtures["transcripts"]["stop_failure_usage_limit"][0]["apiErrorParams"]["rate_limit_info"]
+        with mock.patch.dict(info, {"resetsAt": 99999999999999999999}):
+            self.hook(session, "stop_failure_usage_limit")
+
     def test_each_way_a_held_task_stops_pauses_it_with_its_reason_and_saved_work(self):
         table = [
-            ("usage_limit", lambda s: self.hook(s, "stop_failure_usage_limit"), 1795356818000),
+            ("usage_limit", self.passing_then_limited, 1795356818000),
+            ("usage_limit", self.reset_too_far, None),
             ("rate_limit", lambda s: self.hook(s, "stop_failure_rate_limit"), None),
             ("session_closed", lambda s: self.hook(s, "session_end"), None),
             ("stopped", self.stop_twice, None),
             ("stalled", lambda s: self.hook(s, "user_prompt_submit"), None),
         ]
-        for reason, stop, resets in table:
-            with self.subTest(reason):
-                session = f"s-{reason}"
+        for row, (reason, stop, resets) in enumerate(table):
+            with self.subTest(reason, resets=resets):
+                session = f"s-{row}-{reason}"
                 with mock.patch.dict(os.environ, {"PASTOR_SLICE_S": "1" if reason == "stalled" else "900"}):
                     task = self.hold(session)
-                self.edit(session, f"{reason}.py", f"reason = {reason!r}\n")
+                self.edit(session, f"{session}.py", f"reason = {reason!r}\n")
                 stop(session)
                 paused = self.wait_for(lambda: self.task(task)["paused"])
                 self.assertEqual((paused["reason"], paused["resets_at_ms"]), (reason, resets))
                 record = self.records(task)[-1]
                 self.assertEqual((record["kind"], record["reason"], record["resets_at_ms"]), ("paused", reason, resets))
-                self.assertEqual([f["path"] for f in record["files"]], [f"{reason}.py"])
+                self.assertEqual([f["path"] for f in record["files"]], [f"{session}.py"])
                 self.assertEqual(self.on_origin(task), record["snapshot"]["commit"])
         presence = {row["handle"]: row["state"] for row in self.hub.get(
             f"/v1/presence?space={quote(SPACE)}", self.hub.frontend_tokens["jesus"])[1]}
-        self.assertEqual([state for handle, state in presence.items() if "#" in handle].count("limited"), 2)
+        self.assertEqual([state for handle, state in presence.items() if "#" in handle].count("limited"), 3)
 
 
 class LeaseTest(HeldCase):
@@ -46,8 +56,9 @@ class LeaseTest(HeldCase):
 
     def test_the_daemon_renews_the_lease_while_the_session_lives_and_it_lapses_once_the_session_is_gone(self):
         session = subprocess.Popen(["sleep", "60"])
-        self.addCleanup(session.kill)
+        self.addCleanup(lambda: (session.kill(), session.wait()))
         task = self.hold("s-lease", ppid=session.pid)
+        self.edit("s-lease", "lease.py", "lease = 1\n", session.pid)
         time.sleep(5)
         watch_tick(self.hub.db)
         self.assertEqual(self.task(task)["state"], "working")
@@ -56,3 +67,4 @@ class LeaseTest(HeldCase):
         time.sleep(4)
         watch_tick(self.hub.db)
         self.assertEqual(self.task(task)["paused"]["reason"], "lease_lapsed")
+        self.assertEqual(self.records(task)[-1]["snapshot"]["commit"], self.on_origin(task))

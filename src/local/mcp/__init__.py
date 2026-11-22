@@ -8,6 +8,7 @@ from urllib.error import HTTPError, URLError
 
 from contract import SCHEMAS, parse
 from contract.platform import PastorError, load_config
+from local.daemon import KEY_HEADER, key_file, read_key
 
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_DAEMON = "http://127.0.0.1:8788"
@@ -44,9 +45,9 @@ def _daemon_url(explicit: Optional[str]) -> str:
         return DEFAULT_DAEMON
 
 
-def _post(url: str, body: dict, timeout: float = 30.0) -> Tuple[int, Any]:
+def _post(url: str, body: dict, key: str, timeout: float = 30.0) -> Tuple[int, Any]:
     request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", KEY_HEADER: key})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, json.loads(response.read() or b"null")
@@ -64,8 +65,8 @@ def _text(payload: Any, error: bool) -> dict:
 
 
 class Server:
-    def __init__(self, daemon: str, caller: dict):
-        self.daemon, self.caller = daemon, caller
+    def __init__(self, daemon: str, caller: dict, key: str):
+        self.daemon, self.caller, self.key = daemon, caller, key
 
     def call_tool(self, name: str, arguments: Any) -> dict:
         if name not in TOOL_NAMES:
@@ -75,7 +76,8 @@ class Server:
         except PastorError as exc:
             return _text(exc.as_dict(), True)
         try:
-            status, body = _post(f"{self.daemon}/local/{name}", {"caller": self.caller, "arguments": arguments or {}})
+            status, body = _post(f"{self.daemon}/local/{name}", {"caller": self.caller, "arguments": arguments or {}},
+                                 self.key)
         except (URLError, OSError, ValueError):
             return _text(OFFLINE, True)
         return _text(body, status >= 300)
@@ -104,13 +106,15 @@ def serve_stdio(argv) -> int:
     parser = argparse.ArgumentParser(prog="pastor mcp", description="Serve the pastor_* tools over stdio.")
     parser.add_argument("--daemon", help="daemon URL (PASTOR_DAEMON_URL)")
     parser.add_argument("--harness", choices=("claude-code", "codex"), default=os.environ.get("PASTOR_HARNESS") or None)
+    parser.add_argument("--key-file", default=key_file(load_config().home),
+                        help="the daemon key (PASTOR_HOME/daemon.key)")
     args = parser.parse_args(argv)
     caller = {"cwd": os.getcwd(), "pid": os.getpid()}
     if args.harness:
         caller["harness"] = args.harness
     if os.environ.get("PASTOR_SESSION"):
         caller["session"] = os.environ["PASTOR_SESSION"]
-    server = Server(_daemon_url(args.daemon), caller)
+    server = Server(_daemon_url(args.daemon), caller, read_key(args.key_file))
     while True:
         line = sys.stdin.readline()
         if not line:
