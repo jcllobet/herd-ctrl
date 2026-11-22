@@ -1,7 +1,6 @@
 import json
-import threading
 import traceback
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 from contract import SCHEMAS, parse
 from hub import board, delivery, network, registry
@@ -30,9 +29,6 @@ def tool_list() -> List[dict]:
 
 
 TOOLS = tool_list()
-
-_claims: Dict[Tuple[str, str, str], str] = {}
-_claims_lock = threading.Lock()
 
 
 
@@ -105,25 +101,25 @@ def _task(ctx, routes, args: dict) -> Any:
         raise PastorError("invalid_input", f"$.task: {action} names a task", "Pass task, the id from task.ready.")
     if action in ("show", "records"):
         return _route(ctx, routes, "/v1/tasks/{id}" + ("/records" if action == "records" else ""), None, "GET", id=name)
-    key = (ctx.db.path, caller.agent, name)
     if action in ("claim", "resume"):
         held = _route(ctx, routes, f"/v1/tasks/{{id}}/{action}", {}, id=name)
-        with _claims_lock:
-            _claims[key] = held["claim"]
+        with transaction(ctx.db) as tx:
+            tx.execute("INSERT OR REPLACE INTO tool_claims(agent, task, claim) VALUES (?, ?, ?)",
+                       (caller.agent, name, held["claim"]))
         return {k: v for k, v in held.items() if k != "claim"}
-    with _claims_lock:
-        claim = _claims.get(key)
-    if claim is None:
+    with transaction(ctx.db) as tx:
+        kept = tx.execute("SELECT claim FROM tool_claims WHERE agent = ? AND task = ?", (caller.agent, name)).fetchone()
+    if kept is None:
         raise PastorError("claim_lost", f"{caller.agent} holds no claim on task {name}",
                           "Claim it first with pastor_task(action=\"claim\", task=...).")
     if action == "renew":
-        return _route(ctx, routes, "/v1/tasks/{id}/renew", {"claim": claim}, id=name)
-    body = {"claim": claim, **({"record": args["record"]} if args.get("record") is not None else {}),
+        return _route(ctx, routes, "/v1/tasks/{id}/renew", {"claim": kept["claim"]}, id=name)
+    body = {"claim": kept["claim"], **({"record": args["record"]} if args.get("record") is not None else {}),
             **({"result": args["text"]} if action == "complete" and args.get("text") else {})}
     answer = _route(ctx, routes, "/v1/tasks/{id}/records", body, id=name)
     if answer["task"]["state"] == "completed":
-        with _claims_lock:
-            _claims.pop(key, None)
+        with transaction(ctx.db) as tx:
+            tx.execute("DELETE FROM tool_claims WHERE agent = ? AND task = ?", (caller.agent, name))
     return answer
 
 

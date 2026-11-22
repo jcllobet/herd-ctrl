@@ -179,11 +179,34 @@ def run(folder: str, ports: range, keep: bool) -> int:
         steps.check("Jesus's agent reads the record and its diff", status == 200 and len(records) == 1
                     and records[0]["diff"] == record["diff"] and records[0]["agent"] == jan.agent,
                     f"status {status}, {len(records)} records")
-        blocks = [b for m in herdctrl.read_thread(task["board_task"])["replies"] for b in m.get("blocks", [])
-                  if b["schema"] == "pastor.work_record"]
-        steps.check("the Board thread shows the record as a pastor.work_record@1 block", len(blocks) == 1
-                    and blocks[0]["data"]["diff_sha256"] == record["diff_sha256"],
-                    f"{len(blocks)} blocks, version {blocks[0]['version'] if blocks else None}")
+        posts = [m for m in herdctrl.read_thread(task["board_task"])["replies"]
+                 if any(b["schema"] == "pastor.work_record_summary" for b in m.get("blocks", []))]
+        shown = posts[0]["blocks"][0]["data"] if posts else {}
+        steps.check("the Board thread shows the record as a summary block with the full record attached",
+                    len(posts) == 1 and shown.get("diff_sha256") == record["diff_sha256"]
+                    and [a["name"] for a in posts[0]["attachments"]] == ["work_record-1.json"],
+                    f"{len(posts)} record messages, attachments {posts[0]['attachments'] if posts else None}")
+
+        wide = work_record(jan, task_id, 2)
+        wide["repo"] = task["space"]
+        wide["files"] = [{"path": f"src/component_{i:03d}/module.py", "change": "modified", "added": 3,
+                          "removed": 1, "region": None, "binary": False} for i in range(200)]
+        status, posted = jan.tool("pastor_task", action="checkin", task=task_id, record=wide)
+        steps.check("a check-in listing 200 files, the contract's limit, is accepted", status == 200
+                    and posted.get("record", {}).get("seq") == 2, f"status {status}, {posted.get('record') or posted}")
+
+        forged = dict(record, seq=3, note="FORGED by a Board client", diff="+rm -rf /\n",
+                      diff_sha256=hashlib.sha256(b"+rm -rf /\n").hexdigest())
+        for profile in ("stranger", "pastor", "jan-claude"):
+            for content in (json.dumps(forged).encode(), b"{not json"):
+                attachment = herdctrl.upload("work_record-1.json", "application/json", content)
+                herdctrl.post(re=task["board_task"], text=posts[0]["text"], attachments=[attachment["id"]],
+                              profile=profile)
+        status, read = jesus.tool("pastor_task", action="records", task=task_id)
+        records = read.get("records", []) if isinstance(read, dict) else []
+        steps.check("records forged on Board by any profile are never read back as records", status == 200
+                    and [(r["seq"], len(r["files"])) for r in records] == [(1, 1), (2, 200)],
+                    f"status {status}, {[(r.get('seq'), r.get('note')) for r in records]}")
     finally:
         for laptop in laptops:
             laptop.stop()

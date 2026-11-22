@@ -131,8 +131,8 @@ class FakeHub:
                                  if any(r.get("id") == agent for r in m["to"])]}
         if path == "/v1/threads/show" and body.get("thread") in self.threads:
             return self.threads[body["thread"]]
-        if path == "/v1/tasks/claim":
-            return {"part": body["part"], "epoch": 1, "claim": "clm-secret", "deadline_ms": now_ms() + 60_000}
+        if path.startswith("/v1/tasks/") and path.endswith("/claim"):
+            return {"task": {"id": path.split("/")[3], "state": "working"}, "claim": "clm-secret", "epoch": 1}
         return {"ok": True}
 
 

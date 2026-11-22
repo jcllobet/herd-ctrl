@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest import mock
 
 from hub.board import chart, follow_step
-from hub.db import transaction
 from hub.watcher import watch_tick
 from contract.platform import now_ms
 from tests.task_support import CHANNEL, JAN, JESUS, SPACE, TaskHubCase, record
@@ -43,8 +42,7 @@ class ClaimTest(TaskHubCase):
         follow_step(self.hub.db)
         root = self.board.create_task(channel=CHANNEL, text="Fix CSV quoting", profile="herdctrl")
         follow_step(self.hub.db)
-        with transaction(self.hub.db, write=False) as tx:
-            task = tx.execute("SELECT id FROM tasks WHERE board_task = ?", (root["id"],)).fetchone()["id"]
+        task = self.board.message(root["id"])["labels"]["pastor.task"]
         shown = self.get(f"/v1/tasks/{task}", self.tokens[JAN])
         self.assertEqual((shown["state"], shown["title"], shown["space"]), ("ready", "Fix CSV quoting", SPACE))
 
@@ -107,10 +105,15 @@ class WatcherTest(TaskHubCase):
         held = self.claimed()
         watch_tick(self.hub.db, now=now_ms() + 10 * 60 * 1000)
         watch_tick(self.hub.db, now=now_ms() + 3 * 60 * 60 * 1000)
-        self.assertEqual(self.get(f"/v1/tasks/{held['task']}", self.tokens[JAN])["state"], "ready")
+        task = self.get(f"/v1/tasks/{held['task']}", self.tokens[JAN])
+        self.assertEqual(task["state"], "ready")
         self.assertEqual(self.board.message(held["board_task"])["task"]["state"], "ready")
         again = self.ok(f"/v1/tasks/{held['task']}/claim", {}, self.tokens[JAN])
         self.assertEqual(again["task"]["controller"], JAN)
+        self.ok(f"/v1/tasks/{held['task']}/records", {"claim": again["claim"], "record": record(
+            held["task"], task["record_seq"] + 1, JAN)}, self.tokens[JAN])
+        records = self.get(f"/v1/tasks/{held['task']}/records", self.tokens[JESUS])["records"]
+        self.assertEqual([(r["seq"], r["agent"]) for r in records], [(1, JESUS), (2, JAN)])
 
     def test_removing_the_controllers_owner_pauses_the_task(self):
         held = self.claimed(JAN)

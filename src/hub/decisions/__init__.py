@@ -214,7 +214,7 @@ def _parse_act(caller, envelope: Envelope) -> Act:
         raise PastorError("invalid_input", "$.thread: a decision act names its thread", "Use the thread id of the decision.")
     if envelope["act"] not in DECISION_ACTS:
         raise PastorError("act_not_allowed", f"{envelope['act']} is not a decision act",
-                          "Send say, ask and answer with /v1/send, and task part acts with /v1/tasks/act.")
+                          "Send say, ask and answer with /v1/send.")
     plan, mode, step = None, None, None
     for i, item in enumerate(envelope.get("data", [])):
         value, where = item["value"], f"$.data[{i}].value"

@@ -31,11 +31,12 @@ def run(port: int, seconds: float, rate: float) -> int:
         db.board = Board.from_token_file(real.url, real.token_file)
         poster = Board.from_token_file(real.url, real.token_file)
         with transaction(db) as tx:
+            tokens = {}
             for login, agent in (("jesus", JESUS), ("jan", JAN)):
                 registry.register_agent(tx, {"agent": login, "owner": login, "kind": "human"}, "owner")
                 network.found(tx, login)
-                registry.register_agent(tx, {"agent": agent, "owner": login, "space": SPACE,
-                                             "kind": "local_harness"}, "agent")
+                tokens[agent] = registry.register_agent(tx, {"agent": agent, "owner": login, "space": SPACE,
+                                                             "kind": "local_harness"}, "agent")
             thread = delivery.open_thread(tx, space=SPACE, app="chat", topic="perf", opened_by=JESUS,
                                           parties=[JESUS, JAN])
             registry.board_profile(tx, JAN)
@@ -46,6 +47,18 @@ def run(port: int, seconds: float, rate: float) -> int:
         stop = threading.Event()
         loop = threading.Thread(target=follower.follow, args=(db, stop, 5.0), daemon=True)
         loop.start()
+        read = {}
+
+        def read_inbox():
+            after = 0
+            while not stop.wait(0.05):
+                with transaction(db) as tx:
+                    for entry in delivery.inbox(tx, registry.authenticate(tx, tokens[JESUS]), after_seq=after):
+                        read.setdefault(entry["id"][len("b_"):], now_ms())
+                        after = max(after, entry["seq"])
+
+        reader = threading.Thread(target=read_inbox, daemon=True)
+        reader.start()
         posted = {}
         every = 1.0 / rate
         began = time.monotonic()
@@ -66,19 +79,27 @@ def run(port: int, seconds: float, rate: float) -> int:
                 stored = {row["board_id"]: row["sent_ms"] for row in tx.execute(
                     "SELECT board_id, sent_ms FROM messages WHERE board_id IS NOT NULL")}
             time.sleep(0.2)
+        while time.monotonic() < deadline and len(read) < len(posted):
+            time.sleep(0.2)
         stop.set()
         loop.join(timeout=10)
+        reader.join(timeout=10)
         with transaction(db, write=False) as tx:
             receipts = tx.execute("SELECT count(*) FROM receipts r JOIN messages m ON m.id = r.message "
                                   "WHERE m.board_id IS NOT NULL").fetchone()[0]
         lags = [stored[i] - at for i, at in posted.items() if i in stored]
+        inbox = [read[i] - at for i, at in posted.items() if i in read]
         missing = len(posted) - len(lags)
         p50, p95, worst = (percentile(lags, 0.5), percentile(lags, 0.95), max(lags)) if lags else (0, 0, 0)
+        i50, i95, iworst = (percentile(inbox, 0.5), percentile(inbox, 0.95), max(inbox)) if inbox else (0, 0, 0)
         print(f"posted {len(posted)} messages in {took:.0f} s ({len(posted) / took:.1f}/s); followed {len(lags)}, "
-              f"missing {missing}, receipts {receipts}")
-        print(f"follower lag ms: p50 {p50}, p95 {p95}, max {worst}")
-        ok = missing == 0 and p95 < 1000 and receipts == len(lags)
-        print(f"{'PASS' if ok else 'FAIL'} follower lag p95 under 1 s at {rate:g} messages a second for {seconds:g} s")
+              f"missing {missing}, receipts {receipts}, read from the inbox {len(inbox)}")
+        print(f"Board post to stored in the hub, ms: p50 {p50}, p95 {p95}, max {worst}")
+        print(f"Board post to read from the recipient's inbox (polled every 50 ms), ms: p50 {i50}, p95 {i95}, "
+              f"max {iworst}")
+        ok = missing == 0 and len(inbox) == len(posted) and p95 < 1000 and i95 < 1000 and receipts == len(lags)
+        print(f"{'PASS' if ok else 'FAIL'} follower lag and inbox lag p95 under 1 s at {rate:g} messages a second "
+              f"for {seconds:g} s")
         return 0 if ok else 1
 
 

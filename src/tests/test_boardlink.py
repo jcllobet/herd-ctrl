@@ -1,4 +1,6 @@
+import os
 import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -194,6 +196,20 @@ class FakeBoardContract(BoardContract, unittest.TestCase):
     def setUp(self):
         self.board.page_size = Board.page_size
         super().setUp()
+
+    def test_a_token_rotated_in_its_file_is_read_again_when_board_answers_unauthorized(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = os.path.join(folder.name, "board-token")
+        with open(path, "w") as out:
+            out.write(self.fake.token)
+        linked = Board.from_token_file(self.fake.url, path)
+        before = self.fake.token
+        self.addCleanup(setattr, self.fake, "token", before)
+        self.fake.token = "rotated-" + before
+        with open(path, "w") as out:
+            out.write(self.fake.token)
+        self.assertEqual(linked.me()["principal"], Board(self.fake.url, self.fake.token).me()["principal"])
 
     def test_lease_expiry_fake_clock(self):
         task = self.board.create_task(channel=self.channel, text="slow worker")

@@ -370,6 +370,29 @@ class HubLinkTest(DaemonCase):
         self.assertNotIn("hunter2", text)
         self.assertIn("VERIFY-1", text)
 
+    def test_a_task_claim_survives_a_daemon_restart_and_never_reaches_the_agent(self):
+        self.agent()
+        caller = {"harness": "claude-code", "session": "s1"}
+        status, held = self.daemon.local("pastor_task", {"action": "claim", "task": "t_9"}, caller)
+        self.assertEqual((status, "claim" in held), (200, False))
+        self.daemon.close()
+        self.daemon = self.start_daemon(home=self.daemon.home)
+        self.post_tool()
+        status, _ = self.daemon.local("pastor_task", {"action": "renew", "task": "t_9"}, caller)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.hub.called("/v1/tasks/t_9/renew")[-1]["body"]["claim"], "clm-secret")
+
+    def test_a_record_whose_diff_holds_a_secret_is_refused_before_it_leaves_the_laptop(self):
+        self.agent()
+        caller = {"harness": "claude-code", "session": "s1"}
+        self.daemon.local("pastor_task", {"action": "claim", "task": "t_9"}, caller)
+        diff = "+++ b/settings.py\n+API_KEY = 'sk-ant-api03-0123456789abcdefghij'\n"
+        status, answer = self.daemon.local("pastor_task", {"action": "checkin", "task": "t_9", "record": {
+            "diff": diff, "withheld": []}}, caller)
+        self.assertEqual((status, answer.get("error")), (400, "invalid_input"))
+        self.assertIn("withheld", answer["hint"])
+        self.assertEqual(self.hub.called("/v1/tasks/t_9/records"), [])
+
 
 class SeamTest(DaemonCase):
     def test_the_negotiator_answers_a_decision_as_the_party_session(self):

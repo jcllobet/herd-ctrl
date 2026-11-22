@@ -3,10 +3,10 @@ import hmac
 import json
 import os
 import secrets
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import boardlink
-from contract import BLOCK_SCHEMA, SCHEMAS, check_work_record, diff_sha256
+from contract import BLOCK_SCHEMA, SCHEMAS, check_work_record, diff_sha256, summary
 from contract.platform import PastorError, log_event, now_ms
 from hub import delivery, network, registry
 from hub.board import chart
@@ -229,50 +229,46 @@ def _board_schema(tx) -> None:
     database = tx.database
     if database.board_schema_ready:
         return
-    definition = {k: v for k, v in SCHEMAS["work_record@1"].items() if k != "$id"}
+    definition = {k: v for k, v in SCHEMAS[BLOCK_SCHEMA.split(".", 1)[1]].items() if k != "$id"}
     name, version = BLOCK_SCHEMA.rsplit("@", 1)
     delivery.call(tx, "register_schema", name, int(version), definition)
     database.board_schema_ready = True
 
 
-def _summary(record: dict) -> str:
-    added = sum(f["added"] for f in record["files"])
-    removed = sum(f["removed"] for f in record["files"])
-    note = (record["note"].strip().splitlines() or [""])[0][:300]
-    return (f"Work record {record['seq']} ({record['kind']}) by {record['agent']}: {len(record['files'])} files, "
-            f"+{added} -{removed}. {note}").strip()
+def _board_text(shown: dict) -> str:
+    note = (shown["note"].strip().splitlines() or [""])[0][:300]
+    head = (f"Work record {shown['seq']} ({shown['kind']}) by {shown['agent']}: {shown['files_total']} files, "
+            f"+{shown['added']} -{shown['removed']}. {note}").strip()
+    return head + "\n\n" + boardlink.block(BLOCK_SCHEMA, shown)
 
 
-def _board_text(record: dict) -> str:
-    return _summary(record) + "\n\n" + boardlink.block(BLOCK_SCHEMA, record)
+def _fitted(record: dict, attachment: str) -> str:
+    shown = summary(record, attachment)
+    while len(_board_text(shown)) > BOARD_TEXT and shown["files"]:
+        shown["files"].pop()
+    if len(_board_text(shown)) > BOARD_TEXT:
+        shown.update(note="", note_cut=True)
+    return _board_text(shown)
 
 
-def _fit(record: dict) -> dict:
-    if len(_board_text(record)) <= BOARD_TEXT:
-        return record
-    shown = {**record, "diff": "", "diff_truncated": True}
-    keep = BOARD_TEXT - len(_board_text(shown))
-    while keep > 0:
-        cut = {**shown, "diff": record["diff"][:keep]}
-        over = len(_board_text(cut)) - BOARD_TEXT
-        if over <= 0:
-            return cut
-        keep -= over
-    return shown
-
-
-def _post_record(tx, row, record: dict, author: str) -> dict:
+def _post_record(tx, row, record: dict, author: str) -> Tuple[dict, dict]:
     _board_schema(tx)
-    shown = _fit(record)
-    attachments = None
-    if shown is not record:
-        attachment = delivery.call(tx, "upload", f"work_record-{record['seq']}.json", "application/json",
-                                   json.dumps(record, ensure_ascii=False).encode())
-        attachments = [attachment["id"]]
-    thread = delivery.thread_view(tx, row["id"])
-    posted = delivery.call(tx, "post", re=thread["board_root"], text=_board_text(shown), attachments=attachments,
-                           id=f"wr-{row['id']}-{record['seq']}", labels={"pastor.task": row["id"]},
+    content = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
+    name = f"work_record-{record['seq']}.json"
+    uploaded = delivery.call(tx, "upload", name, "application/json", content)
+    key = hashlib.sha256(f"{row['id']}|{record['seq']}|{row['claim_hash']}".encode()).hexdigest()[:32]
+    posted = delivery.call(tx, "post", re=delivery.thread_view(tx, row["id"])["board_root"],
+                           text=_fitted(record, name), attachments=[uploaded["id"]],
+                           id=f"wr-{row['id']}-{record['seq']}-{key}", labels={"pastor.task": row["id"]},
                            profile=registry.board_profile(tx, author))
+    landed = posted["attachments"][0]["id"]
+    if landed != uploaded["id"]:
+        content = delivery.call(tx, "attachment", landed)
+        record = json.loads(content)
+        log_event("record.landed_earlier", task=row["id"], seq=record["seq"], board_message=posted["id"])
+    tx.execute("INSERT INTO work_records(task, seq, kind, agent, board_message, attachment, sha256, posted_ms) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (row["id"], record["seq"], record["kind"], record["agent"],
+                                                   posted["id"], landed, hashlib.sha256(content).hexdigest(), now_ms()))
     tx.execute("UPDATE tasks SET record_seq = ?, snapshot_commit = coalesce(?, snapshot_commit), updated_ms = ? "
                "WHERE id = ?", (record["seq"], (record.get("snapshot") or {}).get("commit"), now_ms(), row["id"]))
     append(tx, space=row["space"], type="record.posted", actor=author, thread=row["id"],
@@ -280,7 +276,7 @@ def _post_record(tx, row, record: dict, author: str) -> dict:
                  "snapshot": record.get("snapshot")})
     log_event("record.posted", task=row["id"], seq=record["seq"], kind=record["kind"], board_message=posted["id"])
     log_event("record.indexed", task=row["id"], seq=record["seq"])
-    return {"seq": record["seq"], "kind": record["kind"], "board_message": posted["id"]}
+    return record, {"seq": record["seq"], "kind": record["kind"], "board_message": posted["id"]}
 
 
 def _check_record(row, caller, record) -> dict:
@@ -300,10 +296,23 @@ def post_record(tx, caller, task: str, claim: str, record, result: Optional[str]
                           "Send {\"claim\", \"record\"} with a pastor.work_record@1 record.")
     row = _held(tx, caller, task, claim)
     record = _check_record(row, caller, record)
-    event = RECORD_MOVES.get(record["kind"])
-    if event is None:
+    if record["kind"] not in RECORD_MOVES:
         raise NotImplementedError(f"{record['kind']} records come with handoff and late work in phase 6")
-    posted = _post_record(tx, row, record, caller.agent)
+    try:
+        return _apply_record(tx, caller, row, record, result)
+    except PastorError as exc:
+        if exc.code != "board_unavailable":
+            raise
+        raise PastorError("board_unavailable", exc.message,
+                          "Nothing was saved and your claim stands. Keep this record, renew the lease with "
+                          "POST /v1/tasks/{id}/renew, which works while Board is down, and send the same request "
+                          "again.") from None
+
+
+def _apply_record(tx, caller, row, record: dict, result: Optional[str]) -> dict:
+    task = row["id"]
+    record, posted = _post_record(tx, row, record, caller.agent)
+    event = RECORD_MOVES[record["kind"]]
     row = _row(tx, task)
     now = now_ms()
     if event == "CHECKIN":
@@ -321,14 +330,6 @@ def post_record(tx, caller, task: str, claim: str, record, result: Optional[str]
 def _stop(tx, row, event: str, actor: str, reason: str, resets_at_ms: Optional[int] = None):
     return _move(tx, row, event, actor, paused_by=row["controller"], paused_reason=reason, resets_at_ms=resets_at_ms,
                  park_deadline_ms=now_ms() + park_ms())
-
-
-def pause(tx, caller, task: str, body: dict) -> dict:
-    row = _held(tx, caller, task, body["claim"])
-    if row["record_seq"] < 1 or body["record_seq"] != row["record_seq"]:
-        raise PastorError("record_required", f"a pause names the task's latest work record, {row['record_seq']}",
-                          "Post the paused record with POST /v1/tasks/{id}/records, or name its seq here.")
-    return {"task": view(_stop(tx, row, "PAUSE", caller.agent, body["reason"], body.get("resets_at_ms")))}
 
 
 def resume(tx, caller, task: str) -> dict:
@@ -431,16 +432,12 @@ def records(tx, caller, task: str) -> List[dict]:
     row = _row(tx, task)
     _check_reader(tx, caller, row)
     found = []
-    thread = delivery.call(tx, "read_thread", delivery.thread_view(tx, task)["board_root"])
-    for message in thread["replies"]:
-        for block in boardlink.blocks_of(message):
-            if f"{block['schema']}@{block['version']}" != BLOCK_SCHEMA:
-                continue
-            record = block["data"]
-            for attachment in message.get("attachments") or []:
-                if attachment.get("name") == f"work_record-{record.get('seq')}.json":
-                    record = json.loads(delivery.call(tx, "attachment", attachment["id"]))
-            found.append(record)
+    for indexed in tx.execute("SELECT seq, attachment, sha256 FROM work_records WHERE task = ? ORDER BY seq", (task,)):
+        content = delivery.call(tx, "attachment", indexed["attachment"])
+        if hashlib.sha256(content).hexdigest() != indexed["sha256"]:
+            raise PastorError("board_refused", f"Board returned work record {indexed['seq']} of task {task} changed",
+                              "Board attachments never change; check the Board server's storage.")
+        found.append(json.loads(content))
     return found
 
 

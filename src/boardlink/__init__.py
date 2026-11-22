@@ -36,6 +36,15 @@ def blocks_of(message: Dict[str, Any]) -> List[Dict[str, Any]]:
     return message["blocks"]
 
 
+def _read_token(path: str) -> str:
+    content = Path(path).read_text(encoding="utf-8").strip()
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        parsed = content
+    return parsed["token"] if isinstance(parsed, dict) else str(parsed)
+
+
 def _drop_none(body: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in body.items() if value is not None}
 
@@ -43,21 +52,29 @@ def _drop_none(body: Dict[str, Any]) -> Dict[str, Any]:
 class Board:
     page_size = 500
 
-    def __init__(self, url: str, token: str, timeout: float = 10.0):
+    def __init__(self, url: str, token: str, timeout: float = 10.0, token_file: Optional[str] = None):
         self.url = url.rstrip("/")
         self._token = token
+        self._token_file = token_file
         self.timeout = timeout
 
     @classmethod
     def from_token_file(cls, url: str, path: str) -> "Board":
-        content = Path(path).read_text(encoding="utf-8").strip()
-        try:
-            parsed = json.loads(content)
-        except ValueError:
-            parsed = content
-        return cls(url, parsed["token"] if isinstance(parsed, dict) else str(parsed))
+        return cls(url, _read_token(path), token_file=path)
 
-    def _call(self, method: str, path: str, body: Any = None, query: Optional[Dict[str, Any]] = None,
+    def _call(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return self._send(*args, **kwargs)
+        except BoardError as exc:
+            if exc.status != 401 or self._token_file is None:
+                raise
+            fresh = _read_token(self._token_file)
+            if fresh == self._token:
+                raise
+            self._token = fresh
+            return self._send(*args, **kwargs)
+
+    def _send(self, method: str, path: str, body: Any = None, query: Optional[Dict[str, Any]] = None,
               profile: Optional[str] = None, raw: Optional[bytes] = None,
               headers: Optional[Dict[str, str]] = None, timeout: Optional[float] = None,
               binary: bool = False) -> Any:
@@ -118,7 +135,10 @@ class Board:
         root = self._call("GET", "/messages/" + urllib.parse.quote(id, safe=""), query={"limit": 1})["message"]
         if root["id"] == id:
             return root
-        return next(reply for reply in self.read_thread(root["id"])["replies"] if reply["id"] == id)
+        found = [reply for reply in self.read_thread(root["id"])["replies"] if reply["id"] == id]
+        if not found:
+            raise BoardError("message_not_found", 404, "no message %s in the thread of %s" % (id, root["id"]))
+        return found[0]
 
     def events(self, after: Optional[str] = None, wait: float = 0, **filters: Any) -> Tuple[List[Dict[str, Any]], str]:
         query = {"after": after, "wait": wait or None, **filters}

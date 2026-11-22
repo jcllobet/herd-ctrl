@@ -53,6 +53,7 @@ class State:
         self.cursor: Optional[str] = saved.get("cursor")
         self.threads: Dict[str, Dict[str, str]] = saved.get("threads", {})
         self.decisions: Dict[str, dict] = saved.get("decisions", {})
+        self.claims: Dict[str, Dict[str, dict]] = saved.get("claims", {})
         self.inbox: Dict[str, Entry] = {}
         for item in self.store.load("inbox.json", []):
             entry = Entry(item["message"], item.get("recipient"), item.get("deliveries", 0), item.get("last_ms", 0))
@@ -66,8 +67,9 @@ class State:
         with self.lock:
             s = self.sessions.get(key)
             if s is None:
-                s = self.sessions[key] = Session(key=key, agent=agent_id(self.owner, harness, sid), owner=self.owner,
-                                                 harness=harness, session_id=sid)
+                agent = agent_id(self.owner, harness, sid)
+                s = self.sessions[key] = Session(key=key, agent=agent, owner=self.owner, harness=harness,
+                                                 session_id=sid, claims=self.claims.setdefault(agent, {}))
             if hook.get("cwd"):
                 s.cwd = hook["cwd"]
             path = hook.get("transcript_path")
@@ -82,7 +84,8 @@ class State:
         with self.lock:
             s = self.sessions.get("cli")
             if s is None:
-                s = self.sessions["cli"] = Session(key="cli", agent=f"{self.owner}/cli", owner=self.owner, harness=None)
+                s = self.sessions["cli"] = Session(key="cli", agent=f"{self.owner}/cli", owner=self.owner, harness=None,
+                                                   claims=self.claims.setdefault(f"{self.owner}/cli", {}))
             s.cwd, s.seen_ms, s.activity = cwd, now_ms(), "idle"
             return s
 
@@ -244,6 +247,14 @@ class State:
                 self.decisions[data["decision"]]["phase"] = PHASE_AFTER[kind]
             self._dirty.set()
 
+    def keep_claim(self, s: Session, task: str, held: Optional[dict]) -> None:
+        with self.lock:
+            if held is None:
+                s.claims.pop(task, None)
+            else:
+                s.claims[task] = held
+            self._dirty.set()
+
     def set_cursor(self, cursor: str) -> None:
         with self.lock:
             self.cursor = cursor
@@ -255,7 +266,8 @@ class State:
         with self.lock:
             self._dirty.clear()
             inbox = [{"key": key, **e.as_json()} for key, e in self.inbox.items()]
-            saved = {"cursor": self.cursor, "threads": self.threads, "decisions": self.decisions}
+            saved = {"cursor": self.cursor, "threads": self.threads, "decisions": self.decisions,
+                     "claims": {agent: held for agent, held in self.claims.items() if held}}
             saved = json.loads(json.dumps(saved))
         self.store.save("inbox.json", inbox)
         self.store.save("state.json", saved)

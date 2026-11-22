@@ -3,7 +3,6 @@ import json
 from hub import decisions, reports
 from hub.db import transaction
 from hub.registry import record_signal
-from contract.platform import PastorError
 from tests.test_decisions import JAN, JESUS, HubCase, plan
 
 STEPS = ((JESUS, "add an optional reason to refund() options"), (JAN, "switch the nine callers to the options"))
@@ -63,23 +62,6 @@ class ReportsTest(ReportCase):
         first = next(r for r in self.delivered(thread) if r["owner"] == "jan")
         self.assertEqual(again, first)
         self.assertEqual(len(self.delivered(thread)), 2)
-
-    def test_a_task_plan_is_reported_by_tasks_and_names_the_task(self):
-        thread, decision = self.table.open(app="task")
-        self.agreed(thread, steps=STEPS)
-        self.recorded(thread)
-        self.assertEqual(self.delivered(thread), [])
-        with transaction(self.hub.db) as tx:
-            record = decisions.record_of(tx, decision["id"])
-            for owner in ("jesus", "jan"):
-                reports.report_for(tx, record=record, thread=thread, owner=owner, kind="plan")
-        got = self.delivered(thread)
-        self.assertEqual([(r["owner"], r["task"], r["record"], "decision" in r) for r in got],
-                         [("jesus", thread, record["id"], False), ("jan", thread, record["id"], False)])
-        self.assertTrue(got[0]["text"].startswith(f'Pastor report for jesus: the task plan on "'))
-        with self.assertRaises(PastorError) as refused, transaction(self.hub.db) as tx:
-            reports.report_for(tx, record=record, thread=thread, owner="nobody", kind="plan")
-        self.assertEqual(refused.exception.code, "invalid_input")
 
     def test_owners_hear_an_escalation_with_a_notice_and_no_report(self):
         thread, _ = self.table.open()

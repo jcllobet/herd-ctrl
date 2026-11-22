@@ -153,7 +153,8 @@
     "check_work_record",
     "diff_sha256",
     "SCHEMA",
-    "BLOCK_SCHEMA"
+    "BLOCK_SCHEMA",
+    "summary"
    ],
    "invariants": [
     "every message and tool the hub accepts has a schema and a fixture"
@@ -1321,7 +1322,7 @@
    ],
    "trigger": "a record is written",
    "entries": [
-    "src/hub/reports/__init__.py:121"
+    "src/hub/reports/__init__.py:116"
    ],
    "mechanisms": [
     "m-veto"
@@ -2518,7 +2519,7 @@
      "component": "follower",
      "what": "pause the task: the claim ends; the hub keeps holding the Board claim under the paused controller's profile, labelled pastor.paused=<reason> (parking intents comes with file intents)",
      "event": "task.paused",
-     "at": "src/hub/board/tasks.py#pause"
+     "at": "src/hub/board/tasks.py#post_record"
     },
     {
      "section": "hub",
@@ -3668,6 +3669,31 @@
    "reconsider_when": "Never"
   },
   {
+   "id": "D57",
+   "date": "2026-11-22",
+   "about": [
+    "follower",
+    "f-task-thread"
+   ],
+   "question": "How do sends and the follower read Board's log without wedging?",
+   "decision": "One reader: /v1/send and hub notices call the follower's drain, which reads from the follower's own cursor and dispatches every event type in Board's order, saving the cursor after each event. An event the follower cannot take is parked with its error (GET /v1/board/parked) and the follower moves on; Board unreachable stops the batch so it is read again",
+   "why": "a send that read ahead only message events filed a reply's task root as a chat thread, and the follower then failed on that task forever",
+   "by": "phase 2 fixer",
+   "reconsider_when": "parked events show up in practice"
+  },
+  {
+   "id": "D58",
+   "date": "2026-11-22",
+   "about": [
+    "f-work-record"
+   ],
+   "question": "What happens to a check-in while Board is down?",
+   "decision": "503 board_unavailable with a retry instruction: nothing is saved, the claim and lease stand, renew works without Board, and the same request is sent again. A retry after a post that landed gets back that Board message, keyed by task, seq and the claim, and the hub keeps the record that landed. No outbox",
+   "why": "an outbox would also have to queue the Board task's completion, labels and claims in order, a second task store; the claim survives the outage, so a retry loses nothing",
+   "by": "phase 2 fixer",
+   "reconsider_when": "Board outages longer than a lease show up"
+  },
+  {
    "id": "D53",
    "date": "2026-11-22",
    "about": [
@@ -3694,6 +3720,59 @@
    "by": "phase 1 fix 2",
    "source": "DECISIONS.md, Phase 1 fix 2",
    "reconsider_when": "Handoff (phase 6) needs to tell lost access from removal"
+  },
+  {
+   "id": "D55",
+   "date": "2026-11-22",
+   "about": [
+    "f-work-record",
+    "follower"
+   ],
+   "question": "Which work records does the hub serve, and how does a record fit a Board message?",
+   "decision": "Only records the hub posted: it indexes each (task, seq, Board message, attachment, SHA-256) in the transaction that posts it, and GET /v1/tasks/{id}/records reads exactly those from their attachments. Each record is one Board message: a pastor.work_record_summary@1 block that always fits (counts, the first 20 files, the note's first 500 characters) and the full record attached as work_record-<seq>.json. Any record within the contract's limits (200 files, 65,536 bytes, a 32,768-byte inline diff) is accepted; one past them is 400",
+   "why": "reading every work-record block in the thread served records any Board client forged, and a malformed attachment answered 500 for everyone; cutting only the diff overflowed Board's 10,000 characters at about 100 files",
+   "by": "phase 2 fixer",
+   "supersedes": "D51",
+   "reconsider_when": "herdctrl signs each person in as their own Board principal"
+  },
+  {
+   "id": "D56",
+   "date": "2026-11-22",
+   "about": [
+    "f-work-record",
+    "f-pause"
+   ],
+   "question": "How does an agent pause a task?",
+   "decision": "With a work record of kind paused on POST /v1/tasks/{id}/records, which pauses the task. The /pause route and task_pause@1 are deleted. A check-in or completion without a record is 409 record_required",
+   "why": "a pause that may only name a paused record could never succeed, since posting that record already pauses the task",
+   "by": "phase 2 fixer",
+   "supersedes": "D49",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D57",
+   "date": "2026-11-22",
+   "about": [
+    "follower",
+    "f-task-thread"
+   ],
+   "question": "How do sends and the follower read Board's log without wedging?",
+   "decision": "One reader: /v1/send and hub notices call the follower's drain, which reads from the follower's own cursor and dispatches every event type in Board's order, saving the cursor after each event. An event the follower cannot take is parked with its error (GET /v1/board/parked) and the follower moves on; Board unreachable stops the batch so it is read again",
+   "why": "a send that read ahead only message events filed a reply's task root as a chat thread, and the follower then failed on that task forever",
+   "by": "phase 2 fixer",
+   "reconsider_when": "parked events show up in practice"
+  },
+  {
+   "id": "D58",
+   "date": "2026-11-22",
+   "about": [
+    "f-work-record"
+   ],
+   "question": "What happens to a check-in while Board is down?",
+   "decision": "503 board_unavailable with a retry instruction: nothing is saved, the claim and lease stand, renew works without Board, and the same request is sent again. A retry after a post that landed gets back that Board message, keyed by task, seq and the claim, and the hub keeps the record that landed. No outbox",
+   "why": "an outbox would also have to queue the Board task's completion, labels and claims in order, a second task store; the claim survives the outage, so a retry loses nothing",
+   "by": "phase 2 fixer",
+   "reconsider_when": "Board outages longer than a lease show up"
   }
  ],
  "build_first": [
@@ -4071,10 +4150,12 @@
    "kind": "table",
    "owner": "follower",
    "names": [
-    "board_follow"
+    "board_follow",
+    "board_parked"
    ],
    "rules": [
-    "advances only after the event's effects commit, in the same transaction"
+    "advances only after the event's effects commit, in the same transaction",
+    "an event the follower cannot take is parked with its error in board_parked and the cursor moves on; Board unreachable stops the batch, so it is read again"
    ],
    "tests": [
     "src/tests/test_follower.py"
@@ -4265,7 +4346,7 @@
     "refs/pastor/work/<task>"
    ],
    "rules": [
-    "the record is a message block in the task thread; the hub keeps only its number and snapshot commit",
+    "the record is one Board message in the task thread: a pastor.work_record_summary@1 block and the full record attached; only records the hub posted and indexed are records",
     "one writer per task: its controller's daemon; late work only as a late_work record",
     "no withheld file, secret, transcript or credential in a record or snapshot"
    ],
@@ -4279,12 +4360,14 @@
    "kind": "table",
    "owner": "follower",
    "names": [
-    "tasks"
+    "tasks",
+    "work_records"
    ],
    "rules": [
     "one row per Board task: the hub's t_ id, the Board task id, the Board claim token while held",
     "state moves only along the task chart (src/hub/board/chart.py), by a conditional update on state and epoch",
-    "a write is accepted only from the controller holding the matching claim while working or checkin"
+    "a write is accepted only from the controller holding the matching claim while working or checkin",
+    "work_records: one row per work record the hub posted (task, seq, Board message, attachment, SHA-256), written in the same transaction as the post; records are read only through it"
    ],
    "states": {
     "initial": "ready",
@@ -4342,6 +4425,21 @@
    },
    "tests": [
     "src/tests/test_flow_task_claim.py"
+   ]
+  },
+  {
+   "id": "tool-claims",
+   "name": "Claims the hub MCP holds for hosted agents",
+   "kind": "table",
+   "owner": "hub-mcp",
+   "names": [
+    "tool_claims"
+   ],
+   "rules": [
+    "one claim per agent and task, never returned to the agent; deleted when the task completes"
+   ],
+   "tests": [
+    "src/tests/test_flow_serve.py"
    ]
   },
   {

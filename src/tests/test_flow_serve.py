@@ -68,6 +68,28 @@ class ServeFlowTest(unittest.TestCase):
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.readline()
 
+    def call(self, url, path, body, token):
+        request = urllib.request.Request(url + path, data=json.dumps(body).encode(),
+                                         headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read())
+
+    def tool(self, url, token, name, **arguments):
+        answer = self.call(url, "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                         "params": {"name": name, "arguments": arguments}}, token)["result"]
+        self.assertFalse(answer["isError"], answer)
+        return json.loads(answer["content"][0]["text"])
+
+    def test_a_hosted_agents_task_claim_survives_a_hub_restart(self):
+        process, url = self.serve()
+        card = {"agent": "jesus/grok", "owner": "jesus", "space": "demo", "kind": "hosted_agent"}
+        agent = self.call(url, "/v1/agents/register", card, self.tokens()["jesus"]["owner"])["token"]
+        task = self.tool(url, agent, "pastor_task", action="create", text="Release notes for the export")["id"]
+        self.tool(url, agent, "pastor_task", action="claim", task=task)
+        self.stop(process)
+        _, url = self.serve()
+        self.assertEqual(self.tool(url, agent, "pastor_task", action="renew", task=task)["state"], "working")
+
     def test_serve_prints_its_url_first_and_writes_private_owner_tokens(self):
         _, url = self.serve()
         self.assertRegex(url, r"^http://127\.0\.0\.1:\d+$")

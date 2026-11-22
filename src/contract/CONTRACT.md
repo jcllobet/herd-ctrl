@@ -4,9 +4,9 @@ This contract is frozen at the end of build phase 0. The hub, the daemons, the a
 
 | Schema | What it is |
 |---|---|
-| `agent_card@1`, `envelope@1`, `message@1`, `receipt@1`, `thread@1`, `decision@1`, `decision_record@1`, `event@1`, `wake@1`, `work_record@1` | the wire types below. `message@1` is a stored envelope, with `space`, `thread`, `seq` and `sent_ms` set by the hub |
+| `agent_card@1`, `envelope@1`, `message@1`, `receipt@1`, `thread@1`, `decision@1`, `decision_record@1`, `event@1`, `wake@1`, `work_record@1`, `work_record_summary@1` | the wire types below. `message@1` is a stored envelope, with `space`, `thread`, `seq` and `sent_ms` set by the hub |
 | `plan@1` | the `data` value of a proposal: plan steps for a decision |
-| `signal@1`, `inbox_request@1`, `receipt_update@1`, `thread_open@1`, `thread_show@1`, `owner_action@1`, `task_create@1`, `task_take@1`, `task_renew@1`, `task_records@1`, `task_pause@1`, `task_ask@1`, `task_answer@1`, `touch@1`, `hold_request@1`, `webhook@1` | the body of each hub route, in the API table below |
+| `signal@1`, `inbox_request@1`, `receipt_update@1`, `thread_open@1`, `thread_show@1`, `owner_action@1`, `task_create@1`, `task_take@1`, `task_renew@1`, `task_records@1`, `task_ask@1`, `task_answer@1`, `touch@1`, `hold_request@1`, `webhook@1` | the body of each hub route, in the API table below |
 | `tool.pastor_send@1` and the other `tool.pastor_*@1` | the arguments of each MCP tool, with the tool's description. The local and remote MCP servers both list their tools from these |
 
 All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as in the taskboard. IDs are strings. Message and event IDs are ULIDs that sort by time, except a message another Board client posted, whose id is `b_<board id>`.
@@ -114,9 +114,11 @@ A task is a Board task in its repository's channel. The hub labels its root `pas
 
 ## Work record (`work_record@1`)
 
-Posted as a `pastor.work_record@1` block in the task thread at each check-in, pause and completion (handoff and late work come in phase 6). The block's schema is registered on Board from `schemas/work_record@1.schema.json`. Fields: `task`, `repo`, `seq` (one more than the last record), `kind`, `agent`, `harness`, `at_ms`, `reason`, `resets_at_ms`, `base`, `on_main`, `snapshot` `{ref, commit, taken_at_ms}`, `files` (at most 200, each `{path, change, added, removed, region, binary}`), `diff`, `diff_truncated`, `diff_sha256`, `withheld` (each `{path, why}`, why one of `secret`, `never_share`, `ignored`, `too_large`), `intents`, `note`, `tests`.
+Posted in the task thread at each check-in, pause and completion (handoff and late work come in phase 6), as one Board message: a `pastor.work_record_summary@1` block (`schemas/work_record_summary@1.schema.json`, registered on Board) and the full record attached as `work_record-<seq>.json`. The summary always fits in Board's 10,000 characters: who, which task, `files_total`, `added`, `removed`, the first 20 files, `withheld_total`, the first 500 characters of the note with `note_cut`, `diff_bytes`, `diff_sha256`, `diff_truncated`, and the attachment's name. The full record's fields: `task`, `repo`, `seq` (one more than the last record), `kind`, `agent`, `harness`, `at_ms`, `reason`, `resets_at_ms`, `base`, `on_main`, `snapshot` `{ref, commit, taken_at_ms}`, `files` (at most 200, each `{path, change, added, removed, region, binary}`), `diff`, `diff_truncated`, `diff_sha256`, `withheld` (each `{path, why}`, why one of `secret`, `never_share`, `ignored`, `too_large`), `intents`, `note`, `tests`.
 
-Limits, checked at the hub by `contract.records.check_work_record`: the inline diff is at most 32 KiB, the record at most 64 KiB, and `diff_sha256` is the SHA-256 of the diff unless `diff_truncated`. A Board message holds 10,000 characters, so a longer record is posted with its inline diff cut and `diff_truncated` set, and the full record attached as `work_record-<seq>.json`. `GET /v1/tasks/{id}/records` returns the full records.
+Limits, checked at the hub by `contract.records.check_work_record`: at most 200 files (and 200 withheld files and intents), the inline diff at most 32,768 bytes, the record at most 65,536 bytes as compact UTF-8 JSON, and `diff_sha256` is the SHA-256 of the diff unless `diff_truncated`. Every record within them is accepted; one past them is `400 invalid_input`. A path in `files`, `withheld` or `intents` is relative to the repository root: an absolute path or one with `..` is `400 invalid_input`.
+
+Only the hub writes work records. It keeps an index of the records it posted (task, seq, Board message, attachment, SHA-256), written in the same step as the post, and `GET /v1/tasks/{id}/records` returns exactly those, read from their attachments. A summary block or attachment any other Board client posts in the thread is a message, never a record. A post that failed halfway is safe to retry: the same claim and seq give the same Board message, and the hub keeps the record that landed.
 
 ## Event (`event@1`)
 
@@ -180,11 +182,11 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `GET /v1/tasks/{id}/records` | none | `{"records": [work_record@1]}`, oldest first | all who can read the repository |
 | `POST /v1/tasks/{id}/claim` | `task_take@1`: `{}` | `{"task", "claim", "epoch", "lease_until_ms", "slice_ends_ms"}`; `409 task_claimed` when held; 403 when the owner cannot read the repository | agent, hosted |
 | `POST /v1/tasks/{id}/renew` | `task_renew@1`: `{"claim"}` | the task | agent, hosted |
-| `POST /v1/tasks/{id}/records` | `task_records@1`: `{"claim", "record", "result"?}` | `{"task", "record": {"seq", "kind", "board_message"}}`. The record's `kind` moves the task: `checkin` starts a new slice, `completed` completes it, `paused` pauses it. Without a record: `409 record_required` | agent, hosted (the controller) |
-| `POST /v1/tasks/{id}/pause` | `task_pause@1`: `{"claim", "reason", "resets_at_ms"?, "record_seq"}` | the task, paused; `record_seq` must name the latest record | agent, hosted (the controller) |
+| `POST /v1/tasks/{id}/records` | `task_records@1`: `{"claim", "record", "result"?}` | `{"task", "record": {"seq", "kind", "board_message"}}`. The record's `kind` moves the task: `checkin` starts a new slice, `completed` completes it, `paused` pauses it. Without a record: `409 record_required`. Board unreachable: `503 board_unavailable`, nothing is saved and the claim stands, so renew and send the same request again | agent, hosted (the controller) |
 | `POST /v1/tasks/{id}/resume` | `task_take@1`: `{}` | as a claim, with a new claim | the agent that paused it |
 | `POST /v1/tasks/{id}/ask` | `task_ask@1`: `{"claim", "question"}` | the task, blocked; the owner is told | agent, hosted (the controller) |
 | `POST /v1/tasks/{id}/answer` | `task_answer@1`: `{"text"}` | the task, ready again | owner, frontend |
+| `GET /v1/board/parked` | none | `{"parked": [{"cursor", "type", "board_message", "space", "error", "parked_ms"}]}`: Board events the follower could not take, set aside so later events still arrive | owner, frontend; a parked event of a repository only for those who can read it |
 | `POST /v1/touches` | `{"file", "symbol", "kind", "base_hash", "denied"?}` | hold state for that file | agent |
 | `POST /v1/hold` | `{"files"?}` | hold state the daemon caches | agent |
 | `POST /v1/webhook` | `{"agent", "url", "secret"}` for one of the owner's hosted agents | `{"ok"}` after a signed test ping succeeds | owner |

@@ -1,9 +1,9 @@
 import threading
 import traceback
-from typing import Optional
+from typing import Optional, Tuple
 
 import boardlink
-from contract.platform import PastorError, log_event
+from contract.platform import PastorError, log_event, now_ms
 from hub import delivery, network, registry
 from hub.board import tasks
 from hub.board.tasks import (RENEW_BEFORE_MS, claim, create, due, end_slice, held_by, keep_board_claim, lapse, park,
@@ -14,6 +14,21 @@ NETWORK_CHANNEL = network.channel_of(network.SPACE)
 HANDLERS = {"message.posted": delivery.ingest, "task.created": tasks.index_board_task}
 
 
+def follow_cursor(tx) -> Optional[str]:
+    row = tx.execute("SELECT cursor FROM board_follow WHERE id = 1").fetchone()
+    return row["cursor"] if row else None
+
+
+def _park(tx, event: dict, exc: Exception) -> None:
+    message = event.get("message") or {}
+    error = f"{type(exc).__name__}: {exc}"[:500]
+    tx.execute("INSERT OR REPLACE INTO board_parked(cursor, type, board_message, channel, error, parked_ms) "
+               "VALUES (?, ?, ?, ?, ?, ?)", (event["cursor"], event["type"], message.get("id"), message.get("channel"),
+                                             error, now_ms()))
+    log_event("board.event_parked", cursor=event["cursor"], type=event["type"], board_message=message.get("id"),
+              error=error)
+
+
 def dispatch(tx, event: dict) -> None:
     handler = HANDLERS.get(event.get("type"))
     if handler is None:
@@ -21,33 +36,51 @@ def dispatch(tx, event: dict) -> None:
     tx.execute("SAVEPOINT board_event")
     try:
         handler(tx, event)
-    except PastorError as exc:
+    except Exception as exc:
+        if isinstance(exc, PastorError) and exc.code == "board_unavailable":
+            raise
         tx.execute("ROLLBACK TO board_event")
-        log_event("board.event_failed", cursor=event.get("cursor"), type=event.get("type"), error=exc.code,
-                  message=exc.message)
+        _park(tx, event, exc)
     tx.execute("RELEASE board_event")
+
+
+def drain(tx, until: Optional[str] = None, page: Optional[Tuple[str, list, str]] = None) -> int:
+    after, taken = follow_cursor(tx), 0
+    while after is not None and (until is None or until in tx.board_pending):
+        events, cursor = page[1:] if page and page[0] == after else delivery.call(tx, "events", after=after)
+        page = None
+        for event in events:
+            tx.execute("UPDATE board_follow SET cursor = ? WHERE id = 1", (event["cursor"],))
+            dispatch(tx, event)
+            taken += 1
+            if follow_cursor(tx) != event["cursor"] or (until is not None and until not in tx.board_pending):
+                break
+        else:
+            if cursor != after:
+                tx.execute("UPDATE board_follow SET cursor = ? WHERE id = 1", (cursor,))
+            if until is None or not events or cursor == after:
+                return taken
+        after = follow_cursor(tx)
+    return taken
 
 
 def follow_step(db, wait_s: float = 0.0) -> int:
     linked = db.board
     with transaction(db, write=False) as tx:
-        after = delivery.follow_cursor(tx)
+        after = follow_cursor(tx)
     if after is None:
         linked.ensure_channel(NETWORK_CHANNEL)
         head = linked.head()
         with transaction(db) as tx:
-            if delivery.follow_cursor(tx) is None:
+            if follow_cursor(tx) is None:
                 tx.execute("INSERT INTO board_follow(id, cursor) VALUES (1, ?)", (head,))
         log_event("board.follow_started", cursor=head)
         return 0
     events, cursor = linked.events(after=after, wait=wait_s)
+    if not events and cursor == after:
+        return 0
     with transaction(db) as tx:
-        if delivery.follow_cursor(tx) != after:
-            return 0
-        for event in events:
-            dispatch(tx, event)
-        tx.execute("UPDATE board_follow SET cursor = ? WHERE id = 1", (cursor,))
-    return len(events)
+        return drain(tx, page=(after, events, cursor))
 
 
 def follow(db, stop: threading.Event, wait_s: float = 5.0) -> None:
@@ -77,6 +110,18 @@ def _new_task_space(tx, ctx, body: dict) -> str:
     return registry.normalize_space(body["space"]) if body.get("space") else ctx.caller.space or network.SPACE
 
 
+def parked(tx, caller) -> dict:
+    rows = tx.execute("SELECT cursor, type, board_message, channel, error, parked_ms FROM board_parked "
+                      "ORDER BY parked_ms, cursor").fetchall()
+    shown = []
+    for row in rows:
+        space = delivery.space_of(tx, row["channel"] or "")
+        if space is not None and network.refusal(tx, [caller.owner], space) is None:
+            shown.append({"cursor": row["cursor"], "type": row["type"], "board_message": row["board_message"],
+                          "space": space, "error": row["error"], "parked_ms": row["parked_ms"]})
+    return {"parked": shown}
+
+
 def _in_transaction(fn):
     def handler(ctx, body: Optional[dict] = None):
         with transaction(ctx.db) as tx:
@@ -103,9 +148,6 @@ ROUTES = [
      "roles": ("agent", "hosted"), "schema": "task_records@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.post_record(tx, ctx.caller, _task(ctx), body["claim"],
                                                               body.get("record"), body.get("result")))},
-    {"method": "POST", "path": "/v1/tasks/{id}/pause", "scope": _task_space,
-     "roles": ("agent", "hosted"), "schema": "task_pause@1",
-     "handler": _in_transaction(lambda tx, ctx, body: tasks.pause(tx, ctx.caller, _task(ctx), body))},
     {"method": "POST", "path": "/v1/tasks/{id}/resume", "scope": _task_space,
      "roles": ("agent", "hosted"), "schema": "task_take@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.resume(tx, ctx.caller, _task(ctx)))},
@@ -115,4 +157,9 @@ ROUTES = [
     {"method": "POST", "path": "/v1/tasks/{id}/answer", "scope": _task_space,
      "roles": ("owner", "frontend"), "schema": "task_answer@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.answer(tx, ctx.caller, _task(ctx), body["text"]))},
+    {"method": "GET", "path": "/v1/board/parked", "scope": network.SPACE, "roles": ("owner", "frontend"),
+     "handler": _in_transaction(lambda tx, ctx, body: parked(tx, ctx.caller))},
 ]
+
+
+delivery.on_post(drain)

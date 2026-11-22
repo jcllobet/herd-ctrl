@@ -1,5 +1,5 @@
 import json
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import boardlink
 from hub import network, registry
@@ -19,6 +19,7 @@ DEFAULT_TTL_MS = 60 * 60 * 1000
 DEFAULT_ASK_REPLY_MS = 10 * 60 * 1000
 NUDGE_GRACE_MS = 60 * 1000
 INBOX_LIMIT = 100
+FOLLOWERS: List[Callable[..., object]] = []
 
 ANSWERED_PATH = ("DELIVER", "READ", "ANSWER")
 
@@ -388,29 +389,15 @@ def _post(tx, message: dict, recipients: Sequence[str]) -> dict:
     posted = call(tx, "post", re=root, text=message["text"] or f"({message['act']})", id=message["id"],
                   profile=registry.board_profile(tx, message["from"]))
     tx.board_pending[posted["id"]] = (message, list(recipients))
-    catch_up(tx, posted["id"])
+    for follow in FOLLOWERS:
+        follow(tx, until=posted["id"])
     if posted["id"] in tx.board_pending:
         return _store(tx, *tx.board_pending.pop(posted["id"]), posted["id"])
     return {"message": _stored(tx, message["id"]), "receipts": _receipts(tx, message["id"])}
 
 
-def follow_cursor(tx) -> Optional[str]:
-    row = tx.execute("SELECT cursor FROM board_follow WHERE id = 1").fetchone()
-    return row["cursor"] if row else None
-
-
-def catch_up(tx, until: str) -> None:
-    after = follow_cursor(tx)
-    while after is not None:
-        events, cursor = call(tx, "events", after=after)
-        for event in events:
-            if event.get("type") == "message.posted":
-                ingest(tx, event)
-                if event["message"]["id"] == until:
-                    return
-        if not events or cursor == after:
-            return
-        after = cursor
+def on_post(follow: Callable[..., object]) -> None:
+    FOLLOWERS.append(follow)
 
 
 def space_of(tx, channel: str) -> Optional[str]:

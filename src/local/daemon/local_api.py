@@ -78,6 +78,15 @@ def discuss(d, s: Session, args: dict) -> Result:
     return _hub(d, s, "/v1/threads/open", body)
 
 
+def _shareable(record: Any) -> Any:
+    diff = record.get("diff") if isinstance(record, dict) else None
+    if isinstance(diff, str) and redact(diff) != diff:
+        raise PastorError("invalid_input", "$.record.diff: holds a secret-shaped value, which never leaves the laptop",
+                          "Leave that file's hunks out of the diff, list it in withheld with why \"secret\", and "
+                          "check in again. A successor never applies a withheld file.")
+    return redact(record)
+
+
 TASK_WRITES = {"renew": "renew", "checkin": "records", "complete": "records", "pause": "records"}
 
 
@@ -92,7 +101,7 @@ def task(d, s: Session, args: dict) -> Result:
     if action in ("claim", "resume"):
         status, body = _hub(d, s, f"/v1/tasks/{name}/{action}", {})
         if status == 200 and isinstance(body, dict) and body.get("claim"):
-            s.claims[name] = {"claim": body["claim"], "epoch": body.get("epoch", 0)}
+            d.state.keep_claim(s, name, {"claim": body["claim"], "epoch": body.get("epoch", 0)})
             body = {k: v for k, v in body.items() if k != "claim"}
         return status, body
     held = s.claims.get(name)
@@ -101,13 +110,13 @@ def task(d, s: Session, args: dict) -> Result:
                           "Claim it first with pastor_task(action=\"claim\", task=...).")
     body = {"claim": held["claim"]}
     if action != "renew" and "record" in args:
-        body["record"] = redact(args["record"])
+        body["record"] = _shareable(args["record"])
     if action == "complete" and args.get("text"):
         body["result"] = args["text"]
     status, answer = _hub(d, s, f"/v1/tasks/{name}/{TASK_WRITES[action]}", body)
     finished = status == 200 and isinstance(answer, dict) and (answer.get("task") or {}).get("state") == "completed"
     if finished or (isinstance(answer, dict) and answer.get("error") == "claim_lost"):
-        s.claims.pop(name, None)
+        d.state.keep_claim(s, name, None)
     return status, answer
 
 
