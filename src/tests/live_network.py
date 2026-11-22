@@ -18,7 +18,7 @@ from hub.db import open_db, transaction
 from hub.registry import profile_name, register_agent
 from local.daemon.model import agent_id
 from tests.board_serve import ServedHub, free_ports, port_range
-from tests.live_presence import Events, call, git, wait_until
+from tests.live_presence import Events, call, daemon_started, git, wait_until
 from tests.test_webhooks import Receiver
 
 MAIN = os.path.join(SRC, "pastor.py")
@@ -115,7 +115,9 @@ class Laptop:
                                          "--token-file", self.token_file, "--port", str(self.port)],
                                         stdout=subprocess.PIPE, stderr=log, text=True,
                                         env={**os.environ, "PASTOR_HOME": self.home})
-        if not self.process.stdout.readline().startswith("ready"):
+        ready = self.process.stdout.readline()
+        daemon_started(self.url, self.home)
+        if not ready.startswith("ready"):
             raise SystemExit(f"FAIL setup: the {self.owner} daemon did not start; see daemon-{self.owner}.log")
         for session in self.sessions.values():
             session.hook("/hook/session", "SessionStart")

@@ -9,11 +9,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
+from local.daemon.client import KEY_HEADER, key_file, read_key
 from local.daemon.model import agent_id
 from tests.board_serve import ServedHub, free_ports, port_range
 
@@ -24,8 +25,16 @@ HEARTBEAT_PROOF_S = 70
 QUESTION = "Which test database do the refunds tests use?"
 
 
+DAEMON_KEYS: Dict[str, str] = {}
+
+
+def daemon_started(url: str, home: str) -> None:
+    DAEMON_KEYS[url] = read_key(key_file(home))
+
+
 def call(url: str, body: Optional[dict] = None, token: Optional[str] = None, timeout: float = 30) -> tuple:
     headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    headers.update({KEY_HEADER: key for daemon, key in DAEMON_KEYS.items() if url.startswith(daemon + "/")})
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, headers=headers, method="GET" if body is None else "POST")
     try:
@@ -93,6 +102,7 @@ class Laptop:
                                          "--token-file", self.stack.token_file, "--port", str(self.port)],
                                         stdout=subprocess.PIPE, stderr=log, text=True, env=env)
         ready = self.process.stdout.readline()
+        daemon_started(self.url, self.home)
         if not ready.startswith("ready"):
             raise SystemExit(f"FAIL setup: the {self.owner} daemon did not start; see daemon-{self.owner}.log")
 

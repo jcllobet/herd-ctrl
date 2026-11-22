@@ -11,6 +11,7 @@ import time
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
+from local.daemon.client import KEY_HEADER, key_file, read_key
 from tests.fake_hub import FakeHub
 
 RUNS = 30
@@ -36,9 +37,9 @@ def http_hook(port, body):
     return (time.perf_counter() - began) * 1000, answer
 
 
-def script(name, url, body):
+def script(name, url, body, key):
     began = time.perf_counter()
-    done = subprocess.run([os.path.join(HOOKS, name), url, "codex"], input=body, capture_output=True, timeout=10)
+    done = subprocess.run([os.path.join(HOOKS, name), url, "codex", key], input=body, capture_output=True, timeout=10)
     return (time.perf_counter() - began) * 1000, done
 
 
@@ -70,13 +71,13 @@ def main():
             assert answer == {}, answer
             samples["http-empty"].append(took)
             sent = hub.message("jesus/codex#01a1", [{"kind": "agent", "id": agent}], "perf message")
-            hub.wait_for(lambda: _queued(port, sent["id"]))
+            hub.wait_for(lambda: _queued(port, read_key(key_file(home))))
             took, answer = http_hook(port, claude)
             assert sent["id"] in answer["hookSpecificOutput"]["additionalContext"], answer
             samples["http-deliver"].append(took)
             with open(transcript, "a") as out:
                 out.write(json.dumps({"context": answer["hookSpecificOutput"]["additionalContext"]}) + "\n")
-            took, done = script("pre.sh", url, codex)
+            took, done = script("pre.sh", url, codex, key_file(home))
             assert done.returncode == 0 and json.loads(done.stdout) == {}, done
             samples["pre-sh"].append(took)
         hung.bind(("127.0.0.1", 0))
@@ -85,7 +86,7 @@ def main():
         giving_up = []
         for _ in range(HUNG_RUNS):
             for name in ("pre.sh", "post.sh"):
-                took, done = script(name, hung_url, codex)
+                took, done = script(name, hung_url, codex, key_file(home))
                 assert (done.returncode, done.stdout, done.stderr) == (0, b"", b""), done
                 giving_up.append(took)
     finally:
@@ -119,9 +120,9 @@ def main():
     return 1 if failures else 0
 
 
-def _queued(port, message_id):
+def _queued(port, key):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-    connection.request("GET", "/status")
+    connection.request("GET", "/status", headers={KEY_HEADER: key})
     status = json.loads(connection.getresponse().read())
     connection.close()
     return any(s["unread"] for s in status["sessions"])

@@ -12,10 +12,10 @@ from typing import List
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
-from local.daemon import snapshot
+from local.daemon import KEY_HEADER, snapshot
 from local.daemon.model import agent_id
 from tests.board_serve import port_range
-from tests.live_presence import Steps, call, wait_until
+from tests.live_presence import DAEMON_KEYS, Steps, call, wait_until
 from tests.live_wake import BRIEF, Stack, install_twice, sender
 
 REAL, SIMULATED = 5, 15
@@ -63,7 +63,8 @@ def simulated_wakes(stack: Stack, jan: str, count: int) -> List[float]:
     for i in range(count):
         woke = {}
         waiter = threading.Thread(target=lambda: woke.update(text=raw_post(
-            f"{stack.jesus.url}/hook/wait?harness=claude-code", {**body, "hook_event_name": "Stop"})), daemon=True)
+            f"{stack.jesus.url}/hook/wait?harness=claude-code", {**body, "hook_event_name": "Stop"},
+            DAEMON_KEYS[stack.jesus.url])), daemon=True)
         waiter.start()
         wait_until(lambda: any(s["waiting"] and s["agent"] == agent for s in call(f"{stack.jesus.url}/status")[1]
                                ["sessions"]), 10, 0.05)
@@ -71,14 +72,15 @@ def simulated_wakes(stack: Stack, jan: str, count: int) -> List[float]:
         message = ask(stack, jan, agent, f"L3-SIM-{i}")
         waiter.join(60)
         stack.jesus.local("pastor_send", sid, to="jan", in_reply_to=message, text=f"L3-SIM-{i}")
-        if wait_until(lambda: stack.answer_to(message, agent), 30, 0.05):
+        if f"L3-SIM-{i}" in woke.get("text", "") and wait_until(lambda: stack.answer_to(message, agent), 30, 0.05):
             took.append(time.monotonic() - began)
     stack.jesus.hook("/hook/session", {**body, "hook_event_name": "SessionEnd"})
     return took
 
 
-def raw_post(url: str, body: dict) -> str:
-    request = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+def raw_post(url: str, body: dict, key: str) -> str:
+    request = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", KEY_HEADER: key})
     with urllib.request.urlopen(request, timeout=120) as response:
         return response.read().decode()
 
@@ -98,13 +100,14 @@ def idle_cpu(stack: Stack, seconds: float) -> float:
 
 def snapshots(stack: Stack, runs: int = 20) -> List[float]:
     took = []
+    baseline = snapshot.fingerprints(stack.jesus.clone)
     for i in range(runs):
         for name in ("snap_a.py", "snap_b.py"):
             with open(os.path.join(stack.jesus.clone, name), "w") as out:
                 out.write(f"value = {i}\n")
         began = time.monotonic()
-        saved = snapshot.save(stack.jesus.clone, "t_perf", ["snap_a.py", "snap_b.py"])
-        snapshot.push(stack.jesus.clone, saved)
+        saved = snapshot.save(stack.jesus.clone, "t_perf", baseline)
+        snapshot.push(stack.jesus.clone, "t_perf", saved.commit)
         took.append(time.monotonic() - began)
     return took
 

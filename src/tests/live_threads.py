@@ -17,7 +17,7 @@ from boardlink import Board, encode_mention
 from local.daemon.model import agent_id
 from tests.board_serve import SKIP_MESSAGE, ServedHub, board_cli, free_ports, port_range
 from tests.live_network import Steps, origin
-from tests.live_presence import call, git, wait_until
+from tests.live_presence import call, daemon_started, git, wait_until
 
 MAIN = os.path.join(SRC, "pastor.py")
 HARNESS = "claude-code"
@@ -45,7 +45,9 @@ class Laptop:
         self.process = subprocess.Popen([sys.executable, MAIN, "daemon", "--hub", hub, "--owner", owner, "--token-file",
                                          self.token_file, "--port", str(port)], stdout=subprocess.PIPE, stderr=self.log,
                                         text=True, env={**os.environ, "PASTOR_HOME": self.home})
-        if not self.process.stdout.readline().startswith("ready"):
+        ready = self.process.stdout.readline()
+        daemon_started(self.url, self.home)
+        if not ready.startswith("ready"):
             raise SystemExit(f"FAIL setup: the {owner} daemon did not start; see daemon-{owner}.log")
         self.hook("/hook/session", "SessionStart")
 

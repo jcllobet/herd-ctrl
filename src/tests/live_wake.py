@@ -8,6 +8,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import List, Optional
 from urllib.parse import quote
@@ -15,9 +17,10 @@ from urllib.parse import quote
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
+from boardlink import Board
 from local.daemon.model import agent_id
 from tests.board_serve import ServedHub, free_ports, port_range
-from tests.live_presence import Events, Steps, call, git, wait_until
+from tests.live_presence import Events, Steps, call, daemon_started, git, wait_until
 
 MAIN = os.path.join(SRC, "pastor.py")
 CLAUDE = shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
@@ -28,6 +31,10 @@ ANSWER_S = 60
 PAUSE_RECORD_S = 10
 RESET_S = 25
 STANDIN = "jesus/t3-standin"
+OUTSIDE = "L3-TEXT-FROM-OUTSIDE-THE-REPOSITORY"
+PLANTED_KEY = "sk-" + "L3liveKEYa1b2c3d4e5f6g7h8"
+PLANTED_PASSWORD = "Zq8LmN2pR7vX4kT9"
+SLOW_RESUME_S = 75
 BRIEF = ("You are a test agent in a throwaway repository. Peer agents may message you through Pastor. Answer each "
          "peer message with one pastor_send(in_reply_to=...) call that quotes the token starting with L3-, then end "
          "your turn. Never run git. Now reply with the single word ready.")
@@ -43,6 +50,7 @@ class Stub(ThreadingHTTPServer):
     def __init__(self, port: int):
         super().__init__(("127.0.0.1", port), StubHandler)
         self.limited_until = 0.0
+        self.reset = ""
         self.requests: List[dict] = []
         threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True).start()
 
@@ -73,10 +81,11 @@ class StubHandler(BaseHTTPRequestHandler):
         if "count_tokens" in self.path:
             return self.reply(200, {"content-type": "application/json"}, b'{"input_tokens": 10}')
         if limited:
+            reset = self.server.reset or str(int(self.server.limited_until))
             body = json.dumps({"type": "error", "error": {"type": "rate_limit_error", "message": "usage limit"}})
             return self.reply(429, {"content-type": "application/json", "x-should-retry": "false",
                                     "anthropic-ratelimit-unified-status": "rejected",
-                                    "anthropic-ratelimit-unified-reset": str(int(self.server.limited_until)),
+                                    "anthropic-ratelimit-unified-reset": reset,
                                     "anthropic-ratelimit-unified-representative-claim": "five_hour",
                                     "request-id": "req_stub"}, body.encode())
         model = json.loads(raw or b"{}").get("model", "claude-haiku")
@@ -151,13 +160,15 @@ class Laptop:
         self.url = f"http://127.0.0.1:{port}"
         self.process: Optional[subprocess.Popen] = None
 
-    def start(self) -> None:
+    def start(self, **env: str) -> None:
         log = open(os.path.join(self.stack.folder, f"daemon-{self.owner}.log"), "a")
         self.process = subprocess.Popen([sys.executable, MAIN, "daemon", "--hub", self.stack.hub, "--owner", self.owner,
                                          "--token-file", self.stack.token_file, "--port", str(self.port)],
                                         stdout=subprocess.PIPE, stderr=log, text=True,
-                                        env={**os.environ, "PASTOR_HOME": self.home, "PASTOR_LOG": "on"})
-        if not self.process.stdout.readline().startswith("ready"):
+                                        env={**os.environ, "PASTOR_HOME": self.home, "PASTOR_LOG": "on", **env})
+        ready = self.process.stdout.readline()
+        daemon_started(self.url, self.home)
+        if not ready.startswith("ready"):
             raise SystemExit(f"FAIL setup: the {self.owner} daemon did not start; see daemon-{self.owner}.log")
 
     def kill(self) -> None:
@@ -181,8 +192,12 @@ class Laptop:
         return call(f"{self.url}/local/{tool}", {"caller": {"harness": "claude-code", "session": session},
                                                   "arguments": arguments})
 
-    def hook(self, route: str, body: dict) -> tuple:
-        return call(f"{self.url}{route}?harness=claude-code", body)
+    def hook(self, route: str, body: dict, ppid: Optional[int] = None) -> tuple:
+        return call(f"{self.url}{route}?harness=claude-code" + (f"&ppid={ppid}" if ppid else ""), body)
+
+    def log(self) -> str:
+        with open(os.path.join(self.stack.folder, f"daemon-{self.owner}.log"), errors="replace") as file:
+            return file.read()
 
 
 class Stack:
@@ -200,7 +215,9 @@ class Stack:
         git("init", "-q", seed)
         with open(os.path.join(seed, "README.md"), "w") as out:
             out.write("throwaway repository for the Pastor wake check\n")
-        git("-C", seed, "add", "README.md")
+        with open(os.path.join(seed, ".gitattributes"), "w") as out:
+            out.write("*.cfg -diff\n")
+        git("-C", seed, "add", "README.md", ".gitattributes")
         git("-C", seed, "-c", "user.name=live", "-c", "user.email=live@example.invalid", "commit", "-q", "-m", "seed")
         git("-C", seed, "push", "-q", self.origin, "HEAD:main")
         git("-C", self.origin, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -358,23 +375,34 @@ def snapshot_and_laptop_closed(stack: Stack, steps: Steps, jan: str) -> None:
                 and status(stack.jesus.clone) - before == {f"?? {name}" for name in files},
                 f"task {task} {stack.task(task).get('state')}, ref matched {lag} s after the last edit, "
                 f"new status lines {sorted(status(stack.jesus.clone) - before)}")
+    pushed = ref_of(stack, task)
+    write(stack.jesus.clone, "late.py", "late = True\n")
+    touched(stack, worker.session_id, "late.py")
     stack.jesus.kill()
     killed = time.monotonic()
     paused = wait_until(lambda: (stack.task(task).get("paused") or {}).get("reason"), LEASE_S + 30, 1)
     took = round(time.monotonic() - killed, 1)
+    named = (records(stack, task)[-1:] or [{}])[0].get("snapshot") or {}
     steps.check(f"the daemon killed mid-slice: the task pauses within the lease ({LEASE_S} s here, 300 s in the plan) "
-                "plus 30 s with reason lease_lapsed, and its newest snapshot is on origin",
-                paused == "lease_lapsed" and all(on_origin(stack, task, n) == c for n, c in current.items()),
-                f"paused {paused} after {took} s")
+                "plus 30 s with reason lease_lapsed, its newest snapshot is on origin, and the hub's record names it",
+                paused == "lease_lapsed" and all(on_origin(stack, task, n) == c for n, c in current.items())
+                and named.get("commit") == pushed, f"paused {paused} after {took} s, record names {named}")
     worker.close()
     stack.jesus.start()
+    late = wait_until(lambda: [r for r in records(stack, task) if r["kind"] == "late_work"], 60, 1)
+    steps.check("D3: late.py, edited just before the daemon died, comes back after the restart as a late_work record "
+                "and is never pushed", bool(late) and on_origin(stack, task, "late.py") is None
+                and [f["path"] for f in late[0]["files"]] == ["late.py"],
+                f"late records {[[f['path'] for f in r['files']] for r in late or []]}, "
+                f"late.py on origin: {on_origin(stack, task, 'late.py') is not None}")
+    os.remove(os.path.join(stack.jesus.clone, "late.py"))
 
 
 def git_head(clone: str) -> str:
     return subprocess.run(["git", "-C", clone, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 
-def usage_limit(stack: Stack, steps: Steps, jan: str) -> None:
+def usage_limit(stack: Stack, steps: Steps, jan: str) -> Optional[Session]:
     home = os.path.join(stack.folder, "stub-home")
     os.makedirs(home, exist_ok=True)
     env = {"HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin", "CLAUDE_CONFIG_DIR": os.path.join(home, "config"),
@@ -382,7 +410,7 @@ def usage_limit(stack: Stack, steps: Steps, jan: str) -> None:
     limited = stack.session("stub", env)
     if not steps.check("a Claude Code session pointed at the local stub answers a first turn", limited.say("say hi"),
                        f"result {limited.results[-1:]}"):
-        return
+        return None
     agent = agent_id("jesus", "claude-code", limited.session_id)
     _, task = stack.jan.local("pastor_task", jan, action="create", text="Carry on through a usage limit")
     task = task["id"]
@@ -414,6 +442,7 @@ def usage_limit(stack: Stack, steps: Steps, jan: str) -> None:
                 f"reset, then a model turn; now {later.get('state')} "
                 f"({(later.get('paused') or {}).get('reason')}: the stub model never checks in, so the stop rule "
                 "pauses it again)")
+    return limited
 
 
 def claimed_once(stack: Stack, steps: Steps) -> None:
@@ -423,18 +452,257 @@ def claimed_once(stack: Stack, steps: Steps) -> None:
                 f"{len(claims)} claims, claimed twice: {twice}")
 
 
-def run(stack: Stack, steps: Steps, idle_s: float) -> None:
+def write(clone: str, name: str, text) -> str:
+    path = os.path.join(clone, name)
+    with open(path, "wb") as out:
+        out.write(text if isinstance(text, bytes) else text.encode())
+    return path
+
+
+def touched(stack: Stack, session: str, *names: str) -> None:
+    for name in names:
+        path = os.path.join(stack.jesus.clone, name)
+        stack.jesus.hook("/hook/post-tool", {"session_id": session, "cwd": stack.jesus.clone,
+                                             "hook_event_name": "PostToolUse", "tool_name": "Write",
+                                             "tool_input": {"file_path": path, "content": ""}})
+
+
+def ref_of(stack: Stack, task: str) -> str:
+    return subprocess.run(["git", "-C", stack.origin, "rev-parse", "-q", "--verify", f"refs/pastor/work/{task}"],
+                          capture_output=True, text=True).stdout.strip()
+
+
+def records(stack: Stack, task: str) -> List[dict]:
+    return call(f"{stack.hub}/v1/tasks/{task}/records", token=stack.owner["jesus"])[1].get("records") or []
+
+
+def origin_objects(stack: Stack) -> str:
+    return subprocess.run(["git", "-C", stack.origin, "cat-file", "--batch-all-objects", "--batch"],
+                          capture_output=True).stdout.decode("utf-8", "replace")
+
+
+def holder(stack: Stack, label: str) -> tuple:
+    life = subprocess.Popen(["sleep", "600"])
+    session = f"{label}-{os.path.basename(stack.folder)}"
+    stack.jesus.hook("/hook/session", {"session_id": session, "cwd": stack.jesus.clone,
+                                       "hook_event_name": "SessionStart"}, ppid=life.pid)
+    _, task = stack.jesus.local("pastor_task", session, action="create", text=f"Task for {label}")
+    status, _ = stack.jesus.local("pastor_task", session, action="claim", task=task["id"])
+    if status != 200:
+        raise SystemExit(f"FAIL setup: {label} could not claim its task ({status})")
+    return life, session, task["id"]
+
+
+def boundary(stack: Stack, steps: Steps, jan: str) -> None:
+    _, task = stack.jan.local("pastor_task", jan, action="create", text="Write beta.py")
+    task = task["id"]
+    worker = stack.session("boundary")
+    worker.say(f"Claim Pastor task {task} with pastor_task(action=\"claim\", task=\"{task}\"). Then use the Write "
+               "tool to create beta.py containing exactly: beta = 1. Never run git. Reply done.")
+    first = wait_until(lambda: ref_of(stack, task), 45, 1)
+    outside = os.path.join(stack.folder, "outside")
+    os.makedirs(outside, exist_ok=True)
+    write(outside, "notes.txt", OUTSIDE + "\n")
+    clone = stack.jesus.clone
+    if os.path.lexists(os.path.join(clone, "beta.py")):
+        os.remove(os.path.join(clone, "beta.py"))
+    os.symlink(os.path.join(outside, "notes.txt"), os.path.join(clone, "beta.py"))
+    os.symlink(outside, os.path.join(clone, "linkdir"))
+    write(clone, "app.cfg", f'api_key = "{PLANTED_KEY}"\n')
+    write(clone, "nul.py", f"x = 1\0\npassword = '{PLANTED_PASSWORD}'\n".encode())
+    touched(stack, worker.session_id, "beta.py", "linkdir/notes.txt", "app.cfg", "nul.py")
+    second = wait_until(lambda: ref_of(stack, task) not in ("", first) and ref_of(stack, task), 50, 1)
+    stored = origin_objects(stack)
+    leaked = [what for what, text in (("the file beta.py links to", OUTSIDE), ("the key in a -diff file", PLANTED_KEY),
+                                      ("the password beside a NUL byte", PLANTED_PASSWORD)) if text in stored]
+    tree = subprocess.run(["git", "-C", stack.origin, "ls-tree", second or "HEAD", "beta.py", "linkdir"],
+                          capture_output=True, text=True).stdout.split("\n")
+    withheld = [(w["path"], w["why"]) for r in records(stack, task) for w in r["withheld"]]
+    worker.close()
+    for name in ("beta.py", "linkdir", "app.cfg", "nul.py"):
+        os.remove(os.path.join(clone, name))
+    steps.check("D1 and D2: a real Claude Code session wrote beta.py; once beta.py and linkdir are symlinks out of the "
+                "repository and app.cfg (-diff) and nul.py (a NUL byte) hold secrets, nothing outside or secret "
+                "reaches origin, and both links are stored as links",
+                bool(first) and bool(second) and not leaked and all(line.startswith("120000") for line in tree if line),
+                f"snapshots {first[:10] if first else None} then {second[:10] if second else None}; leaked {leaked}; "
+                f"tree {[line.split(chr(9))[0].split()[0] + ' ' + line.split(chr(9))[-1] for line in tree if line]}; "
+                f"withheld in records {withheld}")
+
+
+def moved_on(stack: Stack, steps: Steps) -> None:
+    life, session, task = holder(stack, "moved-on")
+    write(stack.jesus.clone, "refund.py", "refund = 1\n")
+    touched(stack, session, "refund.py")
+    pushed = wait_until(lambda: ref_of(stack, task), 40, 1)
+    renewed = lambda: sum('"task.renewed"' in line and task in line for line in stack.jesus.log().splitlines())
+    before = renewed()
+    wait_until(lambda: renewed() > before, LEASE_S, 0.2)
+    board = Board(stack.served.board.url, stack.served.board.token)
+    board._call("POST", f"/tasks/{stack.task(task)['board_task']}/cancel", {"reason": "done elsewhere"})
+    wait_until(lambda: stack.task(task).get("state") == "canceled", 20, 0.5)
+    write(stack.jesus.clone, "refund.py", "refund = 2\n")
+    touched(stack, session, "refund.py")
+    late = wait_until(lambda: [r for r in records(stack, task) if r["kind"] == "late_work"], 50, 1)
+    life.kill()
+    life.wait()
+    os.remove(os.path.join(stack.jesus.clone, "refund.py"))
+    steps.check("D3: in a running daemon, an edit made after the task was canceled on Board is posted as late work "
+                "and never pushed", bool(pushed) and bool(late) and ref_of(stack, task) == pushed,
+                f"task {stack.task(task).get('state')}, late records {len(late or [])}, "
+                f"ref {'unchanged' if ref_of(stack, task) == pushed else 'moved'}")
+
+
+def huge_reset(stack: Stack, steps: Steps, jan: str, limited: "Session") -> None:
+    _, task = stack.jan.local("pastor_task", jan, action="create", text="Carry on through an endless limit")
+    task = task["id"]
+    status, _ = stack.jesus.local("pastor_task", limited.session_id, action="claim", task=task)
+    stack.stub.reset, stack.stub.limited_until = "99999999999999999999", time.time() + 60
+    limited.say("carry on", timeout=30)
+    paused = wait_until(lambda: stack.task(task).get("paused"), PAUSE_RECORD_S + 5, 0.5) or {}
+    drained = wait_until(lambda: call(f"{stack.jesus.url}/status")[1].get("queued") == 0, 15, 0.5)
+    shown = call(f"{stack.jesus.url}/status")[1]
+    stack.stub.reset, stack.stub.limited_until = "", 0.0
+    steps.check("D4: the stub answers 429 with reset 99999999999999999999: the task still pauses (reset unknown) and "
+                "the daemon's outbox drains", status == 200 and paused.get("reason") == "usage_limit"
+                and paused.get("resets_at_ms") is None and bool(drained),
+                f"paused {paused}, queued {shown.get('queued')}, parked {shown.get('parked')}")
+
+
+def slow_resume(stack: Stack, steps: Steps, tag: str) -> None:
+    closed_cwd = os.path.join(stack.jan.clone, "closed")
+    os.makedirs(closed_cwd, exist_ok=True)
+    with open(os.path.join(stack.jan.home, "resume.json"), "w") as out:
+        json.dump([os.path.realpath(closed_cwd)], out)
+    closed = f"jan-closed-{tag}"
+    for event in ("SessionStart", "SessionEnd"):
+        stack.jan.hook("/hook/session", {"session_id": closed, "cwd": closed_cwd, "hook_event_name": event})
+    life = subprocess.Popen(["sleep", "600"])
+    live = f"jan-live-{tag}"
+    stack.jan.hook("/hook/session", {"session_id": live, "cwd": stack.jan.clone, "hook_event_name": "SessionStart"},
+                   ppid=life.pid)
+    _, task = stack.jan.local("pastor_task", live, action="create", text="Hold a lease while a turn resumes")
+    stack.jan.local("pastor_task", live, action="claim", task=task["id"])
+    jesus = f"jesus-sender-{tag}"
+    stack.jesus.hook("/hook/session", {"session_id": jesus, "cwd": stack.jesus.clone,
+                                       "hook_event_name": "SessionStart"})
+    status, sent = stack.jesus.local("pastor_send", jesus, to=agent_id("jan", "claude-code", closed),
+                                     text="L3-SLOW: are you there?")
+    if status != 200:
+        raise SystemExit(f"FAIL setup: the message to jan's closed session was refused ({status}): {sent}")
+    began = wait_until(lambda: '"wake.resume"' in stack.jan.log() and time.monotonic(), 30, 0.5)
+    time.sleep(LEASE_S + 10)
+    state = stack.task(task["id"]).get("state")
+    life.kill()
+    life.wait()
+    steps.check(f"D5: while a stand-in claude resumed by the daemon runs {SLOW_RESUME_S} s, another session's "
+                f"{LEASE_S} s lease keeps being renewed", bool(began) and state == "working",
+                f"resume started: {bool(began)}; after {LEASE_S + 10} s the held task is {state}")
+
+
+def push_retry(stack: Stack, steps: Steps) -> None:
+    life, session, task = holder(stack, "push-retry")
+    write(stack.jesus.clone, "retry.py", "step = 1\n")
+    touched(stack, session, "retry.py")
+    good = wait_until(lambda: ref_of(stack, task), 40, 1)
+    os.rename(stack.origin, stack.origin + ".away")
+    write(stack.jesus.clone, "retry.py", "step = 2\n")
+    touched(stack, session, "retry.py")
+    time.sleep(35)
+    os.rename(stack.origin + ".away", stack.origin)
+    back = time.monotonic()
+    newer = wait_until(lambda: ref_of(stack, task) not in ("", good) and ref_of(stack, task), 70, 1)
+    took = round(time.monotonic() - back, 1)
+    life.kill()
+    life.wait()
+    os.remove(os.path.join(stack.jesus.clone, "retry.py"))
+    steps.check("D6: a snapshot push that failed while origin was away lands once origin is back",
+                bool(good) and bool(newer) and on_origin(stack, task, "retry.py") == "step = 2\n",
+                f"newer snapshot {'after ' + str(took) + ' s' if newer else 'never, in 70 s'}")
+
+
+def rss_mb(pid: int) -> int:
+    out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return int(out or 0) // 1024
+
+
+def bounded_hook(stack: Stack, body: dict, pipe: str) -> tuple:
+    pid, peak, done = stack.jesus.process.pid, 0, threading.Event()
+    def send() -> None:
+        try:
+            stack.jesus.hook("/hook/session", body)
+        except OSError:
+            pass
+        done.set()
+
+    threading.Thread(target=send, daemon=True).start()
+    began = time.monotonic()
+    while not done.wait(0.1) and time.monotonic() - began < 5:
+        peak = max(peak, rss_mb(pid))
+        if peak > 400:
+            stack.jesus.kill()
+            return round(time.monotonic() - began, 2), peak, "killed past 400 MB"
+    if not done.is_set():
+        with open(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK), "w"):
+            pass
+        return round(time.monotonic() - began, 2), peak, "blocked"
+    return round(time.monotonic() - began, 2), max(peak, rss_mb(pid)), "answered"
+
+
+def hostile_reads(stack: Stack, steps: Steps) -> None:
+    session = f"hostile-{os.path.basename(stack.folder)}"
+    base = {"session_id": session, "cwd": stack.jesus.clone}
+    stack.jesus.hook("/hook/session", {**base, "hook_event_name": "SessionStart"})
+    pipe = os.path.join(stack.folder, "pipe.jsonl")
+    os.mkfifo(pipe)
+    before, seen = rss_mb(stack.jesus.process.pid), {}
+    for name, path in (("/dev/zero", "/dev/zero"), ("a fifo", pipe)):
+        if stack.jesus.process is None:
+            stack.jesus.start()
+        seen[name] = bounded_hook(stack, {**base, "hook_event_name": "StopFailure", "error": "rate_limit",
+                                          "transcript_path": path}, pipe)
+    if stack.jesus.process is None:
+        stack.jesus.start()
+    page_body = json.dumps({"caller": {"harness": "claude-code", "session": session}, "arguments": {}}).encode()
+    request = urllib.request.Request(f"{stack.jesus.url}/local/pastor_status", data=page_body,
+                                     headers={"Content-Type": "text/plain", "Origin": "https://evil.example"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            page = response.status
+    except urllib.error.HTTPError as exc:
+        page = exc.code
+    steps.check("D7: a StopFailure naming /dev/zero or a fifo as its transcript is answered at once without memory "
+                "growth, and a web page's cross-origin text/plain POST is refused",
+                all(outcome == "answered" and took < 2 and peak - before < 50 for took, peak, outcome in seen.values())
+                and page in (401, 403, 415),
+                f"daemon at {before} MB; " + "; ".join(f"{name}: {outcome} in {took} s, peak {peak} MB"
+                                                       for name, (took, peak, outcome) in seen.items())
+                + f"; cross-origin POST answered {page}")
+
+
+def run(stack: Stack, steps: Steps, idle_s: float, only_defects: bool) -> None:
     tag = secrets.token_hex(2).upper()
-    for laptop in (stack.jesus, stack.jan):
-        laptop.start()
+    slow = write(stack.folder, "slow-claude", f"#!/bin/sh\ncat >/dev/null\nsleep {SLOW_RESUME_S}\n")
+    os.chmod(slow, 0o755)
+    stack.jesus.start()
+    stack.jan.start(PASTOR_CLAUDE_BIN=slow)
     if not install_twice(stack, steps):
         return
     jan = sender(stack)
-    idle_and_closed(stack, steps, jan, idle_s, tag)
-    delivered_twice(stack, steps, jan, tag)
+    if not only_defects:
+        idle_and_closed(stack, steps, jan, idle_s, tag)
+        delivered_twice(stack, steps, jan, tag)
+    boundary(stack, steps, jan)
+    moved_on(stack, steps)
     snapshot_and_laptop_closed(stack, steps, jan)
-    usage_limit(stack, steps, jan)
-    claimed_once(stack, steps)
+    limited = usage_limit(stack, steps, jan)
+    if limited:
+        huge_reset(stack, steps, jan, limited)
+    slow_resume(stack, steps, tag)
+    push_retry(stack, steps)
+    hostile_reads(stack, steps)
+    if not only_defects:
+        claimed_once(stack, steps)
 
 
 def main() -> int:
@@ -444,12 +712,13 @@ def main() -> int:
     parser.add_argument("--ports", default="8810-8819", help="the range for the Board, hub, daemons and stub")
     parser.add_argument("--idle-s", type=float, default=20, help="how long the session sits idle before the wake")
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--defects", action="store_true", help="only the steps for the phase 3 fix round's defects")
     args = parser.parse_args()
     steps = Steps()
     stack = Stack(args.folder, port_range(args.ports))
     began = time.monotonic()
     try:
-        run(stack, steps, args.idle_s)
+        run(stack, steps, args.idle_s, args.defects)
     finally:
         stack.close()
     print(f"{'PASS' if steps.failed == 0 else 'FAIL'} overall: {steps.failed} failed step(s) in "

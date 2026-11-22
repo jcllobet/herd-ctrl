@@ -16,6 +16,7 @@ sys.path.insert(0, SRC)
 from local.daemon.model import agent_id
 from local.negotiator.cli import _find
 from tests.board_serve import ServedHub, free_ports, port_range
+from tests.live_presence import DAEMON_KEYS, daemon_started
 
 SPACE = "github.com/jcllobet/pastor-ai"
 PRIVATE_WORDS = re.compile(r"\b(adyen|stripe|q1)\b", re.I)
@@ -89,6 +90,7 @@ sys.exit(done.returncode)
 
 def post(url: str, body: dict, token: Optional[str] = None) -> tuple:
     headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    headers.update({KEY_HEADER: key for daemon, key in DAEMON_KEYS.items() if url.startswith(daemon + "/")})
     request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -153,6 +155,7 @@ class Stack:
             ready = daemon.stdout.readline()
             assert ready.startswith("ready"), f"the {owner} daemon did not start; see daemon-{owner}.log"
             self.daemons[owner] = f"http://127.0.0.1:{port}"
+            daemon_started(self.daemons[owner], home)
 
     def session(self, owner: str, project: str, transcript: str) -> str:
         harness, session = OWNERS[owner]["harness"], f"live-{owner}-{os.path.basename(self.folder)}"
