@@ -5,9 +5,9 @@ const labels = {
 };
 export const state = (v) => labels[v.q];
 const steps = {
-  SessionMoves: null, DaemonFlips: null, HubHandsItToTheDaemon: (f, t) => t.q.startsWith("refused") ? "the asker cannot read that repo" : "the hub hands it over",
+  SessionMoves: null, DaemonFlips: null, HubRefuses: () => "the asker cannot read that repo", HubHandsItToTheDaemon: () => "the hub hands it over",
   DaemonStartsAnAnswer: () => "the daemon starts an answer", AnswerPosted: () => "the answer is posted",
-  DeadlinePasses: () => "the deadline passes", Done: null,
+  DeadlinePasses: (f) => f.q === "fork answering" ? "the fork fails or the deadline passes" : "the deadline passes", Done: null,
 };
 export const step = (a, f, t) => { const s = steps[a.replace(/\(.*$/, "")]; return typeof s === "function" ? s(f, t) : s; };
 export const title = "Ask another person's agent without interrupting it";

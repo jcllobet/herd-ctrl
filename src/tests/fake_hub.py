@@ -34,6 +34,7 @@ class FakeHub:
         self.threads: Dict[str, dict] = {}
         self.stream_headers: List[dict] = []
         self.claimed: Dict[str, str] = {}
+        self.asks: Dict[str, dict] = {}
         self.generation = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
         self.server.daemon_threads = True
@@ -83,6 +84,17 @@ class FakeHub:
         data = {"wake": wake or new_id("w_"), "agent": agent, "space": "demo", "thread": "t_demo", "reason": "message",
                 "message": message, "task": None, "state": "queued", "deliveries": 0, "deadline_ms": now_ms() + 60000}
         self.push("wake.queued", data, thread="t_demo")
+        return data
+
+    def ask(self, agent: str, text: str, wake: Optional[str] = None, ask: Optional[str] = None) -> dict:
+        ask = ask or new_id("q_")
+        with self.cond:
+            self.asks[ask] = {"ask": ask, "space": "demo", "repo": "demo", "asker": "jesus/codex#01a1", "asked": agent,
+                              "state": "posted", "thread": "t_ask", "text": text}
+        data = {"wake": wake or new_id("w_"), "agent": agent, "space": "demo", "thread": "t_ask", "reason": "ask",
+                "message": None, "task": None, "ask": ask, "state": "queued", "deliveries": 0,
+                "deadline_ms": now_ms() + 60000}
+        self.push("wake.queued", data, thread="t_ask")
         return data
 
     def drop_streams(self) -> None:
@@ -243,7 +255,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         hub = self.server.hub
-        if urlsplit(self.path).path != "/v1/events" or self._caller() is None:
+        path = urlsplit(self.path).path
+        if path.startswith("/v1/asks/") and path.split("/")[3] in hub.asks and self._caller() is not None:
+            return self._json(200, hub.asks[path.split("/")[3]])
+        if path != "/v1/events" or self._caller() is None:
             return self._json(404, {"error": "not_found", "message": "", "hint": None})
         with hub.cond:
             hub.stream_headers.append({k.lower(): v for k, v in self.headers.items()})

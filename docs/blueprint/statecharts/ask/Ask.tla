@@ -16,8 +16,12 @@ SessionMoves == /\ \E s \in {"busy", "idle", "closed"} : s # session /\ session'
 DaemonFlips == /\ daemon' = (IF daemon = "up" THEN "down" ELSE "up")
     /\ UNCHANGED <<q, session, canRead, intoWorkingTurn, answers, humanTold>>
 
-HubHandsItToTheDaemon == /\ q = "posted" /\ daemon = "up"
-    /\ q' = (IF canRead THEN "at the daemon" ELSE "refused: asker cannot read the repo")
+HubRefuses == /\ q = "posted" /\ ~canRead
+    /\ q' = "refused: asker cannot read the repo"
+    /\ UNCHANGED <<session, daemon, canRead, intoWorkingTurn, answers, humanTold>>
+
+HubHandsItToTheDaemon == /\ q = "posted" /\ daemon = "up" /\ canRead
+    /\ q' = "at the daemon"
     /\ UNCHANGED <<session, daemon, canRead, intoWorkingTurn, answers, humanTold>>
 
 DaemonStartsAnAnswer == /\ q = "at the daemon"
@@ -30,17 +34,17 @@ AnswerPosted == /\ q \in {"fork answering", "session answering"}
     /\ q' = "answered in the thread" /\ answers' = answers + 1
     /\ UNCHANGED <<session, daemon, canRead, intoWorkingTurn, humanTold>>
 
-DeadlinePasses == /\ q \in {"posted", "at the daemon"}
+DeadlinePasses == /\ q \in {"posted", "at the daemon", "fork answering"}
     /\ q' = "expired" /\ humanTold' = TRUE
     /\ UNCHANGED <<session, daemon, canRead, intoWorkingTurn, answers>>
 
 Done == /\ q \in {"answered in the thread", "expired", "refused: asker cannot read the repo"}
         /\ UNCHANGED vars
 
-Next == \/ SessionMoves \/ DaemonFlips \/ HubHandsItToTheDaemon \/ DaemonStartsAnAnswer
+Next == \/ SessionMoves \/ DaemonFlips \/ HubRefuses \/ HubHandsItToTheDaemon \/ DaemonStartsAnAnswer
         \/ AnswerPosted \/ DeadlinePasses \/ Done
 Ending == q \in {"answered in the thread", "expired", "refused: asker cannot read the repo"}
-Spec == Init /\ [][Next]_vars /\ WF_vars(HubHandsItToTheDaemon \/ DaemonStartsAnAnswer \/ AnswerPosted \/ DeadlinePasses)
+Spec == Init /\ [][Next]_vars /\ WF_vars(HubRefuses \/ HubHandsItToTheDaemon \/ DaemonStartsAnAnswer \/ AnswerPosted \/ DeadlinePasses)
 
 \* Rules the reader agreed to.
 NeverIntoTheWorkingTurn == ~intoWorkingTurn

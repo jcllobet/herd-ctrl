@@ -7,6 +7,7 @@ from urllib.parse import quote
 
 from contract import parse
 from local import adapters
+from local.daemon.asked import Asked
 from local.daemon.hub import Hub, HubUnreachable, Refused
 from local.daemon.model import DELIVERED, READ, Entry, Session, frame, receipt_update
 from local.daemon.seams import Guard, Negotiator
@@ -32,6 +33,7 @@ class Daemon:
         self.guard = Guard(self.hub, self.state)
         self.negotiator = Negotiator(self.hub, self.state)
         self.work = Work(self)
+        self.asked = Asked(self)
         self._resuming: set = set()
         self.stop = self.hub.stop
         self.started_ms = now_ms()
@@ -134,6 +136,9 @@ class Daemon:
         if not mine:
             return
         s = max(mine, key=lambda s: s.seen_ms)
+        if wake.get("reason") == "ask":
+            self.asked.take(s, wake)
+            return
         if wake.get("reason") == "resume":
             self.state.tell(s, wake["wake"], wake["task"], RESUMED.format(task=wake["task"]), wake=wake["wake"])
         elif not self.state.note_wake(wake.get("message", ""), s.agent, wake["wake"]):
@@ -143,10 +148,10 @@ class Daemon:
         if not self.state.alive(s):
             self.work.submit(self.resume, s)
 
-    def allowed(self, cwd: str) -> bool:
-        projects = self.state.store.load(RESUME_FILE, [])
+    def listed(self, name: str, cwd: str) -> bool:
+        projects = self.state.store.load(name, [])
         here = os.path.realpath(cwd) if cwd else ""
-        return any(here == p or here.startswith(p.rstrip("/") + "/") for p in projects if isinstance(p, str))
+        return any(p == "*" or here == p or here.startswith(p.rstrip("/") + "/") for p in projects if isinstance(p, str))
 
     def admit(self, s: Session, entries: List[Entry]) -> List[Entry]:
         admitted, gone = [], []
@@ -178,7 +183,7 @@ class Daemon:
         adapter = adapters.load(s.harness or "")
         if adapter is None or adapter.VERBS.get("resume") != adapters.BUILT or s.key in self._resuming:
             return
-        if not self.allowed(s.cwd):
+        if not self.listed(RESUME_FILE, s.cwd):
             log_event("wake.resume_refused", agent=s.agent, cwd=s.cwd, why="resume not allowed for this project")
             return
         self._resuming.add(s.key)

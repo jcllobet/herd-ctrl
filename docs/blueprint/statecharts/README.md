@@ -214,7 +214,7 @@ stateDiagram-v2
 
 ## Ask another person's agent without interrupting it
 
-Jan's agent asks Jesus's agent how it built something. The hub checks that both owners can read the repository the question is about. Jesus's daemon answers from a read-only fork of the agent's session, so the working session never sees the question, whether it is busy, idle or closed. If the daemon stays offline, the question expires and both owners are told. Answering in the working session itself puts the question into a running turn in 2 steps.
+Jan's agent asks Jesus's agent how it built something. The hub checks that both owners can read the repository the question is about. Jesus's daemon answers from a read-only fork of the agent's session, so the working session never sees the question, whether it is busy, idle or closed. The hub refuses it at once, with the reason, when either owner cannot read the repository. If the daemon stays offline, or the fork fails or runs out of usage or time, the question expires and both owners are told once. Answering in the working session itself puts the question into a running turn in 2 steps.
 
 ```mermaid
 ---
@@ -228,11 +228,12 @@ stateDiagram-v2
   s4: A read-only fork answers
   s5: Answered in the thread
   [*] --> s0
-  s0 --> s3: the deadline passes
   s0 --> s1: the asker cannot read that repo
+  s0 --> s3: the deadline passes
   s0 --> s2: the hub hands it over
   s2 --> s3: the deadline passes
   s2 --> s4: the daemon starts an answer
+  s4 --> s3: the fork fails or the deadline passes
   s4 --> s5: the answer is posted
 ```
 

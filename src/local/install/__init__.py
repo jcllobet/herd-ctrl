@@ -49,6 +49,8 @@ def install_claude(argv) -> int:
     parser = _parser("claude")
     parser.add_argument("--allow-resume", action="store_true",
                         help="let the daemon resume a closed Claude Code session of this project to deliver a wake")
+    parser.add_argument("--no-answers", action="store_true",
+                        help="never answer another person's question from a fork of this project's sessions")
     args = parser.parse_args(argv)
     project, url = _project(args.project), _daemon_url(args.daemon_port)
     changes = [_claude_settings(os.path.join(project, ".claude", "settings.json"), url),
@@ -56,7 +58,9 @@ def install_claude(argv) -> int:
                _section(os.path.join(project, "CLAUDE.md")),
                _msg_command(os.path.join(project, ".claude", "commands", "msg.md"))]
     if args.allow_resume:
-        changes.append(_resume_allowed(os.path.join(load_config().home, "resume.json"), project))
+        changes.append(_listed(os.path.join(load_config().home, "resume.json"), project))
+    if args.no_answers:
+        changes.append(_listed(os.path.join(load_config().home, "answers-off.json"), project))
     for change in changes:
         print(write(change))
     log_event("adapter.installed", harness=CLAUDE, project=project, resume=args.allow_resume)
@@ -193,7 +197,7 @@ def _claude_settings(path: str, url: str) -> Change:
     return Change(path, text, json_text(text, old, new))
 
 
-def _resume_allowed(path: str, project: str) -> Change:
+def _listed(path: str, project: str) -> Change:
     text = read(path)
     try:
         allowed = json.loads(text) if text else []

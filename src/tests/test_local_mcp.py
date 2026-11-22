@@ -50,7 +50,7 @@ class ProtocolTest(unittest.TestCase):
                 schema = json.load(file)
             expected[schema["$id"][len("tool."):-len("@1")]] = schema
         self.assertEqual(set(listed), {"pastor_send", "pastor_inbox", "pastor_discuss", "pastor_task", "pastor_decide",
-                                       "pastor_status"})
+                                       "pastor_status", "pastor_ask"})
         self.assertEqual(set(listed), set(expected))
         for name, schema in expected.items():
             self.assertEqual(listed[name]["description"], schema["description"])

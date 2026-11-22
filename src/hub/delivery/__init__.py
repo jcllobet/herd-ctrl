@@ -34,8 +34,11 @@ REPOSITORY_EVENTS = frozenset({
     "coding.edit_denied", "coding.conflict_opened", "coding.conflict_state", "wake.sent", "wake.failed", "wake.queued",
     "wake.handed", "wake.claimed", "wake.expired", "task.ready",
     "task.claimed", "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed",
-    "task.taken", "task.failed", "task.canceled", "record.posted",
+    "task.taken", "task.failed", "task.canceled", "record.posted", "ask.updated",
 })
+NETWORK_TALK = frozenset({"thread.opened", "message.sent", "receipt.updated", "wake.queued", "wake.handed",
+                          "wake.claimed", "wake.expired", "ask.updated"})
+OWN_ASKS = "m.thread IN (SELECT thread FROM asks WHERE asker = ?)"
 
 
 def _answered_chain() -> Tuple[str, ...]:
@@ -195,8 +198,11 @@ def _drop_to(tx, login: str) -> None:
 
 def may_stream(tx, caller, event: dict) -> bool:
     if event["space"] == network.SPACE:
-        return event["type"] in network.EVENTS
-    if event["type"] not in REPOSITORY_EVENTS or not network.can_read(tx, caller.owner, event["space"]):
+        if event["type"] in network.EVENTS:
+            return True
+        if event["type"] not in NETWORK_TALK:
+            return False
+    elif event["type"] not in REPOSITORY_EVENTS or not network.can_read(tx, caller.owner, event["space"]):
         return False
     if event["type"] != "message.sent" or caller.role == "frontend":
         return True
@@ -209,8 +215,9 @@ def _recipient_names(caller) -> Tuple[str, str]:
 
 def _find(tx, caller, message: str) -> Optional[Held]:
     agent, owner = _recipient_names(caller)
-    row = tx.execute(HELD.format(extra="") + "WHERE r.message = ? AND r.recipient IN (?, ?) AND m.space = ? "
-                     "ORDER BY r.recipient = ? DESC LIMIT 1", (message, agent, owner, caller.space, agent)).fetchone()
+    row = tx.execute(HELD.format(extra="") + f"WHERE r.message = ? AND r.recipient IN (?, ?) AND "
+                     f"(m.space = ? OR {OWN_ASKS}) ORDER BY r.recipient = ? DESC LIMIT 1",
+                     (message, agent, owner, caller.space, agent, agent)).fetchone()
     return _held(row) if row else None
 
 
@@ -294,9 +301,9 @@ def _place(tx, scope: _Scope, recipients: List[str], envelope: dict) -> str:
     return scope.thread["id"]
 
 
-def _compose(tx, *, id: str, space: str, thread: str, sender: str, to: List[dict], act: str, text: str,
-             urgency: str, data: Optional[list], reply_by_ms: Optional[int], ttl_ms: Optional[int],
-             in_reply_to: Optional[str]) -> dict:
+def compose(tx, *, id: str, space: str, thread: str, sender: str, to: List[dict], act: str, text: str,
+            urgency: str, data: Optional[list], reply_by_ms: Optional[int], ttl_ms: Optional[int],
+            in_reply_to: Optional[str]) -> dict:
     last = tx.execute("SELECT max(seq), max(sent_ms) FROM messages WHERE thread = ?", (thread,)).fetchone()
     sent_ms = max(now_ms(), last[1] or 0)
     message = {"id": id, "space": space, "thread": thread, "from": sender, "to": to, "act": act, "text": text,
@@ -361,12 +368,12 @@ def send(tx, caller, envelope: dict) -> dict:
         refused = network.reach(tx, space, caller.agent, name)
         if refused is not None:
             raise refused
-    message = _compose(tx, id=envelope["id"], space=space, thread=_place(tx, scope, recipients, envelope),
-                       sender=caller.agent, to=envelope["to"], act=envelope["act"], text=envelope["text"],
-                       urgency=envelope.get("urgency") or "normal", data=envelope.get("data"), reply_by_ms=None,
-                       ttl_ms=envelope.get("ttl_ms"), in_reply_to=envelope.get("in_reply_to"))
+    message = compose(tx, id=envelope["id"], space=space, thread=_place(tx, scope, recipients, envelope),
+                      sender=caller.agent, to=envelope["to"], act=envelope["act"], text=envelope["text"],
+                      urgency=envelope.get("urgency") or "normal", data=envelope.get("data"), reply_by_ms=None,
+                      ttl_ms=envelope.get("ttl_ms"), in_reply_to=envelope.get("in_reply_to"))
     message["reply_by_ms"] = _reply_by(tx, envelope, recipients, message["sent_ms"])
-    result = _post(tx, message, recipients)
+    result = post(tx, message, recipients)
     if original is not None:
         held = _find(tx, caller, original["id"])
         if held is not None and held.state in CHAIN:
@@ -376,21 +383,26 @@ def send(tx, caller, envelope: dict) -> dict:
 
 def notify(tx, *, thread: str, space: str, to: Sequence[str], text: str, data: Optional[list] = None,
            reply_by_ms: Optional[int] = None, urgency: str = "interrupt") -> dict:
+    return notice(tx, thread=thread, space=space, recipients=network.reachable(tx, space, HUB, to), text=text,
+                  data=data, reply_by_ms=reply_by_ms, urgency=urgency)
+
+
+def notice(tx, *, thread: str, space: str, recipients: Sequence[str], text: str, data: Optional[list] = None,
+           reply_by_ms: Optional[int] = None, urgency: str = "interrupt") -> dict:
     registry.register_agent(tx, HUB_CARD, "owner")
-    recipients = network.reachable(tx, space, HUB, to)
     seq = (tx.execute("SELECT max(seq) FROM messages WHERE thread = ?", (thread,)).fetchone()[0] or 0) + 1
     id = derived_id(tx, "n_", thread, str(seq), text, ",".join(recipients))
-    message = _compose(tx, id=id, space=space, thread=thread, sender=HUB,
-                       to=[_address(name) for name in recipients], act="system", text=text, urgency=urgency,
-                       data=data, reply_by_ms=reply_by_ms, ttl_ms=None, in_reply_to=None)
-    return _post(tx, message, recipients)
+    message = compose(tx, id=id, space=space, thread=thread, sender=HUB,
+                      to=[_address(name) for name in recipients], act="system", text=text, urgency=urgency,
+                      data=data, reply_by_ms=reply_by_ms, ttl_ms=None, in_reply_to=None)
+    return post(tx, message, recipients)
 
 
 def store_pending(tx, board_id: str) -> dict:
     return _store(tx, *tx.board_pending.pop(board_id), board_id)
 
 
-def _post(tx, message: dict, recipients: Sequence[str]) -> dict:
+def post(tx, message: dict, recipients: Sequence[str]) -> dict:
     root = threads.thread_row(tx, message["thread"], message["space"])["board_root"]
     posted = call(tx, "post", re=root, text=message["text"] or f"({message['act']})",
                   profile=registry.board_profile(tx, message["from"]), **own_post(tx, message["id"]))
@@ -436,9 +448,9 @@ def ingest(tx, space: str, board_message: dict) -> None:
             join(tx, thread=thread["id"], space=space, agent=name, role="party")
         except PastorError as exc:
             log_event("board.join_skipped", thread=thread["id"], agent=name, error=exc.code)
-    message = _compose(tx, id=f"b_{board_id}", space=space, thread=thread["id"], sender=author,
-                       to=[{"kind": "thread", "id": thread["id"]}], act="say", text=board_message["text"][:4000],
-                       urgency="normal", data=None, reply_by_ms=None, ttl_ms=None, in_reply_to=None)
+    message = compose(tx, id=f"b_{board_id}", space=space, thread=thread["id"], sender=author,
+                      to=[{"kind": "thread", "id": thread["id"]}], act="say", text=board_message["text"][:4000],
+                      urgency="normal", data=None, reply_by_ms=None, ttl_ms=None, in_reply_to=None)
     log_event("thread.delivered", thread=thread["id"], board_id=board_id, recipients=len(recipients))
     _store(tx, message, recipients, board_id)
 
@@ -494,7 +506,7 @@ def _entry(message: dict, owner: str, repeat: bool) -> dict:
 
 def inbox(tx, caller, after_seq=None, thread=None, via: str = "poll") -> list:
     agent, owner = _recipient_names(caller)
-    where, args = ["r.recipient IN (?, ?)", "m.space = ?"], [agent, owner, caller.space]
+    where, args = ["r.recipient IN (?, ?)", f"(m.space = ? OR {OWN_ASKS})"], [agent, owner, caller.space, agent]
     if after_seq is None:
         where.append("(r.state IN (?, ?) OR (r.state = ? AND r.nudged = 1))")
         args += [SENT, DELIVERED, READ]
@@ -595,7 +607,7 @@ def watch_wakes(tx, now: int) -> None:
     wakes.requeue_due(tx, now)
     for wake in wakes.expire_due(tx, now):
         owner = network.owner_of(wake["agent"])
-        if not network.member_of(tx, owner):
+        if wake["reason"] == wakes.ASK or not network.member_of(tx, owner):
             continue
         what = f"message {wake['message']}" if wake["message"] else f"resuming task {wake['task']}"
         notify(tx, thread=wake["thread"], space=wake["space"], to=[owner], urgency="normal",

@@ -1,20 +1,25 @@
 import json
 import os
 import shutil
+import signal
 import subprocess
 from typing import Iterator, List, Optional
 
 from contract.platform import log_event
-from local.adapters import BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, Identity, Signal
+from local.adapters import BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, ForkFailed, Identity, Signal
 
 HARNESS = "claude-code"
 VERBS = {"identify": BUILT, "presence": BUILT, "intent": "phase 5", "inject": BUILT, "wake": BUILT, "resume": BUILT,
-         "fork_ask": "phase 4", "board_verbs": BUILT}
+         "fork_ask": BUILT, "board_verbs": BUILT}
 EVENTS = {"SessionStart": START, "UserPromptSubmit": PROMPT, "Stop": STOP, "SessionEnd": END}
 LIMITS = ("rate_limit", "billing_error")
 PASSING = ("overloaded", "server_error")
 USAGE_ERRORS = ("usage_limit_reached", "model_requires_usage_credits")
 TRANSCRIPT_TAIL = 256 * 1024
+FORK_TOOLS = "Read,Grep,Glob"
+NEVER_READ = (".env*", "*.pem", "*.key", "id_*", "credentials*")
+FORK_TURNS = 8
+FORK_SETTINGS = json.dumps({"disableAllHooks": True})
 BOARD_VERBS = {"spawn": "Agent -> board tasks create", "send": "SendMessage -> board reply",
                "wait": "Monitor -> board tail", "stop": "TaskStop -> board tasks cancel",
                "idle": "Stop hook -> the pastor.phase label"}
@@ -109,8 +114,34 @@ def intent(*_args, **_kwargs):
     raise NotImplementedError("intent lands in phase 5; the edit guard in local/guard answers PreToolUse until then")
 
 
-def fork_ask(*_args, **_kwargs):
-    raise NotImplementedError("fork_ask lands in phase 4")
+def fork_argv(session_id: str) -> List[str]:
+    model = os.environ.get("PASTOR_FORK_MODEL")
+    return [binary(), "-p", "--resume", session_id, "--fork-session", "--no-session-persistence",
+            "--tools", FORK_TOOLS, "--disallowedTools", *[f"Read(**/{name})" for name in NEVER_READ],
+            "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "",
+            "--settings", FORK_SETTINGS, "--max-turns", str(FORK_TURNS), "--output-format", "json",
+            *(["--model", model] if model else [])]
+
+
+def fork_ask(identity: Identity, prompt: str, timeout_s: float) -> str:
+    proc = subprocess.Popen(fork_argv(identity.session_id), cwd=identity.cwd, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    try:
+        out, _ = proc.communicate(prompt, timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        raise ForkFailed(f"the fork ran past its {timeout_s:g} s limit") from None
+    try:
+        result = json.loads(out)
+    except ValueError:
+        result = None
+    if not isinstance(result, dict):
+        raise ForkFailed(f"the fork exited {proc.returncode} without an answer")
+    answer = result.get("result") if isinstance(result.get("result"), str) else ""
+    if proc.returncode != 0 or result.get("is_error") or not answer.strip():
+        raise ForkFailed(f"the fork ended without an answer: {answer.strip()[:200] or result.get('subtype')}")
+    return answer.strip()
 
 
 def board_verbs() -> dict:

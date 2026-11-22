@@ -10,6 +10,8 @@ MEMBERS = json.loads((Path(__file__).parent / "fixtures" / "network_member@1.jso
 RECORDS = json.loads((Path(__file__).parent / "fixtures" / "work_record@1.json").read_text())["valid"]
 TASKS = {json.loads(line)["data"]["id"]: json.loads(line)["data"] for line in EVENTS
          if json.loads(line)["type"].startswith("task.")}
+ASKS = {json.loads(line)["data"]["ask"]: json.loads(line)["data"] for line in EVENTS
+        if json.loads(line)["type"] == "ask.updated"}
 WEEK_MS = 7 * 24 * 60 * 60 * 1000
 WAKES = {"w_01JDA0MOCK": {"wake": "w_01JDA0MOCK", "agent": "jan/t3#mock", "space": "github.com/jcllobet/pastor-ai",
                           "thread": "t_01JDA0", "reason": "resume", "message": None, "task": "t_01JDA0",
@@ -106,6 +108,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(MEMBERS)
             return
         parts = self.path.strip("/").split("/")
+        if parts[:2] == ["v1", "asks"] and len(parts) == 3 and parts[2] in ASKS:
+            self._json(ASKS[parts[2]])
+            return
         if parts[:2] == ["v1", "tasks"] and len(parts) in (3, 4) and parts[2] in TASKS:
             if len(parts) == 3:
                 self._json(TASKS[parts[2]])

@@ -1,6 +1,6 @@
 # Ask
 
-TLC reached 60 states and 252 steps. The chart draws 6 states and 6 arrows.
+TLC reached 60 states and 255 steps. The chart draws 6 states and 6 arrows.
 The view hides 210 steps, so the chart does not draw them.
 
 ## NeverIntoTheWorkingTurn breaks

@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from contract import SCHEMAS
 from hub import board, conflicts, decisions, delivery, events, mcp, network, registry, reports, watcher, webhooks
 from hub.db import transaction
+from hub.delivery import asks
 from contract.platform import PastorError, log_event
 
 ROLES = frozenset({"owner", "agent", "hosted", "frontend"})
@@ -78,7 +79,7 @@ def _route_table(sources: Iterable[Tuple[str, List[dict]]]) -> Dict[Tuple[str, s
 
 
 def component_routes() -> List[Tuple[str, List[dict]]]:
-    return [("hub-api", ROUTES), ("registry", registry.ROUTES), ("delivery", delivery.ROUTES),
+    return [("hub-api", ROUTES), ("registry", registry.ROUTES), ("delivery", delivery.ROUTES + asks.ROUTES),
             ("decisions", decisions.ROUTES), ("follower", board.ROUTES), ("conflicts", conflicts.ROUTES),
             ("webhooks", webhooks.ROUTES), ("remote-mcp", mcp.ROUTES), ("reports", reports.ROUTES),
             ("network", network.ROUTES)]

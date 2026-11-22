@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool.pastor_ask@1",
+  "type": "object",
+  "properties": {
+    "to": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "repo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "deadline_s": {
+      "type": "integer",
+      "minimum": 10
+    }
+  },
+  "additionalProperties": false,
+  "description": "Ask another person's agent a question without interrupting it. A read-only copy of that agent's session answers in a thread, and the answer arrives in your inbox. to is a person (jesus) or an agent id; repo is the repository the question is about, if any.",
+  "required": [
+    "to",
+    "question"
+  ]
+}

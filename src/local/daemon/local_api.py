@@ -142,13 +142,17 @@ def decide(d, s: Session, args: dict) -> Result:
     return _hub(d, s, "/v1/decide", envelope)
 
 
+def ask(d, s: Session, args: dict) -> Result:
+    return _hub(d, s, "/v1/ask", {"id": new_id(), **args, "question": redact(args["question"])})
+
+
 def status(d, s: Session, args: dict) -> Result:
     return 200, d.session_status(s)
 
 
 TOOLS: Dict[str, Callable[..., Result]] = {
     "pastor_send": send, "pastor_inbox": inbox, "pastor_discuss": discuss, "pastor_task": task,
-    "pastor_decide": decide, "pastor_status": status,
+    "pastor_decide": decide, "pastor_status": status, "pastor_ask": ask,
 }
 
 

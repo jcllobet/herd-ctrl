@@ -3,6 +3,7 @@ from typing import Optional
 from contract.platform import PastorError, log_event, now_ms
 from hub import board, delivery
 from hub.board import tasks
+from hub.delivery import asks
 from hub.db import transaction
 
 RULES = (
@@ -18,6 +19,7 @@ USAGE_PAUSES = "state = 'paused' AND paused_reason IN ('usage_limit', 'rate_limi
 def watch_tick(db, now: Optional[int] = None) -> None:
     now = now_ms() if now is None else now
     with transaction(db) as tx:
+        asks.expire_due(tx, now)
         delivery.watch_wakes(tx, now)
         for row in tasks.due(tx, USAGE_PAUSES, (now,)):
             delivery.wake_to_resume(tx, row)

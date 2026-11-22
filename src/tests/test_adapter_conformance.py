@@ -71,6 +71,19 @@ class ClaudeCodeDriver:
         with open(os.path.join(self.daemon.home, "resume.json"), "w") as out:
             json.dump([os.path.realpath(self.project)], out)
 
+    def session_files(self) -> dict:
+        found = {}
+        for root in (self.folder, self.project):
+            for name in sorted(os.listdir(root)):
+                path = os.path.join(root, name)
+                if os.path.isfile(path) and name != "claude.log":
+                    with open(path, "rb") as file:
+                        found[path] = file.read()
+        return found
+
+    def forks(self) -> int:
+        return sum("--fork-session" in run["argv"] for run in self.resumed())
+
     def resumed(self) -> list:
         if not os.path.exists(self.log):
             return []
@@ -183,9 +196,21 @@ class AdapterConformance(unittest.TestCase):
         self.built("intent")
         self.fail(f"{ADAPTER} says intent is built; write its conformance check")
 
-    def test_fork_ask(self):
+    def test_fork_ask_answers_once_and_never_writes_to_the_asked_session(self):
         self.built("fork_ask")
-        self.fail(f"{ADAPTER} says fork_ask is built; write its conformance check")
+        self.harness.send("session_start")
+        self.hub.wait_for(lambda: self.hub.cards.get(self.harness.agent))
+        before = self.harness.session_files()
+        asked = self.hub.ask(self.harness.agent, "how did you build the retry backoff?")
+        answered = self.hub.wait_for(lambda: self.hub.called(f"/v1/asks/{asked['ask']}/answer"), timeout=15)
+        self.hub.ask(self.harness.agent, "how did you build the retry backoff?", asked["wake"], asked["ask"])
+        self.hub.wait_for(lambda: len(self.hub.called(f"/v1/wakes/{asked['wake']}/claim")) == 2)
+        time.sleep(0.5)
+        self.assertEqual(len(self.hub.called(f"/v1/asks/{asked['ask']}/answer")), 1)
+        self.assertTrue(answered[0]["body"]["text"])
+        self.assertEqual(self.hub.claimed, {asked["wake"]: self.harness.agent})
+        self.assertEqual(self.harness.session_files(), before)
+        self.assertEqual(self.harness.forks(), 1)
 
     def test_board_verbs(self):
         self.built("board_verbs")

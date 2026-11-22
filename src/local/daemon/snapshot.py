@@ -62,7 +62,7 @@ def _entropy(value: str) -> float:
     return -sum(n / len(value) * math.log2(n / len(value)) for n in counts.values())
 
 
-def _secret(added: str) -> bool:
+def holds_secret(added: str) -> bool:
     if any(pattern.search(added) for pattern, _ in SECRETS):
         return True
     return any(_entropy(m.group(1)) > ENTROPY_BITS for m in ASSIGNMENT.finditer(added))
@@ -137,7 +137,7 @@ def save(root: str, task: str, paths: Iterable[str], since: Optional[str] = None
     try:
         tree = _stage(root, env, head, kept, base)
         rows, sections = _diff(root, head, tree)
-        secret = {row[2] for row, section in zip(rows, sections) if _secret(_added(section))}
+        secret = {row[2] for row, section in zip(rows, sections) if holds_secret(_added(section))}
         if secret:
             withheld += [{"path": p, "why": "secret"} for p in sorted(secret)]
             kept = [p for p in kept if p not in secret]

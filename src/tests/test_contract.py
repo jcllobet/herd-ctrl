@@ -60,10 +60,12 @@ class FixtureTest(unittest.TestCase):
             urllib.request.urlopen(claim)
         self.assertEqual(again.exception.code, 409)
         again.exception.close()
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/v1/asks/q_01JDASK") as answer:
+            self.assertEqual(json.loads(answer.read())["state"], "answered")
 
     def test_the_mock_feed_matches_the_frozen_event_schema(self):
         lines = (CONTRACT / "mock-events.jsonl").read_text().splitlines()
-        self.assertEqual(len(lines), 52)
+        self.assertEqual(len(lines), 61)
         for line in lines:
             parse("event@1", json.loads(line))
 

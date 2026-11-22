@@ -1,15 +1,17 @@
 import os
-from typing import List, Optional
+from typing import Any, Callable, List, Optional
 
 from contract.platform import PastorError, log_event, new_id, now_ms
 from hub.events import append
 
 QUEUED, HANDED, CLAIMED, EXPIRED = "queued", "handed", "claimed", "expired"
 OPEN = (QUEUED, HANDED)
-MESSAGE, RESUME = "message", "resume"
+MESSAGE, RESUME, ASK = "message", "resume", "ask"
 RESERVE_MS = 60 * 1000
-COLUMNS = ("id, agent, space, thread, reason, message, task, due_ms, state, deliveries, retry_ms, deadline_ms, "
+COLUMNS = ("id, agent, space, thread, reason, message, task, ask, due_ms, state, deliveries, retry_ms, deadline_ms, "
            "created_ms, claimed_ms")
+Taken = Callable[[Any, dict], None]
+_on_taken: List[Taken] = []
 
 
 def redeliver_ms() -> int:
@@ -19,8 +21,8 @@ def redeliver_ms() -> int:
 
 def view(row) -> dict:
     return {"wake": row["id"], "agent": row["agent"], "space": row["space"], "thread": row["thread"],
-            "reason": row["reason"], "message": row["message"], "task": row["task"], "state": row["state"],
-            "deliveries": row["deliveries"], "deadline_ms": row["deadline_ms"]}
+            "reason": row["reason"], "message": row["message"], "task": row["task"], "ask": row["ask"],
+            "state": row["state"], "deliveries": row["deliveries"], "deadline_ms": row["deadline_ms"]}
 
 
 def _row(tx, wake: str, agent: Optional[str] = None):
@@ -37,11 +39,11 @@ def _event(tx, row, type: str, actor: str) -> None:
 
 
 def queue(tx, *, agent: str, space: str, thread: str, reason: str, deadline_ms: int, message: Optional[str] = None,
-          task: Optional[str] = None, due_ms: Optional[int] = None) -> Optional[dict]:
+          task: Optional[str] = None, ask: Optional[str] = None, due_ms: Optional[int] = None) -> Optional[dict]:
     now = now_ms()
-    inserted = tx.execute("INSERT OR IGNORE INTO wakes(id, agent, space, thread, reason, message, task, due_ms, state, "
-                          "retry_ms, deadline_ms, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                          (new_id("w_"), agent, space, thread, reason, message, task, due_ms, QUEUED, now,
+    inserted = tx.execute("INSERT OR IGNORE INTO wakes(id, agent, space, thread, reason, message, task, ask, due_ms, "
+                          "state, retry_ms, deadline_ms, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                          (new_id("w_"), agent, space, thread, reason, message, task, ask, due_ms, QUEUED, now,
                            deadline_ms, now)).rowcount
     if not inserted:
         return None
@@ -74,7 +76,7 @@ def ack(tx, caller, wake: str) -> dict:
                (HANDED, now + redeliver_ms(), wake))
     row = _row(tx, wake)
     _event(tx, row, "wake.handed", caller.agent)
-    return view(row)
+    return _taken(tx, view(row))
 
 
 def claim(tx, caller, wake: str) -> Optional[dict]:
@@ -89,7 +91,17 @@ def claim(tx, caller, wake: str) -> Optional[dict]:
         raise PastorError("claim_lost", f"wake {wake} is already claimed", "Another turn took this wake; start nothing.")
     row = _row(tx, wake)
     _event(tx, row, "wake.claimed", caller.agent)
-    return view(row)
+    return _taken(tx, view(row))
+
+
+def _taken(tx, wake: dict) -> dict:
+    for watcher in _on_taken:
+        watcher(tx, wake)
+    return wake
+
+
+def on_taken(watcher: Taken) -> None:
+    _on_taken.append(watcher)
 
 
 def delivered(tx, message: str, agent: str) -> None:

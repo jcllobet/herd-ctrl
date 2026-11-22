@@ -115,8 +115,9 @@ class ClaudeInstallTest(Sandbox):
             self.assertIn(promise, section)
         self.assertEqual(self.files("home"), {})
         for _ in range(2):
-            self.run_install(install_claude, "--daemon-port", "9123", "--allow-resume")
+            self.run_install(install_claude, "--daemon-port", "9123", "--allow-resume", "--no-answers")
             self.assertEqual(self.json("home/.pastor/resume.json"), [self.project])
+            self.assertEqual(self.json("home/.pastor/answers-off.json"), [self.project])
 
     def test_the_default_port_is_the_daemons_and_PASTOR_DAEMON_PORT_or_the_flag_override_it(self):
         def pre_tool_url(*argv):

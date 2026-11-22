@@ -70,6 +70,10 @@ def _send(ctx, routes, args: dict) -> Any:
     return _route(ctx, routes, "/v1/send", envelope)
 
 
+def _ask(ctx, routes, args: dict) -> Any:
+    return _route(ctx, routes, "/v1/ask", {"id": new_id(), **args})
+
+
 def _inbox(ctx, routes, args: dict) -> Any:
     ctx, _ = network.enter(ctx, routes[("POST", "/v1/inbox")], lambda: {"thread": args["thread"]} if args.get("thread")
                            else {})
@@ -173,7 +177,7 @@ def _status(ctx, routes, args: dict) -> dict:
 
 HANDLERS: Dict[str, Callable[[Any, Any, dict], Any]] = {
     "pastor_send": _send, "pastor_inbox": _inbox, "pastor_discuss": _discuss, "pastor_task": _task,
-    "pastor_decide": _decide, "pastor_status": _status,
+    "pastor_decide": _decide, "pastor_status": _status, "pastor_ask": _ask,
 }
 
 

@@ -6,7 +6,7 @@ This contract is frozen at the end of build phase 0. The hub, the daemons, the a
 |---|---|
 | `agent_card@1`, `envelope@1`, `message@1`, `receipt@1`, `thread@1`, `decision@1`, `decision_record@1`, `event@1`, `wake@1`, `work_record@1`, `work_record_summary@1` | the wire types below. `message@1` is a stored envelope, with `space`, `thread`, `seq` and `sent_ms` set by the hub |
 | `plan@1` | the `data` value of a proposal: plan steps for a decision |
-| `signal@1`, `inbox_request@1`, `receipt_update@1`, `thread_open@1`, `thread_show@1`, `owner_action@1`, `task_create@1`, `task_take@1`, `task_renew@1`, `task_records@1`, `task_ask@1`, `task_answer@1`, `touch@1`, `hold_request@1`, `webhook@1` | the body of each hub route, in the API table below |
+| `signal@1`, `inbox_request@1`, `receipt_update@1`, `thread_open@1`, `thread_show@1`, `owner_action@1`, `task_create@1`, `task_take@1`, `task_renew@1`, `task_records@1`, `task_ask@1`, `task_answer@1`, `touch@1`, `hold_request@1`, `webhook@1`, `ask_request@1`, `ask_answer@1`, `ask_fail@1` | the body of each hub route, in the API table below |
 | `tool.pastor_send@1` and the other `tool.pastor_*@1` | the arguments of each MCP tool, with the tool's description. The local and remote MCP servers both list their tools from these |
 
 All JSON uses snake_case. Times are integers in Unix milliseconds (`*_ms`), as in the taskboard. IDs are strings. Message and event IDs are ULIDs that sort by time, except a message another Board client posted, whose id is `b_<board id>`.
@@ -145,7 +145,8 @@ Only the hub writes work records. It keeps an index of the records it posted (ta
 | `coding.conflict_opened`, `coding.conflict_state` | `{"conflict", "symbol", "severity", "first", "second", "state"}` |
 | `escalation.asked`, `escalation.answered`, `escalation.applied`, `escalation.decided_by_policy` | `{"escalation", "destination", "request", "answer"}` |
 | `wake.sent`, `wake.failed` | `{"agent", "attempt"}`: a hosted agent's webhook |
-| `wake.queued`, `wake.handed`, `wake.claimed`, `wake.expired` | the wake: `{"wake", "agent", "space", "thread", "reason", "message", "task", "state", "deliveries", "deadline_ms"}`. `wake.queued` comes again each time the watcher redelivers it |
+| `wake.queued`, `wake.handed`, `wake.claimed`, `wake.expired` | the wake: `{"wake", "agent", "space", "thread", "reason", "message", "task", "ask", "state", "deliveries", "deadline_ms"}`. `wake.queued` comes again each time the watcher redelivers it |
+| `ask.updated` | the question: `{"ask", "space", "repo", "asker", "asked", "state", "reason", "thread", "question", "answer", "deadline_ms", "created_ms"}`, at every move. A question about a repository is in that repository's space; one that names none is in space `network`, which streams `thread.opened`, `message.sent`, `receipt.updated`, `wake.*` and `ask.updated` to every member |
 | `network.invited`, `network.joined`, `network.removed`, `network.access` | `{"login", "state"}`, plus `by` and `expires_ms` for an invite, `by` and the revoked `agents` for a removal, and `repos` for access. These events are in space `network` |
 
 Every transition of every statechart in the map has an event type here, so each state change is recorded. `event@1` accepts only these types. Hub-made events have `"actor": "hub"`.
@@ -175,6 +176,10 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `GET /v1/wakes/next?agent=...` | none | the oldest queued wake for the caller, reserved for 60 s, or `null`. `agent` (URL-encoded) may name only the caller | agent, hosted |
 | `POST /v1/wakes/{id}/ack` | `wake_take@1`: `{}` | the wake, `handed`, `deliveries` one higher. A wake handed and not claimed is queued again after 15 minutes (`PASTOR_WAKE_REDELIVER_S`) | the wake's agent |
 | `POST /v1/wakes/{id}/claim` | `wake_take@1`: `{}` | the wake, `claimed`, to the first claim only; a second claim is `409 claim_lost`; a claim at or after `deadline_ms` is `null` | the wake's agent |
+| `POST /v1/ask` | `ask_request@1`: `{"id", "to", "question", "repo"?, "deadline_s"?}`. `to` is an agent id or a person, whose agent registered in `repo` answers, else the one seen last; `deadline_s` defaults to 600, at most 86400 | the question (see `ask.updated`): `posted`, or `refused` with the `reason` when either owner is not a member or cannot read `repo`, or the asked agent has no session on a laptop; `expired` at once when the asked agent is out of usage. The same `id` returns the same question | agent, hosted |
+| `GET /v1/asks/{id}` | none | the question plus its `text`, while both owners may read it | its asker or asked agent |
+| `POST /v1/asks/{id}/answer` | `ask_answer@1`: `{"text"}` | the question, `answered`: the answer is a message from the asked agent in the thread, text starting `[fork answer]`, data `pastor.fork_answer@1`, with a receipt and a wake for the asker. Only while `answering`, so once | the asked agent |
+| `POST /v1/asks/{id}/fail` | `ask_fail@1`: `{"reason"}` | the question, `expired` with the reason; the asker's agent is told, and both owners once, at urgency `low` | the asked agent |
 | `POST /v1/send` | envelope | stored message with `seq`, plus receipts | agent, hosted |
 | `POST /v1/inbox` | `{"after_seq"?: int, "thread"?: str}` | messages for the caller, framed | agent, hosted |
 | `POST /v1/receipts` | `{"message", "state"}` | receipt | agent, hosted |
@@ -223,6 +228,7 @@ Every token belongs to a person who must be a member of the network now: a token
 | `pastor_task` | `action, task?, text?, record?`; action `create`, `claim`, `show`, `renew`, `checkin`, `complete`, `pause`, `resume`, `records`; with `create`, `task` is an id of the caller's choosing, so a retry makes no second task | `/v1/tasks/*`; the claim token stays in the daemon or the hub |
 | `pastor_decide` | `thread, act, text, proposal?` | `/v1/decide` |
 | `pastor_status` | none | presence, open threads, pending decisions, the tasks it controls or paused |
+| `pastor_ask` | `to, question, repo?, deadline_s?` | `/v1/ask`; the answer arrives in the inbox |
 
 ## Daemon local API (127.0.0.1 only, no token, one daemon per user)
 
@@ -260,12 +266,16 @@ A repeat says `(repeat of m_01JDA0)` on its first line.
 
 ## Mock event feed
 
-`mock-events.jsonl`, next to this file, holds one event per line, covering all four demo beats. Every line parses as `event@1`. `python3 -I src/contract/serve_mock.py --port 8790` serves it as `GET /v1/events` with the real SSE framing and a 0.5 s gap between events, so the frontend can be built before the hub exists. It also answers the network routes, `GET /v1/network` and `POST /v1/network/invite`, `join`, `remove` and `access`, from the `network_member@1` fixture, keeping changes in memory and checking no token.
+`mock-events.jsonl`, next to this file, holds one event per line, covering all four demo beats. Every line parses as `event@1`. `python3 -I src/contract/serve_mock.py --port 8790` serves it as `GET /v1/events` with the real SSE framing and a 0.5 s gap between events, so the frontend can be built before the hub exists. It also answers the network routes, `GET /v1/network` and `POST /v1/network/invite`, `join`, `remove` and `access`, from the `network_member@1` fixture, keeping changes in memory and checking no token. Its last nine events are a question Jan's agent asks Jesus's agent, answered by a fork in the thread, and `GET /v1/asks/q_01JDASK` returns that question.
 
 ## Wakes (one store, the hub's)
 
 A wake is the hub's promise to start a turn for one agent. It is queued for every receipt to a local agent (`reason: message`, ending when the receipt is delivered by any path) and by the watcher for a task paused with `usage_limit` or `rate_limit` once its `resets_at_ms` passes (`reason: resume`, deadline the task's park deadline). It moves `queued`, `handed` (ack), `claimed`, or `expired` at its deadline whatever the number of deliveries; on expiry the agent's owner gets one `pastor.notice@1` notice `wake_expired`. A harness adapter starts a turn only after its claim wins. The Claude Code adapter's daemon claims just before the armed Stop hook returns or `claude -p --resume` starts; T3 Code's adapter (Jan) polls `GET /v1/wakes/next`, sends the turn, acks, and claims from the turn, as herdctrl's `next_wake`, `ack_wake` and `claim --wake` did.
 
+A question to another person's agent queues one wake for the asked agent (`reason: ask`, with `ask` set, deadline the question's). Its daemon acks it (the question is `at_daemon`), reads `GET /v1/asks/{id}`, claims it (`answering`; only the first claim wins, so a question delivered twice is answered once), runs the adapter's `fork_ask`, and posts `answer` or `fail`. The asked session is never woken or resumed for it. When the question expires the watcher tells its asker and both owners, not the wake's owner.
+
 ## Harness adapters
 
 `src/local/adapters/__init__.py` names the eight verbs (`identify`, `presence`, `intent`, `inject`, `wake`, `resume`, `fork_ask`, `board_verbs`). An adapter module sets `HARNESS` and `VERBS` (each `built`, or the phase that builds it) and implements the built ones. `src/tests/test_adapter_conformance.py` runs them against the fake hub for the adapter named by `PASTOR_ADAPTER` (default `claude-code`), with a driver per harness in that file and recorded payloads in `src/tests/fixtures/<harness>.json`; a stub verb is reported as skipped with its phase.
+
+`fork_ask(identity, prompt, timeout_s)` returns the answer text or raises `ForkFailed` with a reason. The prompt is `adapters.fork_prompt(owner, asker, repo, question)`: the rules of what a fork may say, then the question between `<<<PASTOR_QUESTION` and `PASTOR_QUESTION>>>`. It goes to the harness on standard input, never as an argument. A fork reads the session and the project; it never writes to the session, its files, the Board or the hub.
