@@ -4,9 +4,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from hub.board import chart, follow_step
+from boardlink import BoardError
+from contract.platform import PastorError, now_ms
+from hub.board import chart, follow_step, tasks
 from hub.watcher import watch_tick
-from contract.platform import now_ms
 from tests.task_support import CHANNEL, JAN, JESUS, SPACE, TaskHubCase, record
 
 LATER = 10 ** 12
@@ -38,13 +39,16 @@ class ClaimTest(TaskHubCase):
         self.assertEqual(root["task"]["state"], "claimed")
         self.assertEqual(root["labels"]["pastor.phase"], "working")
 
-    def test_a_task_added_on_board_by_another_client_is_followed_as_ready(self):
+    def test_a_task_added_on_board_by_anyone_is_followed_as_ready(self):
         follow_step(self.hub.db)
-        root = self.board.create_task(channel=CHANNEL, text="Fix CSV quoting", profile="herdctrl")
-        follow_step(self.hub.db)
-        task = self.board.message(root["id"])["labels"]["pastor.task"]
-        shown = self.get(f"/v1/tasks/{task}", self.tokens[JAN])
-        self.assertEqual((shown["state"], shown["title"], shown["space"]), ("ready", "Fix CSV quoting", SPACE))
+        for profile in ("herdctrl", "jan", "jesus-claude"):
+            with self.subTest(author=profile):
+                root = self.board.create_task(channel=CHANNEL, text=f"Fix CSV quoting for {profile}", profile=profile)
+                follow_step(self.hub.db)
+                labels = self.board.message(root["id"])["labels"]
+                shown = self.get(f"/v1/tasks/{labels.get('pastor.task')}", self.tokens[JAN])
+                self.assertEqual((shown["state"], shown["space"], labels["pastor.phase"]), ("ready", SPACE, "ready"))
+                self.ok(f"/v1/tasks/{shown['id']}/claim", {}, self.tokens[JAN])
 
 
 class StrictWriteTest(TaskHubCase):
@@ -101,6 +105,20 @@ class WatcherTest(TaskHubCase):
                          {"claim": held["claim"], "record": record(held["task"], 1)}, self.tokens[JESUS])
         self.assertEqual(answer["task"]["state"], "working")
 
+    def test_a_task_board_refuses_to_move_leaves_the_watcher_moving_the_others(self):
+        stuck, other = self.claimed(), self.claimed(JAN)
+        labels = tasks._labels
+
+        def refuse_stuck(tx, row):
+            if row["id"] == stuck["task"]:
+                raise PastorError("board_refused", "Board refused it", "retry")
+            labels(tx, row)
+
+        with mock.patch.object(tasks, "_labels", refuse_stuck):
+            watch_tick(self.hub.db, now=now_ms() + 10 * 60 * 1000)
+        self.assertEqual([self.get(f"/v1/tasks/{held['task']}", self.tokens[JAN])["state"] for held in (stuck, other)],
+                         ["working", "paused"])
+
     def test_a_paused_task_goes_back_on_the_board_at_its_park_deadline(self):
         held = self.claimed()
         watch_tick(self.hub.db, now=now_ms() + 10 * 60 * 1000)
@@ -113,7 +131,18 @@ class WatcherTest(TaskHubCase):
         self.ok(f"/v1/tasks/{held['task']}/records", {"claim": again["claim"], "record": record(
             held["task"], task["record_seq"] + 1, JAN)}, self.tokens[JAN])
         records = self.get(f"/v1/tasks/{held['task']}/records", self.tokens[JESUS])["records"]
-        self.assertEqual([(r["seq"], r["agent"]) for r in records], [(1, JESUS), (2, JAN)])
+        self.assertEqual([(r["seq"], r["agent"]) for r in records], [(1, "hub"), (2, JAN)])
+
+    def test_the_hub_keeps_holding_a_paused_tasks_board_claim_so_no_board_client_takes_it(self):
+        held = self.claimed()
+        self.ok(f"/v1/tasks/{held['task']}/records", {"claim": held["claim"], "record": record(
+            held["task"], 1, kind="paused", reason="usage_limit")}, self.tokens[JESUS])
+        self.hub.board.advance(200)
+        watch_tick(self.hub.db, now=now_ms() + 200 * 1000)
+        self.hub.board.advance(200)
+        with self.assertRaises(BoardError) as taken:
+            self.board.claim(held["board_task"], 300, profile="herdctrl")
+        self.assertEqual(taken.exception.code, "task_claimed")
 
     def test_removing_the_controllers_owner_pauses_the_task(self):
         held = self.claimed(JAN)
@@ -123,14 +152,21 @@ class WatcherTest(TaskHubCase):
 
 
 class AskHumanTest(TaskHubCase):
+    @mock.patch.dict(os.environ, {"PASTOR_SLICE_S": "60"})
     def test_a_question_blocks_the_task_until_a_person_answers(self):
-        held = self.claimed()
-        asked = self.ok(f"/v1/tasks/{held['task']}/ask", {"claim": held["claim"], "question": "Which dialect?"},
-                        self.tokens[JESUS])
-        self.assertEqual((asked["task"]["state"], asked["task"]["question"]), ("blocked", "Which dialect?"))
-        self.assertEqual(self.board.message(held["board_task"])["task"]["state"], "blocked")
-        answered = self.ok(f"/v1/tasks/{held['task']}/answer", {"text": "Excel's"}, self.hub.owner_tokens["jesus"])
-        self.assertEqual(answered["task"]["state"], "ready")
+        for slice_used_up in (False, True):
+            with self.subTest(slice_used_up=slice_used_up):
+                held = self.claimed()
+                if slice_used_up:
+                    shown = self.get(f"/v1/tasks/{held['task']}", self.tokens[JESUS])
+                    watch_tick(self.hub.db, now=shown["slice_ends_ms"] + 1)
+                asked = self.ok(f"/v1/tasks/{held['task']}/ask", {"claim": held["claim"], "question": "Which dialect?"},
+                                self.tokens[JESUS])
+                self.assertEqual((asked["task"]["state"], asked["task"]["question"]), ("blocked", "Which dialect?"))
+                self.assertEqual(self.board.message(held["board_task"])["task"]["state"], "blocked")
+                answered = self.ok(f"/v1/tasks/{held['task']}/answer", {"text": "Excel's"},
+                                   self.hub.owner_tokens["jesus"])
+                self.assertEqual(answered["task"]["state"], "ready")
 
 
 if __name__ == "__main__":

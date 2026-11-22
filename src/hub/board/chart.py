@@ -14,7 +14,7 @@ TRANSITIONS: Dict[State, Dict[Event, State]] = {
     "ready": {"CLAIM": "working"},
     "working": {"SLICE_END": "checkin", "CHECKIN": "working", "COMPLETE": "completed", "ASK_HUMAN": "blocked",
                 **STOPS},
-    "checkin": {"CHECKIN": "working", "COMPLETE": "completed", **STOPS},
+    "checkin": {"CHECKIN": "working", "COMPLETE": "completed", "ASK_HUMAN": "blocked", **STOPS},
     "blocked": {"ANSWERED": "ready"},
     "paused": {"RESUME": "working", "OFFER": "offered", "PARK_DEADLINE": "ready"},
     "offered": {"CLAIM_HANDOFF": "working", "RESUME": "working", "VETO": "paused", "OFFER_EXPIRED": "paused"},

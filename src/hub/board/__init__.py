@@ -11,7 +11,16 @@ from hub.board.tasks import (RENEW_BEFORE_MS, claim, create, due, end_slice, hel
 from hub.db import transaction
 
 NETWORK_CHANNEL = network.channel_of(network.SPACE)
-HANDLERS = {"message.posted": delivery.ingest, "task.created": tasks.index_board_task}
+def _posted(tx, event: dict) -> None:
+    message = event["message"]
+    root = message.get("re") or message["id"]
+    if (message["id"] not in tx.board_pending and delivery.by_board_root(tx, root) is None
+            and delivery.space_of(tx, message.get("channel", "")) not in (None, network.SPACE)):
+        tasks.index_board_task(tx, {"message": delivery.call(tx, "message", root)})
+    delivery.ingest(tx, event)
+
+
+HANDLERS = {"message.posted": _posted, "task.created": tasks.index_board_task}
 
 
 def follow_cursor(tx) -> Optional[str]:

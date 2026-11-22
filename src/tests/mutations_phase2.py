@@ -6,10 +6,32 @@ import tempfile
 
 PY = sys.executable
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CLAIM = "tests.test_flow_task_claim."
 cases = [
+ ("a task root on Board becomes a chat thread", "hub/board/__init__.py",
+  "        tasks.index_board_task(tx, {\"message\": delivery.call(tx, \"message\", root)})\n", "        pass\n",
+  CLAIM + "ClaimTest.test_a_task_added_on_board_by_anyone_is_followed_as_ready"),
+ ("the hub stops renewing a paused task's Board claim", "hub/watcher/__init__.py",
+  "                    board.keep_board_claim(tx, row[0], now)", "                    pass",
+  CLAIM + "WatcherTest.test_the_hub_keeps_holding_a_paused_tasks_board_claim_so_no_board_client_takes_it"),
+ ("one task Board refuses stops the watcher's tick", "hub/watcher/__init__.py",
+  "            except PastorError as exc:\n                log_event(\"watcher.act_failed\"",
+  "            except KeyError as exc:\n                log_event(\"watcher.act_failed\"",
+  CLAIM + "WatcherTest.test_a_task_board_refuses_to_move_leaves_the_watcher_moving_the_others"),
+ ("a hub-written record names the paused controller", "hub/board/tasks.py",
+  "\"kind\": \"paused\", \"agent\": HUB,", "\"kind\": \"paused\", \"agent\": row[\"controller\"],",
+  CLAIM + "WatcherTest.test_a_paused_task_goes_back_on_the_board_at_its_park_deadline"),
+ ("a controller at its slice limit cannot ask a person", "hub/board/chart.py",
+  "\"COMPLETE\": \"completed\", \"ASK_HUMAN\": \"blocked\", **STOPS}", "\"COMPLETE\": \"completed\", **STOPS}",
+  CLAIM + "AskHumanTest.test_a_question_blocks_the_task_until_a_person_answers"),
+ ("an agent's work record is delivered as talk", "hub/delivery/__init__.py",
+  "\"WHERE board_message = ?\", (board_id, board_id))", "\"WHERE board_message = ? AND 0\", (board_id, board_id))",
+  "tests.test_flow_work_record.RecordFlowTest.test_a_check_in_posts_its_record_on_board_and_another_agent_reads_it_back"),
+ ("a backslash path is read as inside the repository", "contract/records.py",
+  "re.split(r\"[/\\\\]\", path)", "path.split(\"/\")",
+  "tests.test_flow_work_record.RecordShapeTest.test_a_path_outside_the_repository_is_refused"),
  ("replay gives two receipts", "hub/delivery/__init__.py",
-  'if board_message.get("task") or tx.execute("SELECT 1 FROM messages WHERE board_id = ?", (board_id,)).fetchone():',
-  'if board_message.get("task"):',
+  '"SELECT 1 FROM messages WHERE board_id = ? UNION ALL', '"SELECT 1 FROM messages WHERE 0 AND board_id = ? UNION ALL',
   "tests.test_follower.FollowerTest.test_replaying_the_same_board_events_gives_one_receipt"),
  ("write accepted on token alone (Task-tokenonly)", "hub/board/tasks.py",
   'return (row["state"] in chart.RUNNING and row["controller"] == agent and row["claim_hash"] is not None\n            and hmac.compare_digest(row["claim_hash"], _hash(claim)))',
@@ -58,12 +80,9 @@ cases = [
   "    if event[\"type\"] not in REPOSITORY_EVENTS or not", "    if not",
   "tests.test_network.NetworkTest.test_every_contract_event_type_streams_to_a_reader_and_an_unknown_type_does_not"),
  ("records read from any message whose attachment is named like one", "hub/board/tasks.py",
-  "    for indexed in tx.execute(\"SELECT seq, attachment, sha256 FROM work_records WHERE task = ? ORDER BY seq\", (task,)):\n"
-  "        content = delivery.call(tx, \"attachment\", indexed[\"attachment\"])\n",
-  "    root = delivery.thread_view(tx, task)[\"board_root\"]\n"
-  "    for content in [delivery.call(tx, \"attachment\", a[\"id\"]) for m in delivery.call(tx, \"read_thread\", root)[\"replies\"]\n"
-  "                    for a in m.get(\"attachments\") or [] if a[\"name\"].startswith(\"work_record-\")]:\n"
-  "        indexed = {\"sha256\": hashlib.sha256(content).hexdigest(), \"seq\": 0}\n",
+  "    rows = tx.execute(\"SELECT attachment FROM work_records WHERE task = ? ORDER BY seq\", (task,)).fetchall()\n",
+  "    rows = [{\"attachment\": a[\"id\"]} for m in delivery.call(tx, \"read_thread\", _row(tx, task)[\"board_task\"])"
+  "[\"replies\"]\n            for a in m.get(\"attachments\") or [] if a[\"name\"].startswith(\"work_record-\")]\n",
   "tests.test_flow_work_record.RecordFlowTest.test_only_records_the_hub_posted_are_read_back"),
  ("the summary block is not fitted to a Board message", "hub/board/tasks.py",
   "    while len(_board_text(shown)) > BOARD_TEXT and shown[\"files\"]:", "    while False:",
@@ -95,9 +114,6 @@ cases = [
  ("a retried check-in indexes its own record, not the one that landed", "hub/board/tasks.py",
   "    if landed != uploaded[\"id\"]:", "    if False:",
   "tests.test_flow_work_record.RecordFlowTest.test_a_check_in_retried_after_board_failed_halfway_is_posted_once"),
- ("a send reads ahead only message events (the D4 wedge)", "hub/board/__init__.py",
-  "            dispatch(tx, event)\n", "            if until is None or event.get(\"type\") == \"message.posted\":\n                dispatch(tx, event)\n",
-  "tests.test_follower.FollowerTest.test_a_reply_read_ahead_by_a_send_waits_for_its_task_to_be_followed"),
  ("an event the follower cannot take stops the follower", "hub/board/__init__.py",
   "    except Exception as exc:\n        if isinstance(exc, PastorError)", "    except PastorError as exc:\n        if isinstance(exc, PastorError)",
   "tests.test_follower.FollowerTest.test_an_event_the_follower_cannot_take_is_parked_in_view_and_later_ones_still_arrive"),

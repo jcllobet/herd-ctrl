@@ -5,6 +5,7 @@ from unittest import mock
 from contract.platform import PastorError
 from contract.records import check_work_record, diff_sha256, record_bytes
 from hub import delivery
+from hub.board import follow_step
 from tests.task_support import JAN, JESUS, SPACE, TaskHubCase, record
 
 
@@ -32,7 +33,8 @@ class RecordShapeTest(unittest.TestCase):
         self.assertTrue(caught.exception.message.startswith("$.diff_sha256"))
 
     def test_a_path_outside_the_repository_is_refused(self):
-        for path in ("../secrets.txt", "src/../../etc/passwd", "/etc/passwd", "C:\\Users\\jan\\.ssh\\id_rsa"):
+        for path in ("../secrets.txt", "src/../../etc/passwd", "..\\secrets.txt", "/etc/passwd",
+                     "C:\\Users\\jan\\.ssh\\id_rsa"):
             with self.subTest(path=path):
                 with self.assertRaises(PastorError) as caught:
                     check_work_record(record("t_1", 1, withheld=[{"path": path, "why": "secret"}]))
@@ -80,6 +82,7 @@ class RecordFlowTest(TaskHubCase):
             self.assertIn(f"$.record.{field}", answer["message"])
 
     def test_a_check_in_posts_its_record_on_board_and_another_agent_reads_it_back(self):
+        follow_step(self.hub.db)
         held = self.claimed()
         mine = record(held["task"], 1)
         posted = self.ok(f"/v1/tasks/{held['task']}/records", {"claim": held["claim"], "record": mine},
@@ -93,6 +96,9 @@ class RecordFlowTest(TaskHubCase):
         self.assertEqual((summary["schema"], summary["data"]["seq"], summary["data"]["diff_sha256"]),
                          ("pastor.work_record_summary", 1, diff_sha256(record(held["task"], 1)["diff"])))
         self.assertEqual([a["name"] for a in reply["attachments"]], ["work_record-1.json"])
+        follow_step(self.hub.db)
+        talk = self.ok("/v1/threads/show", {"thread": held["task"]}, self.tokens[JAN])["messages"]
+        self.assertNotIn(reply["text"], [m["text"] for m in talk])
 
     def test_only_records_the_hub_posted_are_read_back(self):
         held = self.claimed()
@@ -117,14 +123,17 @@ class RecordFlowTest(TaskHubCase):
                 raise PastorError("board_unavailable", "the Board server cannot be reached")
             return real(tx, method, *args, **kwargs)
 
-        first = record(held["task"], 1)
+        snapshot = {"ref": "refs/pastor/snapshots/1", "commit": "a" * 40, "taken_at_ms": 1}
+        first = record(held["task"], 1, snapshot=snapshot)
         with mock.patch.object(delivery, "call", labels_fail):
             status, answer = self.checkin(held, first)
         self.assertEqual((status, answer.get("error")), (503, "board_unavailable"))
-        self.assertEqual(self.checkin(held, record(held["task"], 1, at_ms=first["at_ms"] + 1))[0], 200)
+        retried = record(held["task"], 1, at_ms=first["at_ms"] + 1, snapshot={**snapshot, "commit": "b" * 40})
+        self.assertEqual(self.checkin(held, retried)[0], 200)
         on_board = [m for m in self.board.read_thread(held["board_task"])["replies"] if m["attachments"]]
         self.assertEqual(len(on_board), 1)
         self.assertEqual(self.get(f"/v1/tasks/{held['task']}/records", self.tokens[JAN])["records"], [first])
+        self.assertEqual(self.get(f"/v1/tasks/{held['task']}", self.tokens[JAN])["snapshot_commit"], "a" * 40)
 
     def test_completion_takes_a_completed_record_and_completes_the_board_task(self):
         held = self.claimed()

@@ -207,6 +207,25 @@ def run(folder: str, ports: range, keep: bool) -> int:
         steps.check("records forged on Board by any profile are never read back as records", status == 200
                     and [(r["seq"], len(r["files"])) for r in records] == [(1, 1), (2, 200)],
                     f"status {status}, {[(r.get('seq'), r.get('note')) for r in records]}")
+
+        call(hub + "/v1/agents/register", {"agent": "jesus/claude", "owner": "jesus", "space": task["space"],
+                                           "kind": "local_harness"}, tokens["jesus"]["owner"])
+        for profile in ("jan", "jesus-claude"):
+            made = herdctrl.create_task(channel=root["channel"], text=f"Fix CSV quoting, added by {profile}",
+                                        profile=profile)
+            labelled = wait_until(lambda: herdctrl.message(made["id"])["labels"].get("pastor.phase") and
+                                  herdctrl.message(made["id"])["labels"], 5)
+            board_task = (labelled or {}).get("pastor.task", "")
+            status, shown = jan.tool("pastor_task", action="show", task=board_task)
+            steps.check(f"P2-D1: a task added on Board as {profile} becomes a ready Pastor task",
+                        status == 200 and shown.get("state") == "ready" and labelled.get("pastor.phase") == "ready",
+                        f"labels {labelled}, status {status}, {str(shown)[:200]}")
+            status, held = jan.tool("pastor_task", action="claim", task=board_task)
+            record = dict(work_record(jan, board_task, 1), repo=task["space"])
+            checked, posted = jan.tool("pastor_task", action="checkin", task=board_task, record=record)
+            steps.check(f"P2-D1: Jan's agent claims the task added as {profile} and checks in on it",
+                        status == 200 and checked == 200 and posted.get("task", {}).get("state") == "working",
+                        f"claim {status}, check-in {checked}, {str(posted)[:200]}")
     finally:
         for laptop in laptops:
             laptop.stop()

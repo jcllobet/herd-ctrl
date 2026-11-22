@@ -387,3 +387,21 @@ Context. The third phase 1 verifier found that `/v1/decide` replayed any act id 
 | `statecharts/network` has a second repository: `Network-lookup.cfg`, where an agent's route looks a resource up by id alone, breaks `OwnRoutesStayInTheirRepository` in one step; the design configuration holds all seven rules | No model of it | The model is thin: the bug is one step deep | Never |
 
 Not settled. `agent.left` stays in `event@1` and the stream's list with no writer. The 409 for a taken id tells a caller the id exists somewhere.
+
+### Phase 2 fix 2: Board tasks by anyone, and the watcher's loose ends (2026-11-22)
+
+Context. The second phase 2 verifier found that a task a member or an agent adds on Board never became a Pastor task: a real `board serve` logs `message.posted` for the task's root before `task.created`, the follower indexed the root as a chat thread, and `task.created` was parked on the unique `board_root`. The tests added Board tasks only as an unknown profile, which the follower skips. Four behaviors had no failing test. These are D66 to D69 in `flows.json`.
+
+| Decision | Alternatives rejected | What we give up | Reconsider when |
+|---|---|---|---|
+| A thread's kind is what Board says its root is, whatever order the events come in: a Board message whose root has no thread yet, in a known repository, reads the root from Board, and a task root is indexed as a task before the message is ingested. `task.created` indexes it the same way and does nothing the second time | Waiting for `task.created` to index the root, which a real Board logs second; turning a chat thread into a task afterwards | One Board read for the first message of each thread a Board client starts | Board puts the task on `message.posted` |
+| The fake Board logs a task's `message.posted` with no `task` and no `board.task` label, as the real one does; the contract case pins it against both | | | |
+| The work record index has no hash (migration `0011`). Supersedes "checked against the hash" in phase 2 fix round 1 | Testing the check and failing only the changed record | A changed attachment on a broken Board is served as it is | Board is run by someone the hub does not trust |
+| The `note_cut` fallback in `_fitted` is deleted: with every file dropped the summary is at most about 8,600 characters, under Board's 10,000 | Keeping an unreachable branch | Board refuses with `502 board_refused` if that bound is ever wrong | The summary gains a field |
+| A record the hub writes names `hub` as its `agent`; `paused.by` still names the controller it paused | The controller, which the record did not come from | None | Never |
+| The watcher logs a `PastorError` on one task as `watcher.act_failed` and goes on with the next, so one Board refusal no longer ends the tick and its claim renewals | | None | Never |
+| A controller whose slice is used up may ask a person: the chart has `checkin` to `blocked` on `ASK_HUMAN`, as `statecharts/task` allows | Removing the move from the model | None | Never |
+| The follower skips a Board message the work record index names, so an agent's record is not also a `say` message in the thread. `space_of` looks a channel up among the agents' repositories only, since every thread is in one | | The lookup is still a scan of the agents' repositories per Board event | Agents number in the thousands |
+| `test_a_mention_on_board_reaches_the_named_agent` folded into the test of who a Board message reaches. The mutation "a send reads ahead only message events" is retired: a task root's own `message.posted` now indexes the task, so skipping `task.created` loses nothing | | | |
+
+Not settled. Delivery still reaches the follower's `drain` through `FOLLOWERS`, filled when `hub.board` is imported, with state on shared objects (`tx.board_pending`, `database.board_schema_ready`). The hub MCP writes `tool_claims` in a transaction of its own after the claim, and leaves a row behind when the claim is lost; the next claim replaces it.

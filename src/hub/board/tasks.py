@@ -144,7 +144,7 @@ def _index(tx, root: dict, space: str, author: str):
 
 def index_board_task(tx, event: dict) -> None:
     root = event.get("message") or {}
-    if not root.get("id") or tx.execute("SELECT 1 FROM tasks WHERE board_task = ?", (root["id"],)).fetchone():
+    if not root.get("task") or tx.execute("SELECT 1 FROM tasks WHERE board_task = ?", (root["id"],)).fetchone():
         return
     space = delivery.space_of(tx, root.get("channel", ""))
     if space is None or space == network.SPACE:
@@ -235,8 +235,6 @@ def _fitted(record: dict, attachment: str) -> str:
     shown = summary(record, attachment)
     while len(_board_text(shown)) > BOARD_TEXT and shown["files"]:
         shown["files"].pop()
-    if len(_board_text(shown)) > BOARD_TEXT:
-        shown.update(note="", note_cut=True)
     return _board_text(shown)
 
 
@@ -252,12 +250,11 @@ def _post_record(tx, row, record: dict, author: str) -> Tuple[dict, dict]:
                            profile=registry.board_profile(tx, author))
     landed = posted["attachments"][0]["id"]
     if landed != uploaded["id"]:
-        content = delivery.call(tx, "attachment", landed)
-        record = json.loads(content)
+        record = json.loads(delivery.call(tx, "attachment", landed))
         log_event("record.landed_earlier", task=row["id"], seq=record["seq"], board_message=posted["id"])
-    tx.execute("INSERT INTO work_records(task, seq, kind, agent, board_message, attachment, sha256, posted_ms) "
-               "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (row["id"], record["seq"], record["kind"], record["agent"],
-                                                   posted["id"], landed, hashlib.sha256(content).hexdigest(), now_ms()))
+    tx.execute("INSERT INTO work_records(task, seq, kind, agent, board_message, attachment, posted_ms) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?)", (row["id"], record["seq"], record["kind"], record["agent"],
+                                                posted["id"], landed, now_ms()))
     tx.execute("UPDATE tasks SET record_seq = ?, snapshot_commit = coalesce(?, snapshot_commit), updated_ms = ? "
                "WHERE id = ?", (record["seq"], (record.get("snapshot") or {}).get("commit"), now_ms(), row["id"]))
     append(tx, space=row["space"], type="record.posted", actor=author, thread=row["id"],
@@ -360,7 +357,7 @@ def _hub_record(row, reason: str) -> dict:
     saved = row["record_seq"]
     note = (f"Paused by the hub: {reason}. The latest saved work is record {saved}." if saved
             else f"Paused by the hub: {reason}. No work record was saved before the pause.")
-    return {"task": row["id"], "repo": row["space"], "seq": saved + 1, "kind": "paused", "agent": row["controller"],
+    return {"task": row["id"], "repo": row["space"], "seq": saved + 1, "kind": "paused", "agent": HUB,
             "harness": None, "at_ms": now_ms(), "reason": reason, "resets_at_ms": None, "base": None, "on_main": [],
             "snapshot": None, "files": [], "diff": "", "diff_truncated": False, "diff_sha256": diff_sha256(""),
             "withheld": [], "note": note}
@@ -418,14 +415,8 @@ def keep_board_claim(tx, row, now: int) -> None:
 
 
 def records(tx, task: str) -> List[dict]:
-    found = []
-    for indexed in tx.execute("SELECT seq, attachment, sha256 FROM work_records WHERE task = ? ORDER BY seq", (task,)):
-        content = delivery.call(tx, "attachment", indexed["attachment"])
-        if hashlib.sha256(content).hexdigest() != indexed["sha256"]:
-            raise PastorError("board_refused", f"Board returned work record {indexed['seq']} of task {task} changed",
-                              "Board attachments never change; check the Board server's storage.")
-        found.append(json.loads(content))
-    return found
+    rows = tx.execute("SELECT attachment FROM work_records WHERE task = ? ORDER BY seq", (task,)).fetchall()
+    return [json.loads(delivery.call(tx, "attachment", row["attachment"])) for row in rows]
 
 
 network.on_access_lost(_access_lost)

@@ -269,7 +269,7 @@ class FakeBoard:
             found.append({"schema": schema["name"], "version": schema["version"], "data": data})
         return found
 
-    def _write_message(self, actor, body: Dict[str, Any], extra_labels: Optional[Dict[str, str]] = None):
+    def _write_message(self, actor, body: Dict[str, Any]):
         channel, re_id, text = body.get("channel"), body.get("re"), body.get("text")
         if (channel is None) == (re_id is None):
             raise _invalid("a post needs `channel`; a reply needs `re`")
@@ -305,7 +305,7 @@ class FakeBoard:
         id = str(len(self._log) + 1)
         message = {"id": id, "channel": root["channel"] if root else channel, "text": text,
                    "re": root["id"] if root else None, "replyTo": parent["id"] if parent and parent is not root else None,
-                   "thread": root["thread"] if root else str(uuid.uuid4()), "labels": {**labels, **(extra_labels or {})},
+                   "thread": root["thread"] if root else str(uuid.uuid4()), "labels": dict(labels),
                    "reactions": {}, "by": self._by(actor), "noSync": False, "origin": None, "from": None,
                    "createdAt": _iso(self.now_ms()), "editedAt": None, "deleted": False, "undelivered": {},
                    "attachments": attachments, "links": [], "version": int(id), "revision": int(id),
@@ -457,8 +457,9 @@ class FakeBoard:
         with self._changed:
             key = body.get("id")
             repeat = key is not None and (actor["id"], key) in self._posts
-            message, mentions = self._write_message(actor, body, {"board.task": "ready"})
+            message, mentions = self._write_message(actor, body)
             if not repeat:
+                message["labels"]["board.task"] = "ready"
                 message["task"] = {"state": "ready", "owner": PRINCIPAL, "by": actor["id"], "for": None, "epoch": 0,
                                    "blocked": None, "result": None, "reason": None, "needs": [], "claim": None}
                 self._append("task.created", {"id": message["id"], "needs": [], "for": None, "by": self._by(actor),

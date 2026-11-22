@@ -160,6 +160,7 @@ class BoardContract:
         self.board.complete(task["id"], claim["epoch"], claim["token"])
         events, _ = self.board.events(after=head, re=task["id"])
         self.assertEqual([e["type"] for e in events], ["message.posted", "task.created", "task.claimed", "task.completed"])
+        self.assertEqual((events[0]["message"].get("task"), events[0]["message"]["labels"]), (None, {}))
         self.assertEqual(events[2]["payload"]["epoch"], 1)
 
     def test_an_attachment_round_trips_byte_for_byte(self):

@@ -1766,6 +1766,7 @@
       "on": {
        "CHECKIN": "working",
        "COMPLETE": "completed",
+       "ASK_HUMAN": "blocked",
        "PAUSE": "paused",
        "LEASE_LAPSED": "paused",
        "MEMBER_REMOVED": "paused",
@@ -3878,6 +3879,61 @@
    "by": "phase 1 fix 3",
    "source": "DECISIONS.md, Phase 1 fix 3",
    "reconsider_when": "Never"
+  },
+  {
+   "id": "D66",
+   "date": "2026-11-22",
+   "about": [
+    "follower"
+   ],
+   "question": "How does the follower tell a task root from a chat root when Board logs message.posted before task.created?",
+   "decision": "By what Board says the root is, not by which event comes first: a message whose root has no thread yet, in a known repository, reads the root from Board and indexes it as a task when Board says it is one; task.created indexes it the same way and does nothing the second time. A chat thread is indexed only after that",
+   "why": "a real board serve logs message.posted for a task's root before task.created, so a task added by a member or an agent became a chat thread and its task.created was parked on the unique board_root",
+   "by": "phase 2 fix 2",
+   "source": "DECISIONS.md, Phase 2 fix 2",
+   "reconsider_when": "Board puts the task on message.posted"
+  },
+  {
+   "id": "D67",
+   "date": "2026-11-22",
+   "about": [
+    "follower"
+   ],
+   "question": "Does the hub check a work record's attachment against a stored hash?",
+   "decision": "No. The index keeps task, seq, Board message and attachment; the SHA-256 column and the check are deleted (migration 0011)",
+   "why": "Board is trusted for every other piece of task state, its attachments never change, and only the hub's own uploads are indexed; the check guarded only against a broken Board server, and failed the whole route when it fired",
+   "by": "phase 2 fix 2",
+   "source": "DECISIONS.md, Phase 2 fix 2",
+   "supersedes": "D55",
+   "reconsider_when": "Board is run by someone the hub does not trust"
+  },
+  {
+   "id": "D68",
+   "date": "2026-11-22",
+   "about": [
+    "watcher",
+    "follower"
+   ],
+   "question": "Who is the writer of a record the hub writes, and what stops one task from stopping the watcher?",
+   "decision": "A hub-written paused record names hub as its agent. The watcher logs a PastorError on one task (watcher.act_failed) and moves on to the next. A controller whose slice is used up (checkin) may ask a person, as statecharts/task allows",
+   "why": "the record named the paused controller though the hub wrote it; one Board refusal ended the whole tick, renewals included; the chart had no move from checkin to blocked while Task.tla did",
+   "by": "phase 2 fix 2",
+   "source": "DECISIONS.md, Phase 2 fix 2",
+   "reconsider_when": "Phase 6"
+  },
+  {
+   "id": "D69",
+   "date": "2026-11-22",
+   "about": [
+    "follower",
+    "delivery"
+   ],
+   "question": "Is an agent's work record also delivered as a message?",
+   "decision": "No. The follower skips any Board message the work record index names, as it skips the hub's own. The repository of a Board channel is looked up among the agents' repositories only",
+   "why": "an agent's record reached the thread as a say message holding the summary JSON; the channel lookup scanned every thread for each Board event, and a thread's repository is always one an agent registered in",
+   "by": "phase 2 fix 2",
+   "source": "DECISIONS.md, Phase 2 fix 2",
+   "reconsider_when": "Never"
   }
  ],
  "build_first": [
@@ -4474,7 +4530,7 @@
     "one row per Board task: the hub's t_ id, the Board task id, the Board claim token while held",
     "state moves only along the task chart (src/hub/board/chart.py), by a conditional update on state and epoch",
     "a write is accepted only from the controller holding the matching claim while working or checkin",
-    "work_records: one row per work record the hub posted (task, seq, Board message, attachment, SHA-256), written in the same transaction as the post; records are read only through it"
+    "work_records: one row per work record the hub posted (task, seq, Board message, attachment), written in the same transaction as the post; records are read only through it"
    ],
    "states": {
     "initial": "ready",
@@ -4500,6 +4556,7 @@
       "on": {
        "CHECKIN": "working",
        "COMPLETE": "completed",
+       "ASK_HUMAN": "blocked",
        "PAUSE": "paused",
        "LEASE_LAPSED": "paused",
        "MEMBER_REMOVED": "paused",

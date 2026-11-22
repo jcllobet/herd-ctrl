@@ -402,7 +402,7 @@ def on_post(follow: Callable[..., object]) -> None:
 def space_of(tx, channel: str) -> Optional[str]:
     if channel == network.SPACE:
         return network.SPACE
-    rows = tx.execute("SELECT space FROM agents WHERE space IS NOT NULL UNION SELECT space FROM threads")
+    rows = tx.execute("SELECT DISTINCT space FROM agents WHERE space IS NOT NULL")
     return next((row["space"] for row in rows if network.channel_of(row["space"]) == channel), None)
 
 
@@ -428,7 +428,8 @@ def ingest(tx, event: dict) -> Optional[dict]:
     board_id = board_message["id"]
     if board_id in tx.board_pending:
         return _store(tx, *tx.board_pending.pop(board_id), board_id)
-    if board_message.get("task") or tx.execute("SELECT 1 FROM messages WHERE board_id = ?", (board_id,)).fetchone():
+    if tx.execute("SELECT 1 FROM messages WHERE board_id = ? UNION ALL SELECT 1 FROM work_records "
+                  "WHERE board_message = ?", (board_id, board_id)).fetchone():
         return None
     space = space_of(tx, board_message.get("channel", ""))
     author = identity_of_actor(tx, (board_message.get("by") or {}).get("actor"))

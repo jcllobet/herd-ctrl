@@ -50,14 +50,18 @@ class FollowerTest(TaskHubCase):
         self.assertEqual([r["text"] for r in self.board.read_thread(self.root)["replies"]], ["which test db?"])
 
     def test_a_message_from_another_board_client_reaches_the_agents_it_mentions_and_the_controller_only(self):
-        self.board.post(re=self.root, text="the sqlite one", profile="jan-claude")
+        jan = self.board.post(re=self.root, text="the sqlite one", profile="jan-claude")
+        asked = f"{encode_mention(jan['by']['actor'])} can you check the CSV writer?"
+        self.board.post(channel=CHANNEL, text=asked, profile="jesus")
         follow_step(self.hub.db)
         self.assertEqual(self.seen("the sqlite one"), (1, 0))
+        inbox = self.ok("/v1/inbox", {}, self.tokens[JAN])["messages"]
+        self.assertEqual([m["from"] for m in inbox if "can you check the CSV writer?" in m["framed"]], ["jesus"])
         held = self.claimed(JAN)
         self.board.post(re=held["board_task"], text="use the sqlite db", profile="jesus")
         follow_step(self.hub.db)
         inbox = self.ok("/v1/inbox", {}, self.tokens[JAN])["messages"]
-        self.assertEqual([(m["from"], m["thread"]) for m in inbox if m["from"] == "jesus"], [("jesus", held["task"])])
+        self.assertEqual([m["from"] for m in inbox if m["thread"] == held["task"] and m["from"] != "hub"], ["jesus"])
 
     def test_replaying_the_same_board_events_gives_one_receipt(self):
         with transaction(self.hub.db, write=False) as tx:
@@ -80,18 +84,6 @@ class FollowerTest(TaskHubCase):
         in_hub = [m["text"] for m in self.get_thread()["messages"]]
         self.assertEqual(on_board, ["which test db?", "from herdctrl", "from the harness", "from the board cli"])
         self.assertEqual(in_hub, on_board)
-
-    def test_a_mention_on_board_reaches_the_named_agent(self):
-        jan = self.board.post(channel=CHANNEL, text="hello", profile="jan-claude")
-        follow_step(self.hub.db)
-        actor = jan["by"]["actor"]
-        handle = jan["author"]["handle"]
-        posted = self.board.post(channel=CHANNEL, text=f"@{handle} can you check the CSV writer?", profile="jesus")
-        follow_step(self.hub.db)
-        self.assertIn(actor, posted["text"])
-        inbox = self.ok("/v1/inbox", {}, self.tokens[JAN])["messages"]
-        self.assertIn("can you check the CSV writer?", inbox[-1]["framed"])
-        self.assertEqual(inbox[-1]["from"], "jesus")
 
     def test_a_board_author_is_known_only_by_a_profile_the_hub_gave_to_one_member_identity(self):
         with transaction(self.hub.db) as tx:

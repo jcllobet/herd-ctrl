@@ -17,10 +17,13 @@ def watch_tick(db, now: Optional[int] = None) -> None:
         with transaction(db, write=False) as tx:
             due = [row["id"] for row in board.due(tx, where, (now,))]
         for task in due:
-            with transaction(db) as tx:
-                row = board.due(tx, "id = ? AND " + where, (task, now))
-                if row:
-                    act(tx, row[0])
+            try:
+                with transaction(db) as tx:
+                    row = board.due(tx, "id = ? AND " + where, (task, now))
+                    if row:
+                        act(tx, row[0])
+            except PastorError as exc:
+                log_event("watcher.act_failed", task=task, act=act.__name__, error=exc.code)
     with transaction(db, write=False) as tx:
         held = [row["id"] for row in board.due(tx, "board_token IS NOT NULL AND board_until_ms <= ?",
                                                 (now + board.RENEW_BEFORE_MS,))]

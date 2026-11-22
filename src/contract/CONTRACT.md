@@ -118,7 +118,7 @@ Posted in the task thread at each check-in, pause and completion (handoff and la
 
 Limits, checked at the hub by `contract.records.check_work_record`: at most 200 files (and 200 withheld files and intents), the inline diff at most 32,768 bytes, the record at most 65,536 bytes as compact UTF-8 JSON, and `diff_sha256` is the SHA-256 of the diff unless `diff_truncated`. Every record within them is accepted; one past them is `400 invalid_input`. A path in `files`, `withheld` or `intents` is relative to the repository root: an absolute path or one with `..` is `400 invalid_input`.
 
-Only the hub writes work records. It keeps an index of the records it posted (task, seq, Board message, attachment, SHA-256), written in the same step as the post, and `GET /v1/tasks/{id}/records` returns exactly those, read from their attachments. A summary block or attachment any other Board client posts in the thread is a message, never a record. A post that failed halfway is safe to retry: the same claim and seq give the same Board message, and the hub keeps the record that landed.
+Only the hub writes work records. It keeps an index of the records it posted (task, seq, Board message, attachment), written in the same step as the post, and `GET /v1/tasks/{id}/records` returns exactly those, read from their attachments. A summary block or attachment any other Board client posts in the thread is a message, never a record. A post that failed halfway is safe to retry: the same claim and seq give the same Board message, and the hub keeps the record that landed. A record the hub writes itself, a pause after a lapsed lease or a lost member, names `hub` as its `agent`; the task's `paused.by` names the controller it paused.
 
 ## Event (`event@1`)
 
