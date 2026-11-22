@@ -259,21 +259,13 @@ class NetworkTest(unittest.TestCase):
         with mock.patch.object(boardlink, "decode_mentions", breaks):
             follow_step(self.hub.db)
 
-    def test_no_route_serves_a_repository_to_a_member_who_lost_it_or_to_an_agent_registered_elsewhere(self):
+    def test_no_route_serves_a_repository_to_a_member_who_lost_it(self):
         jan_agent, work = self.ledger_work()
         held = self.hub.post(f"/v1/tasks/{work['task']}/claim", {}, work["jesus"])[1]
         self.assertEqual(self.hub.post(f"/v1/tasks/{work['task']}/records", {"claim": held["claim"], "record": record(
             work["task"], 1, "jesus/a#led", repo=OTHER, note=SECRET)}, work["jesus"])[0], 200)
         self.park_in_ledger(work["root"])
         thread, task, claim = {"thread": work["thread"]}, f"/v1/tasks/{work['task']}", {"claim": "c"}
-        payments = self.hub.register("jan", JAN, space=REPO)
-        elsewhere = {"thread": self.hub.post("/v1/threads/show", thread, payments),
-                     "task": self.hub.get(task, payments), "claim": self.hub.post(f"{task}/claim", {}, payments)}
-        for name, (status, answer) in elsewhere.items():
-            self.assertIn(status, (403, 404), f"{name}: {answer}")
-            self.assertNotIn(SECRET, json.dumps(answer))
-        answer, failed = Client(self.hub, payments).tool("pastor_task", action="show", task=work["task"])
-        self.assertEqual((failed, answer.get("error")), (True, "forbidden"))
         self.assertEqual(self.access("jan", [REPO])[0], 200)
         parked = {login: self.hub.get("/v1/board/parked", self.hub.owner_tokens[login])[1]["parked"]
                   for login in ("jesus", "jan")}
@@ -322,8 +314,82 @@ class NetworkTest(unittest.TestCase):
                 with self.subTest(route=key, token=role):
                     status, answer = (self.hub.get(path, tokens[role]) if body is None
                                       else self.hub.post(path, body, tokens[role]))
-                    self.assertEqual(status, 403, answer)
+                    self.assertIn(status, (403, 404), answer)
                     self.assertNotIn(SECRET, json.dumps(answer))
+
+    def test_an_own_route_acting_on_another_repositorys_resource_answers_as_for_an_unknown_id(self):
+        self.bring_in_jan(repos=[REPO, OTHER])
+        beta = {owner: self.hub.register(owner, f"{owner}/a#b", space=OTHER) for owner in ("jesus", "jan")}
+        alpha = {owner: self.hub.register(owner, f"{owner}/a#a", space=REPO) for owner in ("jesus", "jan")}
+        for token in [*beta.values(), *alpha.values()]:
+            self.assertEqual(self.hub.post("/v1/agents/signal", {"signal": "session_start"}, token)[0], 200)
+
+        def opened(token, other):
+            body = {"app": "discuss", "topic": SECRET, "with": [other]}
+            status, body = self.hub.post("/v1/threads/open", body, token)
+            self.assertEqual(status, 200, body)
+            return body["thread"]["id"]
+
+        tb, ta = opened(beta["jesus"], "jan/a#b"), opened(alpha["jesus"], "jan/a#a")
+        act = {"id": "01BETAACT", "from": "jan/a#b", "act": "share_context", "text": SECRET, "thread": tb,
+               "to": [{"kind": "thread", "id": tb}]}
+        self.assertEqual(self.hub.post("/v1/decide", act, beta["jan"])[0], 200)
+        said = {"id": "01BETAMSG", "from": "jesus/a#b", "act": "say", "text": SECRET,
+                "to": [{"kind": "owner", "id": "jan"}]}
+        self.assertEqual(self.hub.post("/v1/send", said, beta["jesus"])[0], 200)
+        touch = {"file": "ledger/settle.py", "symbol": "settle", "kind": "signature", "base_hash": "b0"}
+        self.assertEqual(self.hub.post("/v1/touches", touch, beta["jesus"])[0], 200)
+        status, task = self.hub.post("/v1/tasks", {"text": SECRET}, beta["jesus"])
+        self.assertEqual(status, 200, task)
+        jan, mcp = alpha["jan"], Client(self.hub, alpha["jan"])
+        fresh = lambda: {"id": new_id(), "from": "jan/a#a", "act": "say", "text": "t"}
+        to_thread = lambda i: [{"kind": "thread", "id": i}]
+
+        def http(path, body=None):
+            return self.hub.get(path, jan) if body is None else self.hub.post(path, body, jan)
+
+        def tool(name, **args):
+            answer, failed = mcp.tool(name, **args)
+            return (404 if answer.get("error") == "not_found" else 403 if failed else 200), answer
+
+        named = {
+            ("POST", "/v1/send", "thread"): lambda i: http("/v1/send", {**fresh(), "to": to_thread(i)}),
+            ("POST", "/v1/send", "reply"): lambda i: http("/v1/send", {**fresh(), "in_reply_to": i,
+                                                                       "to": [{"kind": "agent", "id": "jesus/a#a"}]}),
+            ("POST", "/v1/decide", "thread"): lambda i: http("/v1/decide", {**act, "id": new_id(), "from": "jan/a#a",
+                                                                            "thread": i, "to": to_thread(i)}),
+            ("POST", "/v1/inbox", "thread"): lambda i: http("/v1/inbox", {"thread": i}),
+            ("POST", "/v1/receipts", "message"): lambda i: http("/v1/receipts", {"message": i, "state": "read"}),
+            ("POST", "/mcp", "inbox"): lambda i: tool("pastor_inbox", thread=i),
+            ("POST", "/mcp", "task"): lambda i: tool("pastor_task", action="show", task=i),
+            ("POST", "/v1/threads/show", "thread"): lambda i: http("/v1/threads/show", {"thread": i}),
+            ("POST", "/v1/tasks/{id}/claim", "task"): lambda i: http(f"/v1/tasks/{i}/claim", {}),
+        }
+        ids = {"thread": tb, "reply": "01BETAMSG", "message": "01BETAMSG", "inbox": tb, "task": task["id"]}
+        replayed = {
+            "act": http("/v1/decide", {**act, "from": "jan/a#a", "thread": ta}),
+            "message": http("/v1/send", {**said, "from": "jan/a#a", "to": [{"kind": "agent", "id": "jesus/a#a"}]}),
+            "register": self.hub.post("/v1/agents/register", {"agent": "jan/a#b", "owner": "jan", "space": REPO,
+                                                              "kind": "local_harness"}, self.hub.owner_tokens["jan"]),
+        }
+        unnamed = {"inbox": http("/v1/inbox", {"after_seq": 0}), "hold": http("/v1/hold", {"files": [touch["file"]]}),
+                   "touch": http("/v1/touches", {**touch, "symbol": "other"})}
+        own = {key for key, route in self.hub.server.routes.items() if route.scope == network.OWN}
+        nothing_named = {("POST", "/v1/agents/signal"), ("GET", "/mcp"), ("POST", "/v1/hold"), ("POST", "/v1/touches")}
+        self.assertEqual(own - {key[:2] for key in named} - nothing_named, set())
+        for key, call in named.items():
+            with self.subTest(route=key):
+                (status, answer), (unknown_status, unknown) = call(ids[key[2]]), call("t_UNKNOWN0000")
+                self.assertIn(status, (403, 404), answer)
+                self.assertEqual((status, json.dumps(answer).replace(ids[key[2]], "ID")),
+                                 (unknown_status, json.dumps(unknown).replace("t_UNKNOWN0000", "ID")))
+        for name, (status, answer) in replayed.items():
+            with self.subTest(replayed=name):
+                self.assertEqual(status, 409, answer)
+        for name, (status, answer) in [*replayed.items(), *unnamed.items()]:
+            with self.subTest(leak=name):
+                self.assertNotIn(SECRET, json.dumps(answer))
+                self.assertNotIn("jesus/a#b", json.dumps(answer))
 
     def test_losing_access_to_a_repository_pauses_the_members_running_tasks_there(self):
         jan_agent, work = self.ledger_work()

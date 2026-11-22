@@ -106,7 +106,7 @@ class Walk:
         self.ids = {"A": f"jesus/codex#a{n}", "B": f"jan/claude-code#b{n}", "G": f"jesus/grok{n}"}
         self.letters = {real: letter for letter, real in self.ids.items()}
         self.ids_used = itertools.count()
-        space = f"github.com/conformance/walk{n}"
+        space = self.space = f"github.com/conformance/walk{n}"
         with transaction(db) as tx:
             for letter, (owner, kind) in {"A": ("jesus", "local_harness"), "B": ("jan", "local_harness"),
                                           "G": ("jesus", "hosted_agent")}.items():
@@ -118,7 +118,8 @@ class Walk:
                 registry.record_signal(tx, self.ids[letter], "webhook_healthy" if letter == "G" else "session_start")
             self.thread = delivery.open_thread(tx, space=space, app="discuss", topic="How do refund() changes land?",
                                               opened_by=self.ids["A"], parties=[self.ids["A"], self.ids["B"]])["id"]
-            self.decision = decisions.open_decision(tx, thread=self.thread, question="How do refund() changes land?",
+            self.decision = decisions.open_decision(tx, thread=self.thread, space=space,
+                                                    question="How do refund() changes land?",
                                                     mode=REAL_MODE[mode])["id"]
         self.callers = {letter: registry.Caller(real, real.split("/")[0], "hosted" if letter == "G" else "agent", space)
                         for letter, real in self.ids.items()}
@@ -172,11 +173,11 @@ class Walk:
 
     def owner(self, choice):
         with transaction(self.db) as tx:
-            return decisions.owner_choice(tx, owner="jesus", decision=self.decision, choice=choice)
+            return decisions.owner_choice(tx, owner="jesus", decision=self.decision, space=self.space, choice=choice)
 
     def join(self, role, consenting=()):
         with transaction(self.db) as tx:
-            decisions.join(tx, thread=self.thread, agent=self.ids["G"], role=role,
+            decisions.join(tx, thread=self.thread, space=self.space, agent=self.ids["G"], role=role,
                            consenting=[self.ids[p] for p in consenting])
 
     def signal(self, letter, online):

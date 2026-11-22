@@ -54,10 +54,14 @@ def _hash(claim: str) -> str:
     return hashlib.sha256(claim.encode()).hexdigest()
 
 
+def no_task(task: str) -> PastorError:
+    return PastorError("not_found", f"no task {task}", "Use a task id from GET /v1/tasks/{id} or task.ready.")
+
+
 def _row(tx, task: str):
     row = tx.execute(f"SELECT {COLUMNS} FROM tasks WHERE id = ?", (task,)).fetchone()
     if row is None:
-        raise PastorError("not_found", f"no task {task}", "Use a task id from GET /v1/tasks/{id} or task.ready.")
+        raise no_task(task)
     return row
 
 
@@ -130,7 +134,7 @@ def _index(tx, root: dict, space: str, author: str):
     log_event("task.ready", task=row["id"], board_task=root["id"])
     readers = [agent for agent in _live_readers(tx, space) if agent != author]
     if readers:
-        delivery.notify(tx, thread=row["id"], to=readers, urgency="normal",
+        delivery.notify(tx, thread=row["id"], space=space, to=readers, urgency="normal",
                         text=f"Task {row['id']} is ready in {space}: {row['title']}. Claim it with "
                              f"pastor_task(action=\"claim\", task=\"{row['id']}\").",
                         data=[{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "task_ready", "task": row["id"]}}])
@@ -169,7 +173,7 @@ def _new_claim(caller, row, now: int) -> dict:
 
 
 def _claimed(tx, row, token: str) -> dict:
-    delivery.join(tx, thread=row["id"], agent=row["controller"], role="party")
+    delivery.join(tx, thread=row["id"], space=row["space"], agent=row["controller"], role="party")
     return {"task": view(row), "claim": token, "epoch": row["epoch"], "lease_until_ms": row["lease_until_ms"],
             "slice_ends_ms": row["slice_ends_ms"]}
 
@@ -242,7 +246,7 @@ def _post_record(tx, row, record: dict, author: str) -> Tuple[dict, dict]:
     name = f"work_record-{record['seq']}.json"
     uploaded = delivery.call(tx, "upload", name, "application/json", content)
     key = hashlib.sha256(f"{row['id']}|{record['seq']}|{row['claim_hash']}".encode()).hexdigest()[:32]
-    posted = delivery.call(tx, "post", re=delivery.thread_view(tx, row["id"])["board_root"],
+    posted = delivery.call(tx, "post", re=delivery.thread_view(tx, row["id"], row["space"])["board_root"],
                            text=_fitted(record, name), attachments=[uploaded["id"]],
                            id=f"wr-{row['id']}-{record['seq']}-{key}", labels={"pastor.task": row["id"]},
                            profile=registry.board_profile(tx, author))
@@ -332,7 +336,8 @@ def ask(tx, caller, task: str, claim: str, question: str) -> dict:
     delivery.call(tx, "block", row["board_task"], question[:1000], epoch=row["board_epoch"], token=row["board_token"])
     after = _move(tx, row, "ASK_HUMAN", caller.agent, question=question, board_epoch=None, board_token=None,
                   board_until_ms=None)
-    delivery.notify(tx, thread=task, to=[caller.owner], text=f"{caller.agent} asks about task {task}: {question}",
+    delivery.notify(tx, thread=task, space=row["space"], to=[caller.owner],
+                    text=f"{caller.agent} asks about task {task}: {question}",
                     data=[{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "task_question", "task": task}}])
     return {"task": view(after)}
 
@@ -346,7 +351,7 @@ def answer(tx, caller, task: str, text: str) -> dict:
     after = _move(tx, row, "ANSWERED", caller.agent)
     readers = _live_readers(tx, row["space"])
     if readers:
-        delivery.notify(tx, thread=task, to=readers, urgency="normal",
+        delivery.notify(tx, thread=task, space=row["space"], to=readers, urgency="normal",
                         text=f"{caller.owner} answered task {task}: {text}. It is ready to claim again.")
     return {"task": view(after)}
 
@@ -387,7 +392,7 @@ def lapse(tx, row) -> None:
 
 def end_slice(tx, row) -> None:
     _move(tx, row, "SLICE_END", HUB)
-    delivery.notify(tx, thread=row["id"], to=[row["controller"]],
+    delivery.notify(tx, thread=row["id"], space=row["space"], to=[row["controller"]],
                     text=f"Your slice on task {row['id']} is used up. Check in with a work record: continue or complete.",
                     data=[{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "slice_used_up", "task": row["id"]}}])
 
@@ -401,7 +406,7 @@ def park(tx, row) -> None:
     owner = network.owner_of(row["paused_by"])
     _move(tx, row, "PARK_DEADLINE", HUB, board_epoch=None, board_token=None, board_until_ms=None, controller=None)
     if owner != HUB and network.member_of(tx, owner):
-        delivery.notify(tx, thread=row["id"], to=[owner], urgency="normal",
+        delivery.notify(tx, thread=row["id"], space=row["space"], to=[owner], urgency="normal",
                         text=f"Task {row['id']} sat paused past its park deadline and is back on the board as ready. "
                              "Its work records stay in the thread.")
 

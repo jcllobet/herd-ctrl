@@ -117,9 +117,17 @@ def _restate(tx, agent: str, before: str, after: str) -> None:
         append(tx, space=held.space, type="receipt.updated", actor=HUB, data=_receipt(tx, held), thread=held.thread)
 
 
-def _stored(tx, message: str) -> Optional[dict]:
-    row = tx.execute("SELECT body FROM messages WHERE id = ?", (message,)).fetchone()
+def _stored(tx, message: str, space: str) -> Optional[dict]:
+    row = tx.execute("SELECT body FROM messages WHERE id = ? AND space = ?", (message, space)).fetchone()
     return json.loads(row["body"]) if row else None
+
+
+def replayed(row, caller, what: str, id: str) -> bool:
+    if row is None:
+        return False
+    if (row["space"], row["sender"]) != (caller.space, caller.agent):
+        raise PastorError("invalid_state", f"{what} id {id} is taken", "Send with a new id.")
+    return True
 
 
 def _receipts(tx, message: str) -> List[dict]:
@@ -170,7 +178,7 @@ def _drop(tx, held: Held, reason: str, actor: str) -> None:
         text = NOTICE_TEXT[DROPPED].format(id=held.message, names=held.recipient, reason=reason)
         data = [{"schema": NOTICE_SCHEMA, "value": {"notice": DROPPED, "message": held.message,
                                                     "recipients": [held.recipient], "reason": reason}}]
-        notify(tx, thread=held.thread, to=[held.sender], text=text, data=data)
+        notify(tx, thread=held.thread, space=held.space, to=[held.sender], text=text, data=data)
     log_event("delivery.dropped", message=held.message, recipient=held.recipient, reason=reason)
 
 
@@ -267,13 +275,6 @@ def _recipients(tx, to: Sequence[dict], scope: _Scope) -> List[str]:
     return recipients
 
 
-def _thread_in(tx, thread: str, space: str) -> dict:
-    view = threads.thread_view(tx, thread)
-    if view["space"] != space:
-        raise PastorError("not_found", f"no thread {thread}", "Use a thread id from your own space.")
-    return view
-
-
 def _topic(text: str, act: str) -> str:
     first = text.strip().splitlines()[0].strip() if text.strip() else ""
     return (first[:77] + "...") if len(first) > 80 else (first or act)
@@ -291,7 +292,7 @@ def _place(tx, scope: _Scope, recipients: List[str], envelope: dict) -> str:
     inside = {p["agent"] for p in scope.thread["participants"]}
     for name in [sender] + [r for r in recipients if "/" in r]:
         if name not in inside:
-            threads.join(tx, thread=scope.thread["id"], agent=name, role="party")
+            threads.join(tx, thread=scope.thread["id"], space=scope.space, agent=name, role="party")
     return scope.thread["id"]
 
 
@@ -341,20 +342,18 @@ def send(tx, caller, envelope: dict) -> dict:
     space = caller.space
     if envelope.get("space") is not None and registry.normalize_space(envelope["space"]) != space:
         raise PastorError("forbidden", f"{caller.agent} sends only in {space}", "Leave out space, or name your own.")
-    stored = _stored(tx, envelope["id"])
-    if stored is not None:
-        if stored["from"] != caller.agent:
-            raise PastorError("invalid_state", f"message id {envelope['id']} is taken", "Send with a new id.")
-        return {"message": stored, "receipts": _receipts(tx, stored["id"])}
+    earlier = tx.execute("SELECT body, space, sender FROM messages WHERE id = ?", (envelope["id"],)).fetchone()
+    if replayed(earlier, caller, "message", envelope["id"]):
+        return {"message": json.loads(earlier["body"]), "receipts": _receipts(tx, envelope["id"])}
     if envelope["act"] == "system":
         raise PastorError("forbidden", "act system is the hub's own", "Use say, ask, answer or another act.")
-    original = _stored(tx, envelope["in_reply_to"]) if envelope.get("in_reply_to") else None
-    if envelope.get("in_reply_to") and (original is None or original["space"] != space):
+    original = _stored(tx, envelope["in_reply_to"], space) if envelope.get("in_reply_to") else None
+    if envelope.get("in_reply_to") and original is None:
         raise PastorError("not_found", f"no message {envelope['in_reply_to']} to reply to",
                           "Use the id from the [Pastor] frame of the message you answer.")
     named = [a["id"] for a in envelope["to"] if a["kind"] == "thread"]
     thread = envelope.get("thread") or (named[0] if named else None) or (original["thread"] if original else None)
-    scope = _Scope(caller.agent, caller.owner, space, _thread_in(tx, thread, space) if thread else None)
+    scope = _Scope(caller.agent, caller.owner, space, threads.thread_view(tx, thread, space) if thread else None)
     recipients = _recipients(tx, envelope["to"], scope)
     for name in recipients:
         reason = _refusal(tx, caller.agent, name, space)
@@ -374,18 +373,18 @@ def send(tx, caller, envelope: dict) -> dict:
     return result
 
 
-def notify(tx, *, thread: str, to: Sequence[str], text: str, data: Optional[list] = None,
+def notify(tx, *, thread: str, space: str, to: Sequence[str], text: str, data: Optional[list] = None,
            reply_by_ms: Optional[int] = None, urgency: str = "interrupt") -> dict:
     registry.register_agent(tx, HUB_CARD, "owner")
     recipients = list(dict.fromkeys(to))
-    message = _compose(tx, id=new_id(), space=threads.thread_view(tx, thread)["space"], thread=thread, sender=HUB,
+    message = _compose(tx, id=new_id(), space=space, thread=thread, sender=HUB,
                        to=[_address(name) for name in recipients], act="system", text=text, urgency=urgency,
                        data=data, reply_by_ms=reply_by_ms, ttl_ms=None, in_reply_to=None)
     return _post(tx, message, recipients)
 
 
 def _post(tx, message: dict, recipients: Sequence[str]) -> dict:
-    root = tx.execute("SELECT board_root FROM threads WHERE id = ?", (message["thread"],)).fetchone()["board_root"]
+    root = threads.thread_row(tx, message["thread"], message["space"])["board_root"]
     posted = call(tx, "post", re=root, text=message["text"] or f"({message['act']})", id=message["id"],
                   profile=registry.board_profile(tx, message["from"]))
     tx.board_pending[posted["id"]] = (message, list(recipients))
@@ -393,7 +392,7 @@ def _post(tx, message: dict, recipients: Sequence[str]) -> dict:
         follow(tx, until=posted["id"])
     if posted["id"] in tx.board_pending:
         return _store(tx, *tx.board_pending.pop(posted["id"]), posted["id"])
-    return {"message": _stored(tx, message["id"]), "receipts": _receipts(tx, message["id"])}
+    return {"message": _stored(tx, message["id"], message["space"]), "receipts": _receipts(tx, message["id"])}
 
 
 def on_post(follow: Callable[..., object]) -> None:
@@ -443,7 +442,7 @@ def ingest(tx, event: dict) -> Optional[dict]:
              if name]
     for name in [author] + [name for name in named if "/" in name]:
         try:
-            join(tx, thread=thread, agent=name, role="party")
+            join(tx, thread=thread, space=space, agent=name, role="party")
         except PastorError as exc:
             log_event("board.join_skipped", thread=thread, agent=name, error=exc.code)
     controller = tx.execute("SELECT controller FROM tasks WHERE id = ?", (thread,)).fetchone()
@@ -489,6 +488,7 @@ def inbox(tx, caller, after_seq=None, thread=None, via: str = "poll") -> list:
         where.append("m.seq > ?")
         args.append(after_seq)
     if thread is not None:
+        threads.thread_row(tx, thread, caller.space)
         where.append("m.thread = ?")
         args.append(thread)
     rows = tx.execute(HELD.format(extra=", m.body") + "WHERE " + " AND ".join(where) +
@@ -537,15 +537,15 @@ def _due(tx, at: str, where: str, args: tuple, kind: str) -> List[Due]:
     return [Due(row["at"], kind, _held(row)) for row in rows]
 
 
-def _tell(tx, kind: str, message: str, recipients: List[str], now: int) -> None:
-    original = _stored(tx, message)
+def _tell(tx, kind: str, message: str, space: str, recipients: List[str], now: int) -> None:
+    original = _stored(tx, message, space)
     data = [{"schema": NOTICE_SCHEMA, "value": {"notice": kind, "message": message, "recipients": recipients}}]
     text = NOTICE_TEXT[kind].format(id=message, names=", ".join(recipients), sender=original["from"])
     if kind == NUDGE:
-        notify(tx, thread=original["thread"], to=recipients, text=text, data=data,
+        notify(tx, thread=original["thread"], space=space, to=recipients, text=text, data=data,
                reply_by_ms=now + max(_grace_ms(tx, name) for name in recipients))
     elif original["from"] != HUB:
-        notify(tx, thread=original["thread"], to=[original["from"]], text=text, data=data)
+        notify(tx, thread=original["thread"], space=space, to=[original["from"]], text=text, data=data)
 
 
 def expire_due(db) -> None:
@@ -558,7 +558,7 @@ def expire_due(db) -> None:
                + [d._replace(at=d.held.updated_ms + _grace_ms(tx, d.held.recipient)) for d in _due(
                    tx, "r.updated_ms", "r.state IN (?, ?) AND m.sender <> ? AND r.nudged = 1 AND r.updated_ms <= ?",
                    (*waiting, now - NUDGE_GRACE_MS), UNANSWERED)])
-        told: Dict[Tuple[str, str], List[str]] = {}
+        told: Dict[Tuple[str, str, str], List[str]] = {}
         for item in sorted((d for d in due if d.at <= now), key=lambda d: (d.at, d.held.message)):
             held = item.held
             if item.kind == NUDGE:
@@ -566,9 +566,9 @@ def expire_due(db) -> None:
                            (now, held.message, held.recipient))
             else:
                 _step(tx, held, ENDINGS[item.kind], HUB)
-            told.setdefault((item.kind, held.message), []).append(held.recipient)
-        for (kind, message), recipients in told.items():
-            _tell(tx, kind, message, recipients, now)
+            told.setdefault((item.kind, held.message, held.space), []).append(held.recipient)
+        for (kind, message, space), recipients in told.items():
+            _tell(tx, kind, message, space, recipients, now)
 
 
 def awaiting_hosted(tx) -> List[Waiting]:

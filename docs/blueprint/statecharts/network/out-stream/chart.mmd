@@ -60,6 +60,11 @@ stateDiagram-v2
       s14: every agent call checked
       [*] --> s14
     }
+    --
+    state "Lookups" as r4 {
+      s15: every lookup stays in the agent's repository
+      [*] --> s15
+    }
   }
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
   class s0 bugPath
@@ -73,3 +78,4 @@ stateDiagram-v2
   class s13 breaks
   class s13 bugPath
   class s14 bugPath
+  class s15 bugPath

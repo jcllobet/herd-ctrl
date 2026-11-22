@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from contract import SCHEMAS, parse
+from contract import SCHEMAS
 from hub import board, conflicts, decisions, delivery, events, mcp, network, registry, reports, watcher, webhooks
 from hub.db import transaction
 from contract.platform import PastorError, log_event
@@ -197,14 +197,9 @@ class _Handler(BaseHTTPRequestHandler):
         if route is None:
             raise PastorError("not_found", f"no route {self.command} {path}",
                               "See the Hub HTTP API table in contract/CONTRACT.md.")
-        if caller.role not in route.roles:
-            raise PastorError("forbidden", f"a {caller.role} token cannot call {self.command} {path}",
-                              f"This route takes a token with role {', '.join(sorted(route.roles))}.")
         query = {key: values[-1] for key, values in parse_qs(urlsplit(self.path).query).items()}
         query.update(params)
-        body = parse(route.schema, self._read_json()) if route.schema and not route.raw else None
-        ctx = Context(self.server.db, caller, query)
-        ctx = ctx._replace(repo=network.admit(ctx, route.scope, body))
+        ctx, body = network.enter(Context(self.server.db, caller, query), route, self._read_json)
         if route.raw:
             route.handler(ctx, self)
             return 200

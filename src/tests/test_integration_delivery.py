@@ -76,7 +76,8 @@ class FrameTest(JanSession):
         first = self.send([{"kind": "agent", "id": self.jan}], "opens the thread")
         self.read(self.boundary())
         with transaction(self.hub.db) as tx:
-            notice = delivery.notify(tx, thread=first["thread"], to=[self.jan], text="Your message expired.")["message"]
+            notice = delivery.notify(tx, thread=first["thread"], space="demo", to=[self.jan],
+                                     text="Your message expired.")["message"]
         context = self.boundary()
         self.assertIn(f"[Pastor] Message {notice['id']} from hub (the Pastor hub, not your owner)", context)
         self.assertIn("This notice needs no reply.", context)

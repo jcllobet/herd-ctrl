@@ -10,7 +10,7 @@ from typing import List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
 from contract import parse
-from hub import delivery, registry
+from hub import delivery, network, registry
 from hub.db import transaction
 from hub.events import append
 from contract.platform import PastorError, log_event, now_ms
@@ -236,8 +236,8 @@ def _register(ctx, body: dict) -> dict:
     return {"ok": True}
 
 
-def _agent_space(tx, ctx, body: dict) -> str:
-    return registry.card_of(tx, body["agent"])["space"]
+def _agent_space(tx, ctx, body: dict) -> network.Located:
+    return network.located(registry.agent_space(tx, body["agent"]), registry.no_agent(body["agent"]))
 
 
 ROUTES = [

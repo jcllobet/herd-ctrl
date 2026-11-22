@@ -52,8 +52,9 @@ def _no_thread(thread: str) -> PastorError:
     return PastorError("not_found", f"no thread {thread}", "Use a thread id from thread.opened or /v1/threads/open.")
 
 
-def _thread_row(tx, thread: str):
-    row = tx.execute("SELECT id, space, app, topic, created_ms, board_root FROM threads WHERE id = ?", (thread,)).fetchone()
+def thread_row(tx, thread: str, space: str):
+    row = tx.execute("SELECT id, space, app, topic, created_ms, board_root FROM threads WHERE id = ? AND space = ?",
+                     (thread, space)).fetchone()
     if row is None:
         raise _no_thread(thread)
     return row
@@ -107,9 +108,9 @@ def _view(tx, row, decision: Optional[Decision]) -> Thread:
             "board_root": row["board_root"], "created_ms": row["created_ms"]}
 
 
-def thread_view(tx, thread: str) -> Thread:
-    row = _thread_row(tx, thread)
-    return _view(tx, row, _activity(tx, thread, row["space"]).decision)
+def thread_view(tx, thread: str, space: str) -> Thread:
+    row = thread_row(tx, thread, space)
+    return _view(tx, row, _activity(tx, thread, space).decision)
 
 
 def open_thread(tx, *, space: str, app: str, topic: str, opened_by: str, parties: Sequence[str],
@@ -140,14 +141,14 @@ def index_thread(tx, *, space: str, app: str, topic: str, opened_by: str, board_
     return thread
 
 
-def opening_space(tx, ctx, body: dict) -> str:
+def opening_space(tx, ctx, body: dict):
     if ctx.caller.space is not None:
         return ctx.caller.space
     first = next((name for name in body["with"] if "/" in name), None)
     if first is None:
         raise PastorError("invalid_input", "$.with: an owner names at least one agent",
                           "The thread goes in that agent's space.")
-    return registry.card_of(tx, first)["space"]
+    return network.located(registry.agent_space(tx, first), registry.no_agent(first))
 
 
 def open_with(tx, caller, *, space: str, app: str, topic: str, names: Sequence[str]) -> Thread:
@@ -173,11 +174,11 @@ def join_rule(phase: Optional[str], role: str) -> str:
     return "free" if role == "observer" else JOIN_RULES[phase]
 
 
-def join(tx, *, thread: str, agent: str, role: str, consenting: Iterable[str] = ()) -> Thread:
-    row = _thread_row(tx, thread)
-    _require_in_space(tx, row["space"], [agent])
+def join(tx, *, thread: str, space: str, agent: str, role: str, consenting: Iterable[str] = ()) -> Thread:
+    row = thread_row(tx, thread, space)
+    _require_in_space(tx, space, [agent])
     current = participants(tx, thread)
-    activity = _activity(tx, thread, row["space"])
+    activity = _activity(tx, thread, space)
     if {"agent": agent, "role": role} in current:
         return _view(tx, row, activity.decision)
     phase = activity.decision["phase"] if activity.decision else None
@@ -196,7 +197,7 @@ def join(tx, *, thread: str, agent: str, role: str, consenting: Iterable[str] = 
     tx.execute("INSERT INTO participants(thread, agent, role, joined_ms) VALUES (?, ?, ?, ?) "
                "ON CONFLICT(thread, agent) DO UPDATE SET role = excluded.role, left_ms = NULL",
                (thread, agent, role, now_ms()))
-    append(tx, space=row["space"], type="thread.participant_joined", actor="hub", data={"agent": agent, "role": role},
+    append(tx, space=space, type="thread.participant_joined", actor="hub", data={"agent": agent, "role": role},
            thread=thread)
     return _view(tx, row, activity.decision)
 
@@ -206,17 +207,15 @@ def by_board_root(tx, root: str):
                       (root,)).fetchone()
 
 
-def _thread_space(tx, ctx, body: dict) -> str:
-    row = _thread_row(tx, body["thread"])
-    if ctx.caller.space not in (None, row["space"]):
-        raise _no_thread(body["thread"])
-    return row["space"]
+def _thread_space(tx, ctx, body: dict) -> network.Located:
+    row = tx.execute("SELECT space FROM threads WHERE id = ?", (body["thread"],)).fetchone()
+    return network.located(row["space"] if row else None, _no_thread(body["thread"]))
 
 
 def _show(ctx, body: dict) -> dict:
     with transaction(ctx.db, write=False) as tx:
-        row = _thread_row(tx, body["thread"])
-        activity = _activity(tx, row["id"], row["space"])
+        row = thread_row(tx, body["thread"], ctx.repo)
+        activity = _activity(tx, row["id"], ctx.repo)
         return {"thread": _view(tx, row, activity.decision), "decision": activity.decision,
                 "messages": activity.messages, "record": activity.record}
 

@@ -1322,7 +1322,7 @@
    ],
    "trigger": "a record is written",
    "entries": [
-    "src/hub/reports/__init__.py:116"
+    "src/hub/reports/__init__.py:117"
    ],
    "mechanisms": [
     "m-veto"
@@ -3822,6 +3822,62 @@
    "by": "phases 1 and 2 integration",
    "source": "DECISIONS.md, Phases 1 and 2 follow-up",
    "reconsider_when": "Streams move to one fan-out thread"
+  },
+  {
+   "id": "D62",
+   "date": "2026-11-22",
+   "about": [
+    "delivery",
+    "decisions",
+    "network"
+   ],
+   "question": "How does a route bound to an agent's repository load a thread, decision, message or receipt by id?",
+   "decision": "Only through loaders that take the repository and answer not found for a resource of any other: threads.thread_row and thread_view, decisions._get and _current, delivery._stored, the receipt and inbox queries. A replayed message or act id is the caller's own only when the stored one has the caller's repository and sender; any other is 409, id taken",
+   "why": "decisions.act replayed any act id to its decision across repositories, and delivery.send matched a stored message by sender alone, so a handle registered again in another repository read the old repository's message and receipts",
+   "by": "phase 1 fix 3",
+   "source": "DECISIONS.md, Phase 1 fix 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D63",
+   "date": "2026-11-22",
+   "about": [
+    "network"
+   ],
+   "question": "What does the gate answer for an id that exists in a repository the caller cannot read?",
+   "decision": "The same as for an unknown id: a scope function that loads a task, thread, decision or agent returns network.Located with the not-found error, and the gate raises that error when the caller may not read the resource's repository",
+   "why": "403 for a known id and 404 for an unknown one told a member which ids exist in repositories they cannot read",
+   "by": "phase 1 fix 3",
+   "source": "DECISIONS.md, Phase 1 fix 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D64",
+   "date": "2026-11-22",
+   "about": [
+    "presence",
+    "network"
+   ],
+   "question": "What does registering an existing agent id in a different repository mean?",
+   "decision": "It is refused with 409: an agent id stays in the repository it first registered in, and a new repository needs a new id. An agent never registers in the network space, which holds talk, not agents",
+   "why": "threads, receipts, claims and Board profiles name the handle; moving it let the new binding reach what the old one left, and refusing is simpler than making every old reference unreachable",
+   "by": "phase 1 fix 3",
+   "source": "DECISIONS.md, Phase 1 fix 3",
+   "reconsider_when": "Agents work across repositories"
+  },
+  {
+   "id": "D65",
+   "date": "2026-11-22",
+   "about": [
+    "network",
+    "hub-mcp"
+   ],
+   "question": "How do the HTTP dispatcher and the hub MCP call a route?",
+   "decision": "Both call network.enter, which checks the token's role, parses the body against the route's schema and runs the gate",
+   "why": "the MCP's _route kept its own copy of the role check, parse and gate, which could drift from the dispatcher's",
+   "by": "phase 1 fix 3",
+   "source": "DECISIONS.md, Phase 1 fix 3",
+   "reconsider_when": "Never"
   }
  ],
  "build_first": [

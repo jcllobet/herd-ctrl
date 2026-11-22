@@ -33,6 +33,7 @@ run network Network-delivery.cfg view-network.mjs out-delivery pass
 run network Network-send.cfg view-network.mjs out-send OnlyMembersReachAgents
 run network Network-stream.cfg view-network.mjs out-stream OnlyReadersSeeRepositoryEvents
 run network Network-routes.cfg view-network.mjs out-routes BoundAgentsReachNothingUnread
+run network Network-lookup.cfg view-network.mjs out-lookup OwnRoutesStayInTheirRepository
 run handoff Handoff-safe.cfg view-handoff.mjs out-safe pass
 run handoff Handoff-noclaim.cfg view-handoff.mjs out-noclaim AtMostOneTakeoverPerPause
 run handoff Handoff-nousage.cfg view-handoff.mjs out-nousage NoHandoffToAnAgentOutOfUsage

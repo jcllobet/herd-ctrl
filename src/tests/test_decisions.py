@@ -173,7 +173,7 @@ class RecordTest(HubCase):
         thread, decision = self.table.open()
         self.assertRecordedOnce(thread, decision["id"])
         with self.assertRaises(PastorError) as raised, transaction(self.hub.db) as tx:
-            decisions._write_record(tx, decisions._get(tx, decision["id"]), OPENED_MS, "hub")
+            decisions._write_record(tx, decisions._get(tx, decision["id"], SPACE), OPENED_MS, "hub")
         self.assertEqual(raised.exception.code, "invalid_state")
 
 
@@ -192,7 +192,7 @@ class ActRulesTest(HubCase):
         self.table.add("jan/codex#2")
         self.table.add(GROK, kind="hosted_agent")
         with transaction(self.hub.db) as tx:
-            decisions.join(tx, thread=thread, agent=GROK, role="observer")
+            decisions.join(tx, thread=thread, space=SPACE, agent=GROK, role="observer")
         self.refused(self.table.act(GROK, "share_context", thread), 403, "forbidden")
         self.refused(self.table.act("jan/codex#2", "share_context", thread), 403, "forbidden")
         envelope = self.table.envelope(JAN, "share_context", thread)
@@ -267,7 +267,7 @@ class ActRulesTest(HubCase):
         self.assertEqual((status, body["error"]), (400, "invalid_input"))
         thread, _ = self.table.open(names=(JAN, "jan/codex#2", "jan/codex#3"), mode="debate")
         with self.assertRaises(PastorError), transaction(self.hub.db) as tx:
-            decisions.join(tx, thread=thread, agent="jesus/claude-code#4")
+            decisions.join(tx, thread=thread, space=SPACE, agent="jesus/claude-code#4")
 
     def test_the_deadline_grows_with_a_slow_hosted_party(self):
         self.table.add(GROK, kind="hosted_agent", reply_s=120)
@@ -279,7 +279,7 @@ class ActRulesTest(HubCase):
     def test_a_thread_has_one_decision_at_a_time(self):
         thread, _ = self.table.open()
         with self.assertRaises(PastorError) as raised, transaction(self.hub.db) as tx:
-            decisions.open_decision(tx, thread=thread, question="again")
+            decisions.open_decision(tx, thread=thread, space=SPACE, question="again")
         self.assertEqual(raised.exception.code, "invalid_state")
 
     def test_budgets_come_from_the_environment_and_reject_nonsense(self):

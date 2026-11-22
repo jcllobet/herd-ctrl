@@ -25,9 +25,8 @@ class FakeDecisions:
         self.db = db
         self.opened: List[dict] = []
 
-    def open_decision(self, tx, *, thread, question, mode="peers", mode_set_by="default", controller=None):
+    def open_decision(self, tx, *, thread, space, question, mode="peers", mode_set_by="default", controller=None):
         now = now_ms()
-        space = tx.execute("SELECT space FROM threads WHERE id = ?", (thread,)).fetchone()[0]
         decision = {"id": new_id("d_"), "thread": thread, "question": question, "mode": mode,
                     "mode_set_by": mode_set_by, "controller": controller, "phase": "open",
                     "budget": {"per_party_messages": 3, "deadline_ms": now + 10 * MINUTE, "rounds": 2},

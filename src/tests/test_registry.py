@@ -111,11 +111,16 @@ class RegistryTest(unittest.TestCase):
             self.assertEqual(normalize_space(remote), "github.com/jcllobet/pastor-ai", remote)
         self.assertEqual(normalize_space("demo"), "demo")
 
-    def test_moving_to_another_space_leaves_the_old_one(self):
-        self.hub.register("jesus", "jesus/grok", space="one", kind="hosted_agent")
-        self.hub.register("jesus", "jesus/grok", space="two", kind="hosted_agent")
-        trail = [(space, kind) for kind in ("agent.joined", "agent.left") for space, _, _ in self.events(kind)]
-        self.assertEqual(sorted(trail), [("one", "agent.joined"), ("one", "agent.left"), ("two", "agent.joined")])
+    def test_an_agent_id_stays_in_the_one_repository_it_first_registered_in(self):
+        card = {"agent": "jesus/grok", "owner": "jesus", "space": "one", "kind": "hosted_agent"}
+        token = self.hub.owner_tokens["jesus"]
+        self.assertEqual(self.hub.post("/v1/agents/register", card, token)[0], 200)
+        self.assertEqual(self.hub.post("/v1/agents/register", card, token)[0], 200)
+        status, body = self.hub.post("/v1/agents/register", {**card, "space": "two"}, token)
+        self.assertEqual((status, body["error"]), (409, "invalid_state"))
+        status, body = self.hub.post("/v1/agents/register", {**card, "agent": "jesus/talk", "space": "network"}, token)
+        self.assertEqual((status, body["error"]), (400, "invalid_input"))
+        self.assertEqual([space for space, _, _ in self.events("agent.joined")], ["one"])
 
     def test_every_transition_on_the_presence_chart_moves_presence_and_records_it(self):
         self.assertEqual(set(SIGNAL_FOR) | {TIMEOUT}, set(presence.EVENTS))

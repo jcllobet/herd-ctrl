@@ -53,12 +53,8 @@ def _route(ctx, routes, path: str, body: Optional[dict], method: str = "POST", *
     route = routes.get((method, path))
     if route is None:
         raise NotImplementedError(f"{path} is not built yet")
-    if ctx.caller.role not in route.roles:
-        raise PastorError("forbidden", f"a {ctx.caller.role} token cannot call {path}",
-                          f"That tool needs a token with role {', '.join(sorted(route.roles))}.")
-    body = parse(route.schema, body) if route.schema else body
-    ctx = ctx._replace(query=query)
-    return route.handler(ctx._replace(repo=network.admit(ctx, route.scope, body)), body)
+    ctx, body = network.enter(ctx._replace(query=query), route, lambda: body)
+    return route.handler(ctx, body)
 
 
 def _send(ctx, routes, args: dict) -> Any:

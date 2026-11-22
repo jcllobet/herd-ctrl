@@ -26,6 +26,7 @@ class AgentSummary(NamedTuple):
 
 
 AGENT_ROLES = ("agent", "hosted")
+NETWORK = "network"
 OFFLINE = "offline"
 OFFLINE_AFTER_MS = 60 * 1000
 TIMEOUT: presence.Event = "NO_HEARTBEAT_60S"
@@ -66,10 +67,13 @@ def authenticate(tx, token: str) -> Optional[Caller]:
 def register_agent(tx, card: dict, role: str, token: Optional[str] = None) -> str:
     token = token or "pst_" + secrets.token_urlsafe(32)
     now = now_ms()
-    before = tx.execute("SELECT role, space, card FROM agents WHERE id = ?", (card["agent"],)).fetchone()
+    before = tx.execute("SELECT role, space FROM agents WHERE id = ?", (card["agent"],)).fetchone()
     if before is not None and (before["role"] in AGENT_ROLES) != (role in AGENT_ROLES):
         raise PastorError("forbidden", f"{card['agent']} belongs to a {before['role']} token",
                           "Register the agent under another id.")
+    if before is not None and before["space"] != card.get("space"):
+        raise PastorError("invalid_state", f"{card['agent']} is bound to {before['space']}",
+                          "An agent id stays in the repository it first registered in; register a new id there.")
     tx.execute(
         """INSERT INTO agents(id, owner, space, role, card, token_hash, created_ms, updated_ms)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -78,11 +82,8 @@ def register_agent(tx, card: dict, role: str, token: Optional[str] = None) -> st
                revoked_ms = NULL""",
         (card["agent"], card["owner"], card.get("space"), role, json.dumps(card, ensure_ascii=False),
          _token_hash(token), now, now))
-    space, old_space = card.get("space"), before["space"] if before is not None else None
-    if old_space and old_space != space:
-        append(tx, space=old_space, type="agent.left", actor=card["agent"], data=json.loads(before["card"]))
-    if space and space != old_space:
-        append(tx, space=space, type="agent.joined", actor=card["agent"], data=card)
+    if before is None and card.get("space"):
+        append(tx, space=card["space"], type="agent.joined", actor=card["agent"], data=card)
     return token
 
 
@@ -125,11 +126,15 @@ def revoke(tx, owner: str) -> List[str]:
     return [row["id"] for row in rows if row["role"] in AGENT_ROLES]
 
 
+def no_agent(agent: str) -> PastorError:
+    return PastorError("not_found", f"no agent {agent}", "Register it with POST /v1/agents/register first.")
+
+
 def _agent_row(tx, agent: str):
     row = tx.execute("SELECT id, space, presence, card FROM agents WHERE id = ? AND role IN (?, ?)",
                      (agent, *AGENT_ROLES)).fetchone()
     if row is None:
-        raise PastorError("not_found", f"no agent {agent}", "Register it with POST /v1/agents/register first.")
+        raise no_agent(agent)
     return row
 
 
@@ -224,9 +229,15 @@ def _register(ctx, card: dict) -> dict:
 
 def _card_space(tx, ctx, card: dict) -> str:
     space = normalize_space(card["space"])
-    if not space:
-        raise PastorError("invalid_input", "$.space: empty once normalized", "Send the project's git remote.")
+    if not space or space == NETWORK:
+        raise PastorError("invalid_input", f"$.space: {'empty once normalized' if not space else 'not a repository'}",
+                          "Send the project's git remote; the network space holds talk, not agents.")
     return space
+
+
+def agent_space(tx, agent: str) -> Optional[str]:
+    row = tx.execute("SELECT space FROM agents WHERE id = ? AND role IN (?, ?)", (agent, *AGENT_ROLES)).fetchone()
+    return row["space"] if row else None
 
 
 def _presence_space(tx, ctx, _body) -> str:

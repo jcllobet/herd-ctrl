@@ -290,9 +290,9 @@ class DeliveryConformanceTest(unittest.TestCase):
     def test_the_walk_fails_when_expire_due_stops_telling_the_sender(self):
         spec, tell = model.model(), delivery._tell
 
-        def nudges_only(tx, kind, message, recipients, now):
+        def nudges_only(tx, kind, message, space, recipients, now):
             if kind == delivery.NUDGE:
-                tell(tx, kind, message, recipients, now)
+                tell(tx, kind, message, space, recipients, now)
 
         for ending in ("TtlExpiresSenderTold", "ReplyDeadlinePassesSenderTold"):
             with self.subTest(ending):

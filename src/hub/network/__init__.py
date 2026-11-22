@@ -1,14 +1,15 @@
 import json
 import re
-from typing import Any, Callable, Iterable, List, Optional
+from typing import Any, Callable, Iterable, List, NamedTuple, Optional, Tuple
 
+from contract import parse
 from contract.platform import OWNER_NAME, PastorError, log_event, now_ms
 from hub import registry
 from hub.db import transaction
 from hub.events import append
 from hub.network import members as chart
 
-SPACE = "network"
+SPACE = registry.NETWORK
 EVENTS = frozenset({"network.invited", "network.joined", "network.removed", "network.access"})
 OWN = "own"
 HUB = "hub"
@@ -114,16 +115,38 @@ def refused(tx, caller, repo: str = SPACE) -> Optional[str]:
     return None
 
 
+class Located(NamedTuple):
+    repo: str
+    missing: PastorError
+
+
+def located(repo: Optional[str], missing: PastorError) -> Located:
+    if repo is None:
+        raise missing
+    return Located(repo, missing)
+
+
 def admit(ctx, scope, body: Any) -> str:
     with transaction(ctx.db, write=False) as tx:
         reason = refused(tx, ctx.caller)
         if reason is None:
-            repo = SPACE if scope == SPACE else ctx.caller.space if scope == OWN else scope(tx, ctx, body)
+            named = SPACE if scope == SPACE else ctx.caller.space if scope == OWN else scope(tx, ctx, body)
+            repo = named.repo if isinstance(named, Located) else named
             reason = refused(tx, ctx.caller, repo)
+            if reason and isinstance(named, Located):
+                raise named.missing
     if reason:
         raise PastorError("forbidden", f"{ctx.caller.agent} is refused: {reason}",
                           "Members call the hub only about repositories they can read on GitHub.")
     return repo
+
+
+def enter(ctx, route, read_body: Callable[[], Any]) -> Tuple[Any, Any]:
+    if ctx.caller.role not in route.roles:
+        raise PastorError("forbidden", f"a {ctx.caller.role} token cannot call {route.method} {route.path}",
+                          f"This route takes a token with role {', '.join(sorted(route.roles))}.")
+    body = parse(route.schema, read_body()) if route.schema and not route.raw else None
+    return ctx._replace(repo=admit(ctx, route.scope, body)), body
 
 
 def found(tx, login: str) -> None:

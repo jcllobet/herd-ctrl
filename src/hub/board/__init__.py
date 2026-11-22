@@ -99,11 +99,9 @@ def _task(ctx) -> str:
     return ctx.query["id"]
 
 
-def _task_space(tx, ctx, body) -> str:
+def _task_space(tx, ctx, body) -> network.Located:
     row = tx.execute("SELECT space FROM tasks WHERE id = ?", (_task(ctx),)).fetchone()
-    if row is None:
-        raise PastorError("not_found", f"no task {_task(ctx)}", "Use a task id from GET /v1/tasks/{id} or task.ready.")
-    return row["space"]
+    return network.located(row["space"] if row else None, tasks.no_task(_task(ctx)))
 
 
 def _new_task_space(tx, ctx, body: dict) -> str:

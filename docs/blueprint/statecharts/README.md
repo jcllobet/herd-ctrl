@@ -32,10 +32,11 @@ The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's
 | Ask without interrupting | answer in the working session | 60 | NeverIntoTheWorkingTurn breaks in 2 steps |
 | Idle wake (`wake/`) | claim by wake id, refused after expiry (design) | 148 | all 5 rules hold, including WorkEndsClaimedOrReported |
 | Idle wake | every turn that sees the wake claims it | 148 | AtMostOneClaim breaks in 6 steps; NoClaimAfterTheOwnerWasToldItExpired breaks in 3 |
-| Trust network (`network/`) | sender and recipient checked at delivery, an open event stream checked at every event, every agent call checked at the hub's one gate (design) | 108 | all 6 rules hold |
+| Trust network (`network/`) | sender and recipient checked at delivery, an open event stream checked at every event, every agent call checked at the hub's one gate, every lookup by id of an agent's route filtered on its repository (design) | 108 | all 7 rules hold |
 | Trust network | membership checked only at send | 126 | OnlyMembersReachAgents breaks in 7 steps |
 | Trust network | an event stream checked only when it opens | 160 | OnlyReadersSeeRepositoryEvents breaks in 6 steps: Jan opens a stream, is removed, and the stream still sends him the repository's events |
 | Trust network | each route checks access itself, and one forgets | 204 | BoundAgentsReachNothingUnread breaks in 6 steps: Jan registers an agent, loses the repository, and the agent still reaches a route |
+| Trust network | a route bound to the agent's repository looks a resource up by its id alone | 216 | OwnRoutesStayInTheirRepository breaks in 1 step: an agent bound to alpha names a thread, act or message of beta by id and gets it, with no access change |
 | Handoff (`handoff/`) | one claim per open offer, usage checked, new claim on every move (design) | 454 | all 8 rules hold, including EveryPauseEnds |
 | Handoff | a claim checks only that it was offered once | 1,350 | NoTakeoverAfterVeto breaks in 4 steps; AtMostOneTakeoverPerPause breaks in 5 |
 | Handoff | offered without checking usage | 720 | NoHandoffToAnAgentOutOfUsage breaks in 3 steps; EveryPauseEnds fails |

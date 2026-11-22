@@ -114,7 +114,8 @@ def _open(tx, space: str, file: str, symbol: str, first: str, second: str) -> Co
     now = now_ms()
     thread = delivery.open_thread(tx, space=space, app="coding.conflict", topic=f"{symbol}() in {file}",
                                  opened_by=second, parties=[first, second])
-    decision = decisions.open_decision(tx, thread=thread["id"], question=f"How do the signature changes to {symbol}() "
+    decision = decisions.open_decision(tx, thread=thread["id"], space=space,
+                                       question=f"How do the signature changes to {symbol}() "
                                        f"in {file} land?", mode="first_come", mode_set_by="policy", controller=first)
     c = Conflict(new_id("c_"), space, file, symbol, SEVERITY, first, second, thread["id"], decision["id"],
                  detector.INITIAL, now + HOLD_CAP_MS, now)
@@ -128,7 +129,7 @@ def _detect(tx, space: str, file: str, symbol: str, agent: str) -> None:
     current = next((c for c in _open_in(tx, space) if (c.file, c.symbol) == (file, symbol)), None)
     if current is not None:
         if agent not in (current.first, current.second):
-            delivery.join(tx, thread=current.thread, agent=agent, role="observer")
+            delivery.join(tx, thread=current.thread, space=space, agent=agent, role="observer")
         return
     first = _first_movers(tx, space, now_ms()).get((file, symbol))
     if first is not None and first.agent != agent:

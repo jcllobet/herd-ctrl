@@ -3,7 +3,7 @@ import json
 from hub import decisions, reports
 from hub.db import transaction
 from hub.registry import record_signal
-from tests.test_decisions import JAN, JESUS, HubCase, plan
+from tests.test_decisions import JAN, JESUS, SPACE, HubCase, plan
 
 STEPS = ((JESUS, "add an optional reason to refund() options"), (JAN, "switch the nine callers to the options"))
 PLANTED = ("SIDE-CONDITION jan also rewrites refunds.tsx", "ASIDE the return type changes too")
@@ -58,7 +58,8 @@ class ReportsTest(ReportCase):
         self.agreed(thread, steps=STEPS)
         self.recorded(thread)
         with transaction(self.hub.db) as tx:
-            again = reports.report_for(tx, record=decisions.record_of(tx, decision["id"]), thread=thread, owner="jan")
+            again = reports.report_for(tx, record=decisions.record_of(tx, decision["id"]), thread=thread, space=SPACE,
+                                       owner="jan")
         first = next(r for r in self.delivered(thread) if r["owner"] == "jan")
         self.assertEqual(again, first)
         self.assertEqual(len(self.delivered(thread)), 2)

@@ -237,7 +237,7 @@ def ledger_setup(stack: Stack, steps: Steps, jan_owner: str) -> Optional[tuple]:
 def ledger_refused(stack: Stack, steps: Steps, jan_owner: str, jan_led: str, decision: str, act: dict) -> None:
     status, body = stack.api("/v1/owner", {"decision": decision, "choice": "mode", "value": "debate"}, jan_owner)
     steps.check("D1: jan, who lost ledger, cannot act on or read a ledger decision through /v1/owner",
-                status == 403 and "LEDGER-DECISION-SECRET" not in json.dumps(body), f"status {status}, {body}")
+                status == 404 and "LEDGER-DECISION-SECRET" not in json.dumps(body), f"status {status}, {body}")
     status, body = stack.api("/v1/decide", act, jan_led)
     steps.check("D2: replaying an act already seen returns no decision to jan's ledger agent",
                 status == 403 and "LEDGER-DECISION-SECRET" not in json.dumps(body), f"status {status}, {body}")
@@ -253,6 +253,42 @@ def ledger_refused(stack: Stack, steps: Steps, jan_owner: str, jan_led: str, dec
         status, body = stack.api(path, token=token)
         steps.check(f"D4: /v1/presence refuses jan's {name}", status == 403 and "jesus/a#led" not in json.dumps(body),
                     f"status {status}, {body}")
+
+
+def another_repository(stack: Stack, steps: Steps, jan_owner: str) -> None:
+    run_id = f"{os.getpid():015d}"
+    beta = {owner: stack.agent_token(token, f"{owner}/a#b", LEDGER)
+            for owner, token in (("jesus", stack.jesus_token), ("jan", jan_owner))}
+    alpha = {owner: stack.agent_token(token, f"{owner}/a#a", PAYMENTS)
+             for owner, token in (("jesus", stack.jesus_token), ("jan", jan_owner))}
+    for token in [*beta.values(), *alpha.values()]:
+        stack.api("/v1/agents/signal", {"signal": "session_start"}, token)
+    _, tb = stack.api("/v1/threads/open", {"app": "discuss", "topic": "BETA-SECRET-TOPIC", "with": ["jan/a#b"]},
+                      beta["jesus"])
+    _, ta = stack.api("/v1/threads/open", {"app": "discuss", "topic": "alpha", "with": ["jan/a#a"]}, alpha["jesus"])
+    tb, ta = (tb.get("thread") or {}).get("id", ""), (ta.get("thread") or {}).get("id", "")
+    act = {"id": f"01BETAACT{run_id}", "from": "jan/a#b", "act": "share_context", "text": "beta context",
+           "thread": tb, "to": [{"kind": "thread", "id": tb}]}
+    said = {"id": f"01BETAMSG{run_id}", "from": "jan/a#b", "act": "say", "text": "BETA-MESSAGE-SECRET",
+            "to": [{"kind": "agent", "id": "jesus/a#b"}]}
+    acted, _ = stack.api("/v1/decide", act, beta["jan"])
+    sent, _ = stack.api("/v1/send", said, beta["jan"])
+    steps.check("P1-D1 setup: a discuss thread with an act and a message in ledger, a discuss thread in payments",
+                (acted, sent, bool(tb), bool(ta)) == (200, 200, True, True), f"act {acted}, send {sent}")
+    status, body = stack.api("/v1/decide", {**act, "from": "jan/a#a", "thread": ta,
+                                            "to": [{"kind": "thread", "id": ta}]}, alpha["jan"])
+    steps.check("P1-D1: jan's payments agent replays ledger's act id in its own thread and gets no ledger decision",
+                status in (403, 404, 409) and "BETA-SECRET-TOPIC" not in json.dumps(body), f"status {status}, {body}")
+    status, body = stack.api("/v1/agents/register", {"agent": "jan/a#b", "owner": "jan", "space": PAYMENTS,
+                                                     "kind": "local_harness"}, jan_owner)
+    steps.check("P1-D2: jan cannot register his ledger agent id again in payments",
+                status == 409 and "token" not in body, f"status {status}, {body}")
+    moved = body.get("token")
+    status, body = stack.api("/v1/send", {**said, "from": "jan/a#b" if moved else "jan/a#a",
+                                          "to": [{"kind": "agent", "id": "jesus/a#a"}]}, moved or alpha["jan"])
+    steps.check("P1-D2: replaying ledger's message id from payments returns no ledger message or receipt",
+                status in (403, 404, 409) and "BETA-MESSAGE-SECRET" not in json.dumps(body)
+                and "jesus/a#b" not in json.dumps(body), f"status {status}, {body}")
 
 
 def run(stack: Stack, steps: Steps) -> None:
@@ -335,6 +371,7 @@ def run(stack: Stack, steps: Steps) -> None:
                 f"status {status}, {body.get('message')}")
 
     jan_owner = json.load(open(jan.token_file))["jan"]["owner"]
+    another_repository(stack, steps, jan_owner)
     ledger_work = ledger_setup(stack, steps, jan_owner)
     status, _ = stack.api("/v1/network/access", {"login": "jan", "repos": [PAYMENTS]}, stack.herdctrl)
     if ledger_work:

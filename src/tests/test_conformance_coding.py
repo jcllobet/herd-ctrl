@@ -78,7 +78,7 @@ def owner_talk(w: World, s, t) -> None:
     with transaction(w.space.db) as tx:
         thread = delivery.open_thread(tx, space=SPACE, app="discuss", topic="refund API", opened_by=CODEX,
                                      parties=[CODEX, CLAUDE])
-        w.space.decisions.open_decision(tx, thread=thread["id"], question="Which refund API?")
+        w.space.decisions.open_decision(tx, thread=thread["id"], space=SPACE, question="Which refund API?")
     w.threads["owner"] = thread["id"]
 
 
