@@ -32,10 +32,6 @@ def block(schema_id: str, data: Any) -> str:
     return "```json#%s\n%s\n```" % (schema_id, json.dumps(data, separators=(",", ":")))
 
 
-def blocks_of(message: Dict[str, Any]) -> List[Dict[str, Any]]:
-    return message["blocks"]
-
-
 def _read_token(path: str) -> str:
     content = Path(path).read_text(encoding="utf-8").strip()
     try:
@@ -108,9 +104,6 @@ class Board:
         except (ValueError, KeyError, TypeError):
             return BoardError("unexpected_response", exc.code, content[:200].decode("utf-8", "replace"))
 
-    def me(self, profile: Optional[str] = None) -> Dict[str, Any]:
-        return self._call("GET", "/me", profile=profile)
-
     def ensure_channel(self, path: str, profile: Optional[str] = None) -> Dict[str, Any]:
         return self._call("POST", "/channels", {"path": path}, profile=profile)["channel"]
 
@@ -120,6 +113,9 @@ class Board:
         body = _drop_none({"channel": channel, "re": re, "text": text, "labels": labels, "id": id,
                            "attachments": attachments})
         return self._call("POST", "/messages", body, profile=profile)["message"]
+
+    def posted(self, key: str, profile: Optional[str] = None) -> Dict[str, Any]:
+        return self._call("GET", "/posts/" + urllib.parse.quote(key, safe=""), profile=profile)["message"]
 
     def read_thread(self, root: str) -> Dict[str, Any]:
         page = self._call("GET", "/messages/" + urllib.parse.quote(root, safe=""),
@@ -149,10 +145,8 @@ class Board:
         return self._call("GET", "/events", query={"last": 1})["cursor"]
 
     def set_labels(self, id: str, set: Optional[Dict[str, str]] = None, unset: Optional[List[str]] = None,
-                   if_: Optional[Dict[str, Optional[str]]] = None, profile: Optional[str] = None) -> None:
+                   profile: Optional[str] = None) -> None:
         body = _drop_none({"set": set, "unset": unset})
-        if if_ is not None:
-            body["if"] = if_
         self._call("POST", "/messages/%s/labels" % urllib.parse.quote(id, safe=""), body, profile=profile)
 
     def register_schema(self, name: str, version: int, schema: Dict[str, Any],
@@ -191,8 +185,15 @@ class Board:
     def unblock(self, task: str, profile: Optional[str] = None) -> Dict[str, Any]:
         return self._task(task, "unblock", None, profile)["task"]
 
-    def tasks(self, channel: str, state: Optional[str] = None) -> List[Dict[str, Any]]:
-        return self._call("GET", "/tasks", query={"channel": channel, "state": state, "limit": self.page_size})["tasks"]
+    def cancel(self, task: str, reason: str, profile: Optional[str] = None) -> Dict[str, Any]:
+        return self._task(task, "cancel", {"reason": reason}, profile)["task"]
+
+    def tasks(self, channel: str, state: Optional[str] = None,
+              after: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        page = self._call("GET", "/tasks", query={"channel": channel, "state": state, "after": after,
+                                                   "limit": self.page_size})
+        full = len(page["tasks"]) == self.page_size
+        return [task["message"] for task in page["tasks"]], page["cursor"] if full else None
 
     def upload(self, name: str, content_type: str, data: bytes) -> Dict[str, Any]:
         headers = {"content-type": content_type, "x-board-filename": urllib.parse.quote(name, safe="")}

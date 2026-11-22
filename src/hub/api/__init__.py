@@ -266,7 +266,7 @@ def _events(ctx: Context, request: _Handler) -> None:
     server, token = request.server, _bearer(request.headers)
 
     def visible(tx, batch: List[dict]) -> Optional[List[dict]]:
-        if registry.authenticate(tx, token) != ctx.caller or network.refused(tx, ctx.caller, ctx.repo):
+        if registry.authenticate(tx, token) != ctx.caller or network.gate(tx, ctx.caller, ctx.repo):
             return None
         return [event for event in batch if delivery.may_stream(tx, ctx.caller, event)]
 

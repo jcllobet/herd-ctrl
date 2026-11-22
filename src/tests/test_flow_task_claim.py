@@ -17,7 +17,8 @@ class TaskChartTest(unittest.TestCase):
     def test_every_state_of_the_checked_model_is_a_state_of_the_chart(self):
         model = (Path(__file__).resolve().parents[2] / "docs/blueprint/statecharts/task/Task.tla").read_text()
         modeled = set(re.findall(r'state\'? = "([a-z]+)"', model))
-        self.assertEqual(modeled, {"ready", "working", "paused", "offered", "blocked", "completed"})
+        self.assertEqual(modeled, {"ready", "working", "paused", "offered", "blocked", "completed", "taken", "failed",
+                                   "canceled"})
         self.assertEqual(set(chart.STATES) - modeled, {"checkin"})
 
 class ClaimTest(TaskHubCase):
@@ -50,14 +51,122 @@ class ClaimTest(TaskHubCase):
                 self.assertEqual((shown["state"], shown["space"], labels["pastor.phase"]), ("ready", SPACE, "ready"))
                 self.ok(f"/v1/tasks/{shown['id']}/claim", {}, self.tokens[JAN])
 
+    def test_a_board_task_from_before_the_hub_knew_its_repository_is_followed(self):
+        early = self.board.create_task(channel=CHANNEL, text="Made before the follower started", profile="jan")
+        follow_step(self.hub.db)
+        ledger = self.board.create_task(channel="repo/acme/ledger", text="Made before ledger joined", profile="jan")
+        follow_step(self.hub.db)
+        ledger_agent = self.hub.register("jan", "jan/ledger", "github.com/acme/ledger")
+        follow_step(self.hub.db)
+        for root, token in ((early, self.tokens[JAN]), (ledger, ledger_agent)):
+            task = self.board.message(root["id"])["labels"].get("pastor.task")
+            self.assertEqual(self.ok(f"/v1/tasks/{task}/claim", {}, token)["task"]["state"], "working", root["text"])
+
+
+class BoardDecidesTest(TaskHubCase):
+    def setUp(self):
+        super().setUp()
+        follow_step(self.hub.db)
+
+    def act(self, path: str, body=None, profile=None):
+        return self.board._call("POST", path, body or {}, profile=profile)
+
+    def state(self, task: str) -> str:
+        follow_step(self.hub.db)
+        return self.get(f"/v1/tasks/{task}", self.tokens[JAN])["state"]
+
+    def test_the_hub_follows_each_change_board_makes_to_a_task(self):
+        held = {}
+
+        def claim(task):
+            held[task] = self.board.claim(task, 300, profile="herdctrl")["claim"]
+
+        def done(verb, **body):
+            return lambda task: self.act(f"/tasks/{task}/{verb}", {"epoch": held[task]["epoch"],
+                                                                   "token": held[task]["token"], **body})
+
+        cases = [
+            ("canceled by its owner", [(lambda t: self.act(f"/tasks/{t}/cancel", {"reason": "not needed"}), "canceled")]),
+            ("claimed and completed by a Board client", [(claim, "taken"), (done("complete"), "completed")]),
+            ("claimed and released by a Board client", [(claim, "taken"), (done("release"), "ready")]),
+            ("failed, then reopened", [(claim, "taken"), (done("fail", reason="flaky"), "failed"),
+                                       (lambda t: self.act(f"/tasks/{t}/reopen"), "ready")]),
+            ("its root deleted", [(lambda t: self.act(f"/messages/{t}/delete", profile="jan"), "canceled")]),
+        ]
+        for name, steps in cases:
+            with self.subTest(name):
+                root = self.board.create_task(channel=CHANNEL, text=name, profile="jan")["id"]
+                task = self.task_of(root)
+                for step, expected in steps:
+                    step(root)
+                    self.assertEqual(self.state(task), expected)
+        status, answer = self.hub.post(f"/v1/tasks/{task}/claim", {}, self.tokens[JAN])
+        self.assertEqual((status, answer["error"]), (409, "invalid_state"))
+        plain = self.board.post(channel=CHANNEL, text="Plain thread", profile="jan")["id"]
+        follow_step(self.hub.db)
+        self.act("/tasks", {"re": plain}, profile="jan")
+        task = self.task_of(plain)
+        self.assertEqual((self.state(task), self.ok("/v1/threads/show", {"thread": task}, self.tokens[JAN])["thread"]["app"]),
+                         ("ready", "task"))
+        opened = self.ok("/v1/threads/open", {"app": "discuss", "topic": "Which CSV dialect?", "with": [JAN]},
+                         self.tokens[JESUS])["thread"]
+        self.act("/tasks", {"re": opened["board_root"]}, profile="jan")
+        follow_step(self.hub.db)
+        self.assertEqual((self.board.message(opened["board_root"])["task"]["state"],
+                          self.ok("/v1/threads/show", {"thread": opened["id"]}, self.tokens[JAN])["thread"]["app"]),
+                         ("canceled", "discuss"))
+
+    def task_of(self, root: str) -> str:
+        follow_step(self.hub.db)
+        return self.board.message(root)["labels"].get("pastor.task")
+
+    def test_a_claim_board_let_lapse_while_the_hub_was_away_is_held_again(self):
+        held = self.claimed(JAN)
+        self.ok(f"/v1/tasks/{held['task']}/records", {"claim": held["claim"], "record": record(
+            held["task"], 1, JAN, kind="paused", reason="usage_limit")}, self.tokens[JAN])
+        self.hub.board.advance(tasks.BOARD_LEASE_S + 1)
+        follow_step(self.hub.db)
+        task = self.get(f"/v1/tasks/{held['task']}", self.tokens[JESUS])
+        self.assertEqual((task["state"], task["paused"]["by"], self.board.message(held["board_task"])["task"]["state"]),
+                         ("paused", JAN, "claimed"))
+        self.assertEqual(self.ok(f"/v1/tasks/{held['task']}/resume", {}, self.tokens[JAN])["task"]["state"], "working")
+
+    def test_a_claim_board_ends_is_over_for_its_controller(self):
+        def by_follower(held):
+            follow_step(self.hub.db)
+
+        def by_watcher(held):
+            watch_tick(self.hub.db, now=now_ms() + 200 * 1000)
+
+        def by_checkin(held):
+            status, answer = self.hub.post(f"/v1/tasks/{held['task']}/records",
+                                           {"claim": held["claim"], "record": record(held["task"], 2, JAN)}, self.tokens[JAN])
+            self.assertEqual((status, answer["error"]), (409, "claim_lost"))
+
+        for name, learns, kind in (("the follower reads it", by_follower, "checkin"),
+                                   ("the watcher's Board renewal is refused", by_watcher, "paused"),
+                                   ("the next check-in asks Board", by_checkin, "checkin")):
+            with self.subTest(name):
+                held = self.claimed(JAN)
+                self.ok(f"/v1/tasks/{held['task']}/records", {"claim": held["claim"], "record": record(
+                    held["task"], 1, JAN, kind=kind, reason="usage_limit" if kind == "paused" else None)}, self.tokens[JAN])
+                self.act(f"/tasks/{held['board_task']}/cancel", {"reason": "the owner called it off"})
+                learns(held)
+                task = self.get(f"/v1/tasks/{held['task']}", self.tokens[JESUS])
+                self.assertEqual((task["state"], task["result"]), ("canceled", "the owner called it off"))
+                told = [m for m in self.ok("/v1/inbox", {"after_seq": 0}, self.tokens[JAN])["messages"]
+                        if m["thread"] == held["task"] and "Your claim on it ended" in m["framed"]]
+                self.assertEqual(len(told), 1)
+                self.assertEqual([r["seq"] for r in self.get(f"/v1/tasks/{held['task']}/records", self.tokens[JESUS])
+                                  ["records"]], [1])
+
 
 class StrictWriteTest(TaskHubCase):
     def test_a_stale_claim_cannot_write_to_a_completed_task(self):
         held = self.claimed()
         self.ok(f"/v1/tasks/{held['task']}/records",
                 {"claim": held["claim"], "record": record(held["task"], 1, kind="completed")}, self.tokens[JESUS])
-        status, body = self.hub.post(f"/v1/tasks/{held['task']}/records",
-                                     {"claim": held["claim"], "record": record(held["task"], 2)}, self.tokens[JESUS])
+        status, body = self.hub.post(f"/v1/tasks/{held['task']}/renew", {"claim": held["claim"]}, self.tokens[JESUS])
         self.assertEqual((status, body.get("error")), (409, "claim_lost"))
 
     def test_only_the_controller_writes_even_with_the_claim_token(self):
@@ -109,10 +218,10 @@ class WatcherTest(TaskHubCase):
         stuck, other = self.claimed(), self.claimed(JAN)
         labels = tasks._labels
 
-        def refuse_stuck(tx, row):
+        def refuse_stuck(tx, row, root=None):
             if row["id"] == stuck["task"]:
                 raise PastorError("board_refused", "Board refused it", "retry")
-            labels(tx, row)
+            labels(tx, row, root)
 
         with mock.patch.object(tasks, "_labels", refuse_stuck):
             watch_tick(self.hub.db, now=now_ms() + 10 * 60 * 1000)

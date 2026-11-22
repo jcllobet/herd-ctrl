@@ -95,6 +95,50 @@ def order_of(texts: List[str], wanted: List[str]) -> List[str]:
     return [w for t in texts for w in wanted if w in t]
 
 
+def board_decides(steps: Steps, board, herdctrl: Board, jan: Laptop, tokens: dict, channel: str, held_root: str,
+                  held: str, space: str) -> None:
+    def state(root: str) -> Optional[str]:
+        task = herdctrl.message(root)["labels"].get("pastor.task")
+        return task and (jan.tool("pastor_task", action="show", task=task)[1] or {}).get("state")
+
+    def cli(*argv: str) -> int:
+        return subprocess.run([board.cli, *argv], capture_output=True, text=True, env={**os.environ, **board.env}).returncode
+
+    cli("tasks", "cancel", held_root, "the owner called it off")
+    canceled = wait_until(lambda: state(held_root) == "canceled", 8)
+    status, refused = jan.tool("pastor_task", action="checkin", task=held, record=dict(work_record(jan, held, 2), repo=space))
+    steps.check("P2-F1: a held task its Board owner cancels is canceled in the hub and the next check-in is refused",
+                bool(canceled) and status == 409, f"hub {state(held_root)}, check-in {status} {refused.get('error')}")
+    done = herdctrl.create_task(channel=channel, text="Finished outside Pastor", profile="jan")["id"]
+    wait_until(lambda: state(done), 5)
+    claim = herdctrl.claim(done, 60, profile="herdctrl")["claim"]
+    taken = wait_until(lambda: state(done) == "taken", 8)
+    herdctrl.complete(done, claim["epoch"], claim["token"])
+    steps.check("P2-F1: a task a Board client claims and completes is taken, then completed, in the hub",
+                bool(taken) and bool(wait_until(lambda: state(done) == "completed", 8)), f"hub {state(done)}")
+    gone = herdctrl.create_task(channel=channel, text="Deleted on Board", profile="jan")["id"]
+    task = wait_until(lambda: herdctrl.message(gone)["labels"].get("pastor.task"), 5)
+
+    def shown() -> Optional[str]:
+        return (jan.tool("pastor_task", action="show", task=task)[1] or {}).get("state")
+
+    cli("delete", gone, "--as", "jan")
+    steps.check("P2-F1: a task whose root is deleted on Board is canceled in the hub",
+                bool(wait_until(lambda: shown() == "canceled", 8)), f"hub {shown()}")
+    plain = herdctrl.post(channel=channel, text="A plain thread, later a task", profile="jan")["id"]
+    time.sleep(1)
+    cli("tasks", "create", plain, "--as", "jan")
+    steps.check("P2-F2: a thread made a task on Board becomes a ready Pastor task",
+                bool(wait_until(lambda: state(plain) == "ready", 8)), f"hub {state(plain)}")
+    early = herdctrl.create_task(channel="repo/acme/ledger", text="Ledger work from before", profile="jan")["id"]
+    time.sleep(1)
+    call(jan.hub + "/v1/agents/register", {"agent": "jan/ledger", "owner": "jan", "space": "github.com/acme/ledger",
+                                           "kind": "local_harness"}, tokens["jan"]["owner"])
+    indexed = wait_until(lambda: herdctrl.message(early)["labels"].get("pastor.task"), 12)
+    steps.check("P2-F3: a Board task made before its repository joined the hub is followed once it joins",
+                bool(indexed), f"task {indexed}")
+
+
 def run(folder: str, ports: range, keep: bool) -> int:
     steps = Steps()
     bare = origin(folder, "payments")
@@ -226,6 +270,7 @@ def run(folder: str, ports: range, keep: bool) -> int:
             steps.check(f"P2-D1: Jan's agent claims the task added as {profile} and checks in on it",
                         status == 200 and checked == 200 and posted.get("task", {}).get("state") == "working",
                         f"claim {status}, check-in {checked}, {str(posted)[:200]}")
+        board_decides(steps, board, herdctrl, jan, tokens, root["channel"], made["id"], board_task, task["space"])
     finally:
         for laptop in laptops:
             laptop.stop()

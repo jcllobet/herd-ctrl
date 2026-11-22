@@ -43,6 +43,7 @@ class Tx(sqlite3.Connection):
     database: "Database"
     after_commit: List[Callable[[], None]]
     board_pending: Dict[str, Any]
+    draining: bool
     readonly: bool
     network_memo: Optional[Dict[Any, Any]]
 
@@ -64,6 +65,7 @@ class Database:
         tx.database = self
         tx.after_commit = []
         tx.board_pending = {}
+        tx.draining = False
         tx.readonly = False
         tx.network_memo = None
         return tx

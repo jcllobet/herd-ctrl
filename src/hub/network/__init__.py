@@ -19,16 +19,6 @@ AccessLost = Callable[[object, str], None]
 _on_access_lost: List[AccessLost] = []
 
 
-def channel_of(space: str) -> str:
-    if space == SPACE:
-        return SPACE
-    parts = space.split("/")
-    if len(parts) > 1 and "." in parts[0]:
-        parts = parts[1:]
-    segments = [re.sub(r"[^a-z0-9_-]+", "-", part.lower()).strip("-") or "x" for part in parts]
-    return "repo/" + "/".join(s if s[0].isalnum() else "x" + s for s in segments)
-
-
 def owner_of(agent: str) -> str:
     return agent.split("/", 1)[0]
 
@@ -92,27 +82,59 @@ def can_read(tx, login: str, repo: str) -> bool:
         "SELECT 1 FROM member_repos WHERE login = ? AND repo IN (?, ?)", (login, repo, EVERY)).fetchone() is not None)
 
 
-def refusal(tx, logins: Iterable[str], repo: str, sent_ms: Optional[int] = None) -> Optional[str]:
-    for login in dict.fromkeys(logins):
+def refusal(tx, space: str, parties: Iterable[str], sent_ms: Optional[int] = None) -> Optional[str]:
+    for login in dict.fromkeys(owner_of(party) for party in parties if party != HUB):
         row = _row(tx, login)
         state = row["state"] if row else chart.INITIAL
         if state == "removed" or (state == "member" and sent_ms is not None and sent_ms < row["since_ms"]):
             return f"{login} was removed from the network"
         if state != "member":
             return f"{login} is not a member of the network"
-        if repo != SPACE and not can_read(tx, login, repo):
-            return f"{login} cannot read {repo}"
+        if space != SPACE and not can_read(tx, login, space):
+            return f"{login} cannot read {space}"
     return None
 
 
-def refused(tx, caller, repo: str = SPACE) -> Optional[str]:
+def gate(tx, caller, repo: str = SPACE) -> Optional[str]:
     if caller.space not in (None, repo) and repo != SPACE:
         return f"{caller.agent} works only in {caller.space}, the repository it registered in"
     for space in dict.fromkeys((SPACE, caller.space or repo)):
-        reason = refusal(tx, [caller.owner], space)
+        reason = refusal(tx, space, [caller.owner])
         if reason:
             return reason
     return None
+
+
+def reach(tx, space: str, sender: str, name: str, sent_ms: Optional[int] = None) -> Optional[PastorError]:
+    if not registry.registered_in(tx, name, space):
+        missing = f"no agent {name} in {space}" if "/" in name else f"{name} has no agents in {space}"
+        return PastorError("not_found", missing,
+                           "Send to an agent registered in your space, or an owner whose agents joined it.")
+    reason = refusal(tx, space, [sender, name], sent_ms)
+    if reason:
+        return PastorError("forbidden", f"not sent to {name}: {reason}",
+                           "Send it to someone who can read this repository, or ask an owner to fix access.")
+    return None
+
+
+def reachable(tx, space: str, sender: str, names: Iterable[str], sent_ms: Optional[int] = None) -> List[str]:
+    found = []
+    for name in dict.fromkeys(names):
+        refused = reach(tx, space, sender, name, sent_ms)
+        if refused is None:
+            found.append(name)
+        else:
+            log_event("network.not_reached", space=space, sender=sender, recipient=name, error=refused.message)
+    return found
+
+
+def board_author(tx, space: str, actor: Optional[str]) -> Optional[str]:
+    if not actor or "+" not in actor:
+        return None
+    identity = registry.identity_of_profile(tx, actor.split("+", 1)[1])
+    if identity in (None, HUB) or ("/" in identity and not registry.registered_in(tx, identity, space)):
+        return None
+    return None if refusal(tx, space, [identity]) else identity
 
 
 class Located(NamedTuple):
@@ -128,11 +150,11 @@ def located(repo: Optional[str], missing: PastorError) -> Located:
 
 def admit(ctx, scope, body: Any) -> str:
     with transaction(ctx.db, write=False) as tx:
-        reason = refused(tx, ctx.caller)
+        reason = gate(tx, ctx.caller)
         if reason is None:
             named = SPACE if scope == SPACE else ctx.caller.space if scope == OWN else scope(tx, ctx, body)
             repo = named.repo if isinstance(named, Located) else named
-            reason = refused(tx, ctx.caller, repo)
+            reason = gate(tx, ctx.caller, repo)
             if reason and isinstance(named, Located):
                 raise named.missing
     if reason:

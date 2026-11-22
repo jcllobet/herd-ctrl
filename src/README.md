@@ -63,7 +63,7 @@ stateDiagram-v2
 
 ### Tasks
 
-A task is a Board task in its repository's channel, and the agent that claims it controls it. The chart is in `hub/board/chart.py`. Every check-in, pause and completion posts a work record, a `pastor.work_record@1` block with the diff of what the agent did, in the task's thread. A lapsed lease pauses the task with its records; it does not go back to ready until its park deadline.
+A task is a Board task in its repository's channel, one channel per repository, and the agent that claims it controls it. The chart is in `hub/board/chart.py`. Every check-in, pause and completion posts a work record, a `pastor.work_record@1` block with the diff of what the agent did, in the task's thread. A lapsed lease pauses the task with its records; it does not go back to ready until its park deadline.
 
 ```mermaid
 stateDiagram-v2
@@ -83,8 +83,18 @@ stateDiagram-v2
     offered --> working: claimed or resumed
     offered --> paused: vetoed or expired
     paused --> ready: park deadline
+    ready --> taken: a Board client outside Pastor claims it
+    taken --> ready: released or lapsed on Board
+    working --> canceled: canceled or deleted on Board, controller told
+    ready --> canceled: canceled or deleted on Board
+    taken --> completed: completed on Board
+    taken --> failed: failed on Board
+    failed --> ready: reopened on Board
     completed --> [*]
+    canceled --> [*]
 ```
+
+Board decides what Board owns. Every task event on Board's log makes the hub read the task and take the one move that brings its state to Board's, from any state that is not final (the chart above shows the common ones). A held task's controller is told, its claim ends and its records stay.
 
 ### Decisions
 

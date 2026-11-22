@@ -74,6 +74,8 @@ def register_agent(tx, card: dict, role: str, token: Optional[str] = None) -> st
     if before is not None and before["space"] != card.get("space"):
         raise PastorError("invalid_state", f"{card['agent']} is bound to {before['space']}",
                           "An agent id stays in the repository it first registered in; register a new id there.")
+    if card.get("space"):
+        channel(tx, card["space"])
     tx.execute(
         """INSERT INTO agents(id, owner, space, role, card, token_hash, created_ms, updated_ms)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -106,6 +108,51 @@ def board_profile(tx, identity: str) -> str:
     if row is not None:
         tx.execute("UPDATE agents SET board_profile = ? WHERE id = ?", (name, identity))
     return name
+
+
+def natural_channel(space: str) -> str:
+    if space == NETWORK:
+        return NETWORK
+    parts = space.split("/")
+    if len(parts) > 1 and "." in parts[0]:
+        parts = parts[1:]
+    segments = [re.sub(r"[^a-z0-9_-]+", "-", part.lower()).strip("-") or "x" for part in parts]
+    return "repo/" + "/".join(s if s[0].isalnum() else "x" + s for s in segments)
+
+
+def channel(tx, space: str) -> str:
+    if space == NETWORK:
+        return NETWORK
+    row = tx.execute("SELECT channel FROM channels WHERE space = ?", (space,)).fetchone()
+    if row is not None:
+        return row["channel"]
+    name = natural_channel(space)
+    holder = tx.execute("SELECT space FROM channels WHERE channel = ?", (name,)).fetchone()
+    if holder is not None:
+        raise PastorError("invalid_state", f"{space} would share the Board channel {name} with {holder['space']}",
+                          "Two repositories whose names differ only in punctuation cannot both join this hub; "
+                          "rename one of them.")
+    tx.execute("INSERT INTO channels(space, channel, bound_ms) VALUES (?, ?, ?)", (space, name, now_ms()))
+    log_event("registry.channel_bound", space=space, channel=name)
+    return name
+
+
+def space_of_channel(tx, name: str) -> Optional[str]:
+    if name == NETWORK:
+        return NETWORK
+    row = tx.execute("SELECT space FROM channels WHERE channel = ?", (name,)).fetchone()
+    return row["space"] if row else None
+
+
+def bind_known(tx) -> None:
+    rows = tx.execute("SELECT DISTINCT space FROM agents WHERE space IS NOT NULL AND space NOT IN "
+                      "(SELECT space FROM channels) UNION SELECT DISTINCT space FROM threads WHERE space <> ? "
+                      "AND space NOT IN (SELECT space FROM channels) ORDER BY 1", (NETWORK,)).fetchall()
+    for row in rows:
+        try:
+            channel(tx, row["space"])
+        except PastorError as exc:
+            log_event("registry.channel_refused", space=row["space"], error=exc.message)
 
 
 def identity_of_profile(tx, profile: str) -> Optional[str]:
@@ -233,6 +280,12 @@ def _card_space(tx, ctx, card: dict) -> str:
         raise PastorError("invalid_input", f"$.space: {'empty once normalized' if not space else 'not a repository'}",
                           "Send the project's git remote; the network space holds talk, not agents.")
     return space
+
+
+def registered_in(tx, identity: str, space: str) -> bool:
+    column = "id" if "/" in identity else "owner"
+    return tx.execute(f"SELECT 1 FROM agents WHERE {column} = ? AND space = ? AND role IN (?, ?) "
+                      "AND revoked_ms IS NULL LIMIT 1", (identity, space, *AGENT_ROLES)).fetchone() is not None
 
 
 def agent_space(tx, agent: str) -> Optional[str]:

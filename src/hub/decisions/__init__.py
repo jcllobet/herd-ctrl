@@ -367,7 +367,8 @@ def _open_thread(ctx, body: dict) -> dict:
         raise PastorError("invalid_input", "$.mode: a chat thread has no decision", "Leave out mode, or use app discuss.")
     mode_set_by = "default" if "mode" not in body else ("owners" if ctx.caller.role == "owner" else "parties")
     with transaction(ctx.db) as tx:
-        thread = delivery.open_with(tx, ctx.caller, space=ctx.repo, app=app, topic=body["topic"], names=body["with"])
+        thread = delivery.open_with(tx, ctx.caller, space=ctx.repo, app=app, topic=body["topic"], names=body["with"],
+                                    client_id=body.get("id"))
         decision = None if app == "chat" else open_decision(
             tx, thread=thread["id"], space=ctx.repo, question=body["topic"], mode=body.get("mode", "peers"),
             mode_set_by=mode_set_by)

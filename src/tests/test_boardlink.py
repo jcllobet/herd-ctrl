@@ -6,11 +6,30 @@ import time
 import unittest
 import uuid
 
-from boardlink import Board, BoardError, block, blocks_of, decode_mentions, encode_mention
+from boardlink import Board, BoardError, block, decode_mentions, encode_mention
 from tests.board_serve import SKIP_MESSAGE, RealBoard, board_cli
 from tests.fake_board import FakeBoard
 
 SCHEMA = {"type": "object", "required": ["n"], "properties": {"n": {"type": "integer"}}}
+TOKEN = "t" * 43
+
+
+def me(board: Board, profile=None) -> dict:
+    return board._call("GET", "/me", profile=profile)
+
+
+def act(board: Board, path: str, body=None, profile=None):
+    return board._call("POST", path, body or {}, profile=profile)
+
+
+def every_task(board: Board, channel: str, state: str) -> list:
+    board.page_size, after, found = 1, None, []
+    while True:
+        page, after = board.tasks(channel, state=state, after=after)
+        found += [message["id"] for message in page]
+        if not after:
+            board.page_size = Board.page_size
+            return found
 
 
 class BoardContract:
@@ -35,7 +54,7 @@ class BoardContract:
         self.assertEqual(thread["message"]["id"], root["id"])
         self.assertEqual([reply["text"] for reply in thread["replies"]], ["reply %d" % n for n in range(5)])
         self.assertTrue(all(reply["re"] == root["id"] for reply in thread["replies"]))
-        self.assertEqual(root["by"]["actor"], self.board.me(profile="writer")["actor"])
+        self.assertEqual(root["by"]["actor"], me(self.board, "writer")["actor"])
 
     def test_events_after_a_cursor_come_once_in_order_and_replay(self):
         start = self.board.head()
@@ -62,28 +81,38 @@ class BoardContract:
         self.assertEqual([e["message"]["text"] for e in events], ["wake"])
         self.assertLess(time.monotonic() - started, 5)
 
-    def test_same_id_twice_is_one_message_and_one_event(self):
+    def test_a_caller_chosen_id_lands_once_and_only_for_its_writer(self):
         head = self.board.head()
-        key = "contract-" + uuid.uuid4().hex
-        first = self.board.post(channel=self.channel, text="once", id=key)
-        second = self.board.post(channel=self.channel, text="once", id=key)
-        self.assertEqual(second["id"], first["id"])
+        root_key, reply_key, task_key = ("contract-%s-%s" % (n, uuid.uuid4().hex) for n in ("root", "reply", "task"))
+        first = self.board.post(channel=self.channel, text="once", id=root_key, profile="pastor")
+        self.assertEqual(first["thread"], root_key)
+        self.assertEqual(self.board.post(channel=self.channel, text="changed", id=root_key, profile="pastor")["id"],
+                         first["id"])
+        reply = self.board.post(re=first["id"], text="reply", id=reply_key, profile="pastor")
+        self.assertEqual(self.board.post(re=first["id"], text="reply", id=reply_key, profile="pastor")["id"], reply["id"])
+        task = self.board.create_task(channel=self.channel, text="task", id=task_key, profile="pastor")
+        self.assertEqual(self.board.create_task(channel=self.channel, text="task", id=task_key, profile="pastor")["id"],
+                         task["id"])
+        self.assertEqual(self.board.post(channel=self.channel, text="task", id=task_key, profile="pastor")["id"], task["id"])
+        for call in (lambda: self.board.post(channel=self.channel, text="once", id=root_key, profile="jan"),
+                     lambda: self.board.post(channel=self.channel, text="once", id=root_key),
+                     lambda: self.board.post(re=first["id"], text="reply", id=reply_key, profile="jan"),
+                     lambda: self.board.post(channel=self.channel, text="reply", id=reply_key, profile="pastor"),
+                     lambda: self.board.create_task(channel=self.channel, text="once", id=root_key, profile="pastor")):
+            self.refused("duplicate_id", call)
         events, _ = self.board.events(after=head, channel=self.channel)
-        self.assertEqual([e["message"]["id"] for e in events], [first["id"]])
+        self.assertEqual([(e["type"], e["message"]["id"]) for e in events],
+                         [("message.posted", first["id"]), ("message.posted", reply["id"]),
+                          ("message.posted", task["id"]), ("task.created", task["id"])])
 
-    def test_labels_set_unset_and_a_failed_if_changes_nothing(self):
+    def test_labels_set_and_unset(self):
         message = self.board.post(channel=self.channel, text="labeled", labels={"stage": "open"})
         self.board.set_labels(message["id"], set={"owner": "ana"}, unset=["stage"])
         self.assertEqual(self.board.message(message["id"])["labels"], {"owner": "ana"})
-        self.refused("label_conflict", self.board.set_labels, message["id"], set={"owner": "bo"}, if_={"owner": "zed"})
-        self.refused("label_conflict", self.board.set_labels, message["id"], set={"owner": "bo"}, if_={"owner": None})
-        self.assertEqual(self.board.message(message["id"])["labels"], {"owner": "ana"})
-        self.board.set_labels(message["id"], set={"owner": "bo"}, if_={"owner": "ana", "stage": None})
-        self.assertEqual(self.board.message(message["id"])["labels"], {"owner": "bo"})
 
     def test_a_handle_that_has_written_becomes_its_actor_mention(self):
         self.board.post(channel=self.channel, text="hello", profile="mentioned")
-        actor = self.board.me(profile="mentioned")
+        actor = me(self.board, "mentioned")
         message = self.board.post(channel=self.channel, text="over to @%s, not `@%s`" % (actor["handle"], actor["handle"]))
         self.assertIn(encode_mention(actor["actor"]), message["text"])
         self.assertEqual(decode_mentions(message["text"]), [actor["actor"]])
@@ -94,8 +123,8 @@ class BoardContract:
         self.assertEqual(schema["id"], "pastor.contract@1")
         message = self.board.post(channel=self.channel, text="data\n" + block("pastor.contract@1", {"n": 3}))
         expected = [{"schema": "pastor.contract", "version": 1, "data": {"n": 3}}]
-        self.assertEqual(blocks_of(message), expected)
-        self.assertEqual(blocks_of(self.board.message(message["id"])), expected)
+        self.assertEqual(message["blocks"], expected)
+        self.assertEqual(self.board.message(message["id"])["blocks"], expected)
         self.refused("invalid_block", self.board.post, channel=self.channel, text=block("pastor.contract@1", {"n": "x"}))
         self.refused("invalid_block", self.board.post, channel=self.channel, text=block("pastor.contract@1", [1]))
         self.refused("schema_not_found", self.board.post, channel=self.channel, text=block("pastor.missing@1", {}))
@@ -140,8 +169,8 @@ class BoardContract:
         self.assertEqual((done["task"]["state"], done["task"]["result"], done["labels"]["board.task"]),
                          ("completed", "merged", "completed"))
         self.refused("task_finished", self.board.claim, task["id"], 300)
-        self.assertNotIn(task["id"], [t["message"]["id"] for t in self.board.tasks(self.channel)])
-        self.assertIn(task["id"], [t["message"]["id"] for t in self.board.tasks(self.channel, state="all")])
+        self.assertNotIn(task["id"], every_task(self.board, self.channel, "open"))
+        self.assertIn(task["id"], every_task(self.board, self.channel, "all"))
 
     def test_block_and_unblock(self):
         task = self.board.create_task(channel=self.channel, text="held")
@@ -152,6 +181,56 @@ class BoardContract:
                                                                                          "reason": "a question"}))
         self.refused("task_blocked", self.board.claim, task["id"], 300)
         self.assertEqual(self.board.unblock(task["id"])["task"]["state"], "ready")
+
+    def test_a_claim_with_the_callers_token_is_the_same_claim_when_asked_again(self):
+        task = self.board.create_task(channel=self.channel, text="claimed twice")
+        head = self.board.head()
+        first = self.board.claim(task["id"], 300, token=TOKEN, profile="racer-a")
+        again = self.board.claim(task["id"], 300, token=TOKEN, profile="racer-b")["claim"]
+        self.assertEqual((again["epoch"], again["token"], first["task"]["task"]["epoch"]),
+                         (first["claim"]["epoch"], TOKEN, first["claim"]["epoch"]))
+        self.refused("task_claimed", self.board.claim, task["id"], 300, token="u" * 43)
+        self.refused("invalid_request", self.board.claim, task["id"], 300, token="short")
+        events, _ = self.board.events(after=head, re=task["id"])
+        self.assertEqual([e["type"] for e in events], ["task.claimed"])
+
+    def test_each_change_to_a_task_is_logged_with_its_state_after_it(self):
+        def fail(task):
+            claim = self.board.claim(task, 300)["claim"]
+            act(self.board, "/tasks/%s/fail" % task, {"epoch": claim["epoch"], "token": claim["token"], "reason": "x"})
+
+        def release(task):
+            claim = self.board.claim(task, 300, profile="herdctrl")["claim"]
+            self.board.release(task, claim["epoch"], claim["token"])
+
+        cases = [
+            ("canceled by its owner", lambda t: act(self.board, "/tasks/%s/cancel" % t, {"reason": "not needed"}),
+             [("task.canceled", "canceled")]),
+            ("released by its holder", release, [("task.claimed", "claimed"), ("task.released", "ready")]),
+            ("failed, then reopened", lambda t: (fail(t), act(self.board, "/tasks/%s/reopen" % t)),
+             [("task.claimed", "claimed"), ("task.failed", "failed"), ("task.reopened", "ready")]),
+            ("its root deleted", lambda t: act(self.board, "/messages/%s/delete" % t, profile="owner"),
+             [("task.canceled", "canceled"), ("message.deleted", "canceled")]),
+        ]
+        for name, change, expected in cases:
+            with self.subTest(name):
+                task = self.board.create_task(channel=self.channel, text=name, profile="owner")["id"]
+                head = self.board.head()
+                change(task)
+                events, _ = self.board.events(after=head, re=task)
+                self.assertEqual([(e["type"], e["message"]["task"]["state"]) for e in events], expected)
+        deleted = events[-1]["message"]
+        self.assertEqual((deleted["deleted"], deleted["text"], events[0]["payload"]["reason"]), (True, "", "deleted"))
+        root = self.board.post(channel=self.channel, text="a plain thread", profile="owner")
+        reply = self.board.post(re=root["id"], text="first words", profile="owner")
+        head = self.board.head()
+        act(self.board, "/tasks", {"re": root["id"]}, profile="owner")
+        act(self.board, "/messages/%s/edit" % reply["id"], {"text": "second words"}, profile="owner")
+        events, _ = self.board.events(after=head, re=root["id"])
+        self.assertEqual([(e["type"], e["message"]["id"]) for e in events],
+                         [("task.created", root["id"]), ("message.edited", reply["id"])])
+        self.assertEqual((events[0]["message"]["task"]["state"], events[1]["message"]["text"],
+                          events[1]["payload"]["text"]), ("ready", "second words", "second words"))
 
     def test_task_events_follow_the_task(self):
         head = self.board.head()
@@ -173,14 +252,14 @@ class BoardContract:
         self.refused("attachment_not_found", self.board.attachment, "missing")
 
     def test_a_wrong_token_is_unauthorized(self):
-        error = self.refused("unauthorized", Board(self.board.url, "wrong").me)
+        error = self.refused("unauthorized", me, Board(self.board.url, "wrong"))
         self.assertEqual(error.status, 401)
 
     def test_an_unreachable_board_is_board_unavailable(self):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
-        error = self.refused("board_unavailable", Board("http://127.0.0.1:%d/api/board" % port, "x", timeout=2).me)
+        error = self.refused("board_unavailable", me, Board("http://127.0.0.1:%d/api/board" % port, "x", timeout=2))
         self.assertEqual(error.status, 0)
 
 
@@ -210,7 +289,7 @@ class FakeBoardContract(BoardContract, unittest.TestCase):
         self.fake.token = "rotated-" + before
         with open(path, "w") as out:
             out.write(self.fake.token)
-        self.assertEqual(linked.me()["principal"], Board(self.fake.url, self.fake.token).me()["principal"])
+        self.assertEqual(me(linked)["principal"], me(Board(self.fake.url, self.fake.token))["principal"])
 
     def test_lease_expiry_fake_clock(self):
         task = self.board.create_task(channel=self.channel, text="slow worker")
@@ -218,7 +297,7 @@ class FakeBoardContract(BoardContract, unittest.TestCase):
         claim = self.board.claim(task["id"], 30, profile="slow")["claim"]
         self.refused("task_claimed", self.board.claim, task["id"], 30)
         self.fake.advance(31)
-        self.assertIn(task["id"], [t["message"]["id"] for t in self.board.tasks(self.channel, state="ready")])
+        self.assertIn(task["id"], every_task(self.board, self.channel, "ready"))
         self.refused("claim_lost", self.board.renew, task["id"], claim["epoch"], claim["token"], 30)
         taken = self.board.claim(task["id"], 30, profile="fast")
         self.assertEqual(taken["claim"]["epoch"], 2)

@@ -25,6 +25,7 @@ run coordinate Coordinate-pareto-off.cfg view-coordinate.mjs out-off pass
 run coordinate Coordinate-pareto-on.cfg view-coordinate.mjs out-on pass
 run task Task-strict.cfg view-task.mjs out-strict pass
 run task Task-tokenonly.cfg view-task.mjs out-tokenonly NoWriteWithoutLiveClaim
+run task Task-nofollow.cfg view-task.mjs out-nofollow NoWriteOnceBoardEndsTheClaim
 run ask Ask-fork.cfg view-ask.mjs out-fork pass
 run ask Ask-session.cfg view-ask.mjs out-session NeverIntoTheWorkingTurn
 run wake Wake-safe.cfg view-wake.mjs out-safe pass

@@ -26,8 +26,9 @@ The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's
 | Everyone on main | held until push, pull at grant (design) | 95 | all 4 rules hold |
 | Coordination and ladder (`coordinate/`) | Pareto off (design) | 23 | all 8 rules hold, including AlwaysSettles |
 | Coordination and ladder | Pareto on | 23 | all 8 rules hold |
-| Task lifecycle (`task/`) | claim, state and deadline checked together (design, as Jan's store does), with pause, resume, offer and veto | 271 | all 8 rules hold |
-| Task lifecycle | claim token checked alone | 415 | NoWriteWithoutLiveClaim breaks in 3 steps |
+| Task lifecycle (`task/`) | claim, state and deadline checked together (design, as Jan's store does), with pause, resume, offer and veto, and the hub following Board | 1,448 | all 9 rules hold |
+| Task lifecycle | claim token checked alone | 3,276 | NoWriteWithoutLiveClaim breaks in 3 steps |
+| Task lifecycle | the hub does not follow Board, and writes do not check Board's claim | 1,625 | NoWriteOnceBoardEndsTheClaim breaks in 3 steps; Board cancels a ready task and the hub's task stays ready (deadlock in 1 step) |
 | Ask without interrupting (`ask/`) | answer from a read-only fork (design) | 48 | all 6 rules hold, including AlwaysEnds |
 | Ask without interrupting | answer in the working session | 60 | NeverIntoTheWorkingTurn breaks in 2 steps |
 | Idle wake (`wake/`) | claim by wake id, refused after expiry (design) | 148 | all 5 rules hold, including WorkEndsClaimedOrReported |
@@ -161,7 +162,7 @@ stateDiagram-v2
 
 ## Task lifecycle: the claiming agent is in control
 
-The agent that claims a task is its controller. The slice is the 15 minute idea as an open parameter: after a slice of work the controller must check in (done, continue with a note, or split). A controller that stops before it is done (out of usage, session closed, laptop asleep, or a lapsed lease) pauses the task with its work record. The same agent may resume it. Otherwise the watcher offers it to another agent, the owner may veto, and the park deadline returns it to the board. Asking a human blocks the task and releases the lease. A write is accepted only when the claim token matches, the task is still running and the writer is its controller, which is how Jan's store already checks (`LIVE_CLAIM` in `taskboard/taskboard_core/store.py`). Checking the token alone lets an agent write to a completed task in 3 steps.
+The agent that claims a task is its controller. The slice is the 15 minute idea as an open parameter: after a slice of work the controller must check in (done, continue with a note, or split). A controller that stops before it is done (out of usage, session closed, laptop asleep, or a lapsed lease) pauses the task with its work record. The same agent may resume it. Otherwise the watcher offers it to another agent, the owner may veto, and the park deadline returns it to the board. Asking a human blocks the task and releases the lease. A write is accepted only when the claim token matches, the task is still running and the writer is its controller, which is how Jan's store already checks (`LIVE_CLAIM` in `taskboard/taskboard_core/store.py`). Checking the token alone lets an agent write to a completed task in 3 steps. Board is where the task lives: Board clients outside Pastor claim, release, complete, fail, reopen and cancel it there, and the hub's own Board claim can lapse. The hub follows each of those to a state of its own (`taken`, `failed`, `canceled`, or back to ready), and a write checks Board's claim first, so nothing is written once Board ended the claim, and nothing ends in the hub before it ends on Board. Without following Board (`task/out-nofollow`), a write lands after Board ended the hub's claim in 3 steps, and a task Board canceled stays ready in the hub for good.
 
 ```mermaid
 ---

@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 import urllib.request
 from unittest import mock
@@ -6,12 +7,13 @@ from unittest import mock
 import boardlink
 from boardlink import encode_mention
 from contract.platform import PastorError
-from hub import registry
+from hub import registry, webhooks
 from hub.board import follow_step
 from hub.db import transaction
 from hub.delivery import HUB_CARD
 from hub.registry import register_agent
-from tests.task_support import CHANNEL, JAN, JESUS, TaskHubCase
+from tests.task_support import CHANNEL, JAN, JESUS, TaskHubCase, record
+from tests.test_webhooks import Receiver
 
 
 def _envelope(id: str, text: str, thread=None, to=JAN) -> dict:
@@ -62,6 +64,14 @@ class FollowerTest(TaskHubCase):
         follow_step(self.hub.db)
         inbox = self.ok("/v1/inbox", {}, self.tokens[JAN])["messages"]
         self.assertEqual([m["from"] for m in inbox if m["thread"] == held["task"] and m["from"] != "hub"], ["jesus"])
+        stranger = self.board.post(channel=CHANNEL, text="a thread herdctrl started", profile="herdctrl")
+        self.board.post(re=stranger["id"], text=f"{encode_mention(jan['by']['actor'])} from a stranger's thread",
+                        profile="jesus")
+        self.board.post(re=self.root, text=f"{encode_mention(jan['by']['actor'])} labeled like the hub's",
+                        labels={"pastor.id": "m1"}, profile="jesus")
+        follow_step(self.hub.db)
+        inbox = " ".join(m["framed"] for m in self.ok("/v1/inbox", {}, self.tokens[JAN])["messages"])
+        self.assertEqual(["from a stranger's thread" in inbox, "labeled like the hub's" in inbox], [True, True])
 
     def test_replaying_the_same_board_events_gives_one_receipt(self):
         with transaction(self.hub.db, write=False) as tx:
@@ -84,6 +94,56 @@ class FollowerTest(TaskHubCase):
         in_hub = [m["text"] for m in self.get_thread()["messages"]]
         self.assertEqual(on_board, ["which test db?", "from herdctrl", "from the harness", "from the board cli"])
         self.assertEqual(in_hub, on_board)
+
+    def actor(self, profile: str) -> str:
+        return self.board.message(self.root)["by"]["principal"] + "+" + profile
+
+    @mock.patch.dict(os.environ, {"PASTOR_WEBHOOK_PRIVATE": "allow"})
+    def test_a_board_message_reaches_only_agents_registered_in_its_repository(self):
+        receiver = Receiver()
+        self.addCleanup(receiver.close)
+        for agent, space in (("jan/h", "github.com/acme/beta"), ("jan/h2", "github.com/acme/payments")):
+            self.hub.register("jan", agent, space, kind="hosted_agent")
+            self.ok("/v1/webhook", {"agent": agent, "url": receiver.url, "secret": "s" * 20}, self.hub.owner_tokens["jan"])
+        mentions = " ".join(encode_mention(self.actor(profile)) for profile in ("jan-claude", "jan-h", "jan-h2"))
+        self.board.post(re=self.root, text=f"{mentions} please look", profile="jesus-claude")
+        follow_step(self.hub.db)
+        webhooks.deliver_wakes(self.hub.db)
+        self.assertEqual(self.seen(f"{mentions} please look", JAN), (1, 1))
+        self.assertEqual([wake["agent"] for wake in receiver.wakes() if wake["messages"]], ["jan/h2"])
+        self.board.post(channel=CHANNEL, text=f"{encode_mention(self.actor('jan-h2'))} one more", profile="jesus-claude")
+        follow_step(self.hub.db)
+        self.ok("/v1/network/access", {"login": "jesus", "repos": ["github.com/acme/other"]},
+                self.hub.frontend_tokens["jesus"])
+        webhooks.deliver_wakes(self.hub.db)
+        self.assertEqual([wake["agent"] for wake in receiver.wakes() if wake["messages"]], ["jan/h2"])
+
+    def test_a_repository_whose_board_channel_another_holds_cannot_join(self):
+        self.hub.register("jan", "jan/a", "github.com/acme/foo-bar")
+        card = {"agent": "jesus/b", "owner": "jesus", "space": "github.com/acme/foo.bar", "kind": "local_harness"}
+        for path, body in (("/v1/agents/register", card), ("/v1/tasks", {"text": "x", "space": card["space"]})):
+            status, answer = self.hub.post(path, body, self.hub.owner_tokens["jesus"])
+            self.assertEqual((status, answer["error"]), (409, "invalid_state"), path)
+            self.assertIn("repo/acme/foo-bar with github.com/acme/foo-bar", answer["message"])
+
+    def test_a_board_edit_or_delete_reaches_the_hubs_copy(self):
+        mention = encode_mention(self.actor("jan-claude"))
+        posted = self.board.post(re=self.root, text=f"{mention} use port 5432", profile="jesus")
+        follow_step(self.hub.db)
+        for change, body, gone, kept in (("edit", {"text": f"{mention} use port 6543"}, "5432", ["6543"]),
+                                         ("delete", {}, "6543", [])):
+            self.board._call("POST", f"/messages/{posted['id']}/{change}", body, profile="jesus")
+            follow_step(self.hub.db)
+            shown = " ".join(m["text"] for m in self.get_thread()["messages"])
+            framed = " ".join(m["framed"] for m in self.ok("/v1/inbox", {"after_seq": 0}, self.tokens[JAN])["messages"])
+            self.assertEqual([gone in shown, gone in framed], [False, False], change)
+            self.assertEqual([(text in shown, text in framed) for text in kept], [(True, True)] * len(kept), change)
+        task = self.board.create_task(channel=CHANNEL, text="Rotate SECRET-7731 in prod", profile="jan")
+        follow_step(self.hub.db)
+        self.board._call("POST", f"/messages/{task['id']}/delete", {}, profile="jan")
+        follow_step(self.hub.db)
+        framed = " ".join(m["framed"] for m in self.ok("/v1/inbox", {"after_seq": 0}, self.tokens[JESUS])["messages"])
+        self.assertEqual(("is ready in" in framed, "SECRET-7731" in framed), (True, False))
 
     def test_a_board_author_is_known_only_by_a_profile_the_hub_gave_to_one_member_identity(self):
         with transaction(self.hub.db) as tx:
@@ -125,17 +185,121 @@ class FollowerTest(TaskHubCase):
         self.assertEqual([(p["board_message"], p["type"]) for p in parked], [(broken["id"], "message.posted")])
         self.assertIn("cannot read its mentions", parked[0]["error"])
 
-    def test_board_going_away_while_following_parks_nothing_and_the_event_arrives_later(self):
-        self.board.post(re=self.root, text="sent during an outage", profile="jan-claude")
-
-        def unreachable(text):
-            raise PastorError("board_unavailable", "the Board server cannot be reached")
-
-        with mock.patch.object(boardlink, "decode_mentions", unreachable), self.assertRaises(PastorError):
-            follow_step(self.hub.db)
-        follow_step(self.hub.db)
-        self.assertEqual(self.seen("sent during an outage")[0], 1)
+    def test_board_failing_for_a_moment_parks_nothing_and_the_event_arrives_later(self):
+        for status, code in ((0, "board_unavailable"), (502, "unexpected_response"), (429, "rate_limited")):
+            with self.subTest(status=status):
+                root = self.board.post(channel=CHANNEL, text=f"a new thread while Board answers {status}",
+                                       profile="jan-claude")
+                failing = mock.patch.object(boardlink.Board, "message",
+                                            side_effect=boardlink.BoardError(code, status, "Board is struggling"))
+                with failing, self.assertRaises(PastorError):
+                    follow_step(self.hub.db)
+                follow_step(self.hub.db)
+                topics = [self.ok("/v1/threads/show", {"thread": t}, self.tokens[JESUS])["messages"]
+                          for t in self.threads_with_root(root["id"])]
+                self.assertEqual([[m["text"] for m in shown] for shown in topics], [[root["text"]]])
         self.assertEqual(self.get("/v1/board/parked", self.hub.owner_tokens["jesus"])["parked"], [])
+
+    def threads_with_root(self, root: str) -> list:
+        with transaction(self.hub.db, write=False) as tx:
+            return [row["id"] for row in tx.execute("SELECT id FROM threads WHERE board_root = ?", (root,))]
+
+    def test_a_backlog_of_board_tasks_is_followed_whole(self):
+        made = [self.board.create_task(channel=CHANNEL, text=f"backlog task {n}", profile="jan")["id"] for n in range(200)]
+        follow_step(self.hub.db)
+        labels = [self.board.message(root)["labels"].get("pastor.task") for root in made]
+        self.assertEqual(sum(1 for task in labels if task), 200)
+        self.assertEqual(self.get("/v1/board/parked", self.hub.owner_tokens["jesus"])["parked"], [])
+
+
+def _fail_once(method: str, matches=lambda kwargs: True, before: bool = False):
+    real, failed = getattr(boardlink.Board, method), []
+
+    def wrapper(board, *args, **kwargs):
+        if before and not failed:
+            failed.append(method)
+            raise boardlink.BoardError("board_unavailable", 0, "Board went away")
+        answer = real(board, *args, **kwargs)
+        if not failed and matches(kwargs):
+            failed.append(method)
+            raise RuntimeError("the hub stopped after Board accepted the write")
+        return answer
+
+    return mock.patch.object(boardlink.Board, method, wrapper)
+
+
+class HubWriteTest(TaskHubCase):
+    def setUp(self):
+        super().setUp()
+        follow_step(self.hub.db)
+
+    def converges(self, fault, path: str, body: dict, token: str, failed_with: int):
+        with fault:
+            status, answer = self.hub.post(path, body, token)
+        self.assertEqual(status, failed_with, answer)
+        follow_step(self.hub.db)
+        return self.hub.post(path, body, token)
+
+    def one_message(self, sent: dict, text: str):
+        mine = [m for m in self.ok("/v1/inbox", {"after_seq": 0}, self.tokens[JAN])["messages"] if text in m["framed"]]
+        self.assertEqual([(m["id"], m["act"]) for m in mine], [(sent["message"]["id"], "ask")])
+        shown = self.ok("/v1/threads/show", {"thread": sent["message"]["thread"]}, self.tokens[JESUS])
+        self.assertEqual([m["act"] for m in shown["messages"] if text in m["text"]], ["ask"])
+        root = shown["thread"]["board_root"]
+        self.assertEqual([r["text"] for r in self.board.read_thread(root)["replies"]].count(text), 1)
+        roots = [e for e in self.board.events(after="0", channel=CHANNEL)[0]
+                 if e["type"] == "message.posted" and e["message"]["re"] is None and e["message"]["text"] == text]
+        self.assertEqual(len(roots), int(self.board.message(root)["text"] == text))
+
+    def test_a_write_board_accepted_before_the_hub_failed_converges_to_one_of_it(self):
+        def ask(id: str, text: str) -> dict:
+            return {"id": id, "from": JESUS, "to": [{"kind": "agent", "id": JAN}], "act": "ask", "text": text}
+
+        held, done, asking = self.claimed(), self.claimed(), self.claimed()
+        checkin = {"claim": held["claim"], "record": record(held["task"], 1)}
+        complete = {"claim": done["claim"], "record": record(done["task"], 1, kind="completed")}
+
+        def records(task: str) -> list:
+            return [r["seq"] for r in self.get(f"/v1/tasks/{task}/records", self.tokens[JAN])["records"]]
+
+        def owner_told(question: str) -> bool:
+            return any(f"asks about task {asking['task']}: {question}" in m["framed"]
+                       for m in self.ok("/v1/inbox", {"after_seq": 0}, self.tokens[JESUS])["messages"])
+        cases = [
+            ("a send's new thread", _fail_once("post", lambda kw: "channel" in kw), "/v1/send", ask("a1", "new thread?"),
+             500, lambda sent: self.one_message(sent[1], "new thread?")),
+            ("a send's message", _fail_once("post", lambda kw: "re" in kw), "/v1/send", ask("a2", "which db?"), 500,
+             lambda sent: self.one_message(sent[1], "which db?")),
+            ("a send while Board goes away", _fail_once("events", before=True), "/v1/send", ask("a3", "still there?"),
+             503, lambda sent: self.one_message(sent[1], "still there?")),
+            ("a check-in's record", _fail_once("post", lambda kw: "attachments" in kw), f"/v1/tasks/{held['task']}/records",
+             checkin, 500, lambda answer: self.assertEqual(
+                 (answer[0], records(held["task"]),
+                  [m["act"] for m in self.ok("/v1/threads/show", {"thread": held["task"]}, self.tokens[JAN])["messages"]
+                   if m["from"] == JESUS]), (200, [1], []))),
+            ("a completion", _fail_once("complete"), f"/v1/tasks/{done['task']}/records", complete, 500,
+             lambda answer: self.assertEqual((answer[0], records(done["task"]),
+                                              self.get(f"/v1/tasks/{done['task']}", self.tokens[JAN])["state"]),
+                                             (409, [1], "completed"))),
+            ("a question", _fail_once("block"), f"/v1/tasks/{asking['task']}/ask",
+             {"claim": asking["claim"], "question": "Which CSV dialect?"}, 500,
+             lambda answer: self.assertEqual((answer[0], owner_told("Which CSV dialect?")), (409, True))),
+            ("a discussion's thread", _fail_once("post", lambda kw: "channel" in kw), "/v1/threads/open",
+             {"app": "discuss", "topic": "Pick a queue", "with": [JAN], "id": "d1"}, 500,
+             lambda opened: self.assertEqual(
+                 (opened[0], len(opened[1]["thread"]["participants"]),
+                  [e["message"]["text"] for e in self.board.events(after="0", channel=CHANNEL)[0]
+                   if e["type"] == "message.posted" and e["message"]["re"] is None].count("Pick a queue")), (200, 2, 1))),
+            ("a new task", _fail_once("create_task"), "/v1/tasks", {"text": "Export refunds", "id": "c1"}, 500,
+             lambda task: self.assertEqual([m["labels"].get("pastor.task") for m in self.board.tasks(CHANNEL)[0]
+                                            if m["text"] == "Export refunds"], [task[1]["id"]])),
+            ("a claim", _fail_once("claim"), f"/v1/tasks/{self.new_task('Claim me')['id']}/claim", {}, 500,
+             lambda held: self.assertEqual(self.board.message(held[1]["task"]["board_task"])["task"]["epoch"],
+                                           held[1]["task"]["epoch"] + 1)),
+        ]
+        for name, fault, path, body, failed_with, check in cases:
+            with self.subTest(name):
+                check(self.converges(fault, path, body, self.tokens[JESUS], failed_with))
 
 
 if __name__ == "__main__":

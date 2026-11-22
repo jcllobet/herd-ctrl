@@ -59,6 +59,9 @@
         "task.blocked",
         "task.paused",
         "task.resumed",
+        "task.taken",
+        "task.failed",
+        "task.canceled",
         "record.posted"
       ]
     },

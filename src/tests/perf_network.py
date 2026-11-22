@@ -59,7 +59,7 @@ def check_only(db, rounds):
     with transaction(db, write=False) as tx:
         for _ in range(rounds):
             began = time.perf_counter()
-            assert delivery._refusal(tx, SENDER, RECIPIENT, REPO) is None
+            assert network.refusal(tx, REPO, [SENDER, RECIPIENT]) is None
             samples.append((time.perf_counter() - began) * 1000)
     return samples
 
@@ -160,12 +160,12 @@ def measure(rounds, ports, board):
     server = create_server(db, "127.0.0.1", free_ports(ports)[0])
     url = "http://127.0.0.1:%d" % server.server_address[1]
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
-    checked, admit = delivery._refusal, network.admit
+    checked, admit = network.refusal, network.admit
     timings = {"with": {"send": [], "inbox": []}, "without": {"send": [], "inbox": []}}
     try:
         for n in range(rounds * 2 + 20):
             mode = "with" if n % 2 == 0 else "without"
-            delivery._refusal = checked if mode == "with" else (lambda *args: None)
+            network.refusal = checked if mode == "with" else (lambda *args: None)
             network.admit = admit if mode == "with" else (lambda ctx, scope, body: ctx.caller.space or network.SPACE)
             envelope = {"id": f"perf-{n}", "from": SENDER, "act": "say", "text": f"message {n}",
                         "to": [{"kind": "agent", "id": RECIPIENT}]}
@@ -179,10 +179,10 @@ def measure(rounds, ports, board):
             if n >= 20:
                 timings[mode]["send"].append((sent - began) * 1000)
                 timings[mode]["inbox"].append((done - sent) * 1000)
-        delivery._refusal, network.admit = checked, admit
+        network.refusal, network.admit = checked, admit
         cpu, fanout = streamed_checks(db, url, sender, owners, min(rounds, 200))
     finally:
-        delivery._refusal, network.admit = checked, admit
+        network.refusal, network.admit = checked, admit
         server.shutdown()
         server.server_close()
     direct = check_only(db, 2000)

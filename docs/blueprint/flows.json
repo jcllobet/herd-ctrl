@@ -228,6 +228,7 @@
     "follow_step",
     "follow",
     "dispatch",
+    "follow_task",
     "ROUTES"
    ],
    "invariants": [
@@ -574,7 +575,12 @@
     "remove",
     "member_of",
     "can_read",
-    "owner_of"
+    "owner_of",
+    "refusal",
+    "gate",
+    "reach",
+    "reachable",
+    "board_author"
    ],
    "tests": [
     "src/tests/test_network.py"
@@ -725,6 +731,12 @@
     {
      "section": "hub",
      "component": "follower",
+     "what": "a new hub starts the cursor at Board's head; every repository bound since the last step is backfilled from Board's task list, one task per transaction",
+     "at": "src/hub/board/__init__.py#_backfill"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
      "what": "read events after the stored cursor",
      "waits": "the next Board event",
      "at": "src/hub/board/__init__.py#follow_step"
@@ -732,14 +744,39 @@
     {
      "section": "protocol",
      "component": "boardlink",
-     "what": "long-poll or stream GET /events",
+     "what": "long-poll GET /events",
      "at": "src/boardlink/__init__.py#Board.events"
     },
     {
      "section": "hub",
      "component": "follower",
-     "what": "dispatch message.posted, task.* and labels.changed to their flows",
+     "what": "admit the event: its channel must name a repository in the stored map, or it is skipped until backfill",
      "at": "src/hub/board/__init__.py#dispatch"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "message.posted: a root is indexed as Board says it is (task, the hub's own thread under the hub's id, or a member's chat); a reply the hub wrote is never taken in as another client's",
+     "at": "src/hub/board/__init__.py#_posted"
+    },
+    {
+     "section": "hub",
+     "component": "network",
+     "what": "a member's message reaches only recipients network.reach admits, the rule /v1/send applies",
+     "at": "src/hub/network/__init__.py#reachable"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "task.* and labels.changed: read the root's current state and apply the chart move Board decided",
+     "event": "task.canceled",
+     "at": "src/hub/board/tasks.py#follow_board"
+    },
+    {
+     "section": "hub",
+     "component": "delivery",
+     "what": "message.edited and message.deleted rewrite the hub's copies of the text",
+     "at": "src/hub/delivery/__init__.py#amend"
     },
     {
      "section": "hub",
@@ -750,14 +787,30 @@
    ],
    "failures": [
     {
-     "step": 4,
-     "what": "crash before commit: the event is read again and its effects are idempotent by event id"
+     "step": 9,
+     "what": "crash before commit: the event is read again and its effects are idempotent by Board id"
+    },
+    {
+     "step": 2,
+     "what": "Board unreachable: the batch stops, nothing is parked, and it is read again"
     }
    ],
    "edge_cases": [
     {
      "condition": "the hub restarts mid-stream",
      "expected": "it resumes from the stored cursor, no duplicate receipts"
+    },
+    {
+     "condition": "the hub crashed after Board accepted one of its posts",
+     "expected": "the follower recognizes the post by its pastor.id label and Board id, stores no say message, and the retry of the same request lands on the same Board message"
+    },
+    {
+     "condition": "a task is added on Board in a channel no repository holds yet",
+     "expected": "it is skipped, and indexed when the repository is bound"
+    },
+    {
+     "condition": "a Board client mentions an agent of another repository",
+     "expected": "no receipt, no wake: network.reach refuses it"
     }
    ],
    "states": {
@@ -1678,14 +1731,14 @@
      "component": "follower",
      "what": "the task is a Board task in the repository's channel; the hub indexes it as ready",
      "event": "task.ready",
-     "at": "src/hub/board/tasks.py#_index"
+     "at": "src/hub/board/tasks.py#index_task"
     },
     {
      "section": "hub",
      "component": "follower",
      "what": "offer it to live agents of members who can read the repository",
      "event": "task.offered",
-     "at": "src/hub/board/tasks.py#_index"
+     "at": "src/hub/board/tasks.py#_offer"
     },
     {
      "section": "hub",
@@ -1739,6 +1792,14 @@
     {
      "condition": "the controller runs out of usage or its session closes",
      "expected": "the task pauses with a work record (f-pause); the same agent resumes it or the watcher hands it off (f-handoff)"
+    },
+    {
+     "condition": "Board cancels, completes, fails, deletes or hands the task to a Board client",
+     "expected": "the hub's task follows (canceled, completed, failed, taken), the controller is told, its claim ends and its records stay"
+    },
+    {
+     "condition": "the watcher's Board renewal or a check-in finds the claim over",
+     "expected": "the hub reads the task from Board and follows it"
     }
    ],
    "critical": true,
@@ -3934,6 +3995,139 @@
    "by": "phase 2 fix 2",
    "source": "DECISIONS.md, Phase 2 fix 2",
    "reconsider_when": "Never"
+  },
+  {
+   "id": "D70",
+   "date": "2026-11-22",
+   "about": [
+    "follower",
+    "network"
+   ],
+   "question": "How does an event on Board's log enter the hub?",
+   "decision": "Through the network component, like a request: its channel names a repository in the stored map, its author is a member identity reading that repository, and its recipients pass network.reach, the rule /v1/send uses; hosted wakes check it again",
+   "why": "a Board mention in one repository woke a hosted agent bound to another; the follower trusted Board's log as an internal stream",
+   "by": "phases 1 and 2 fix",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D71",
+   "date": "2026-11-22",
+   "about": [
+    "presence"
+   ],
+   "question": "How does a repository map to a Board channel?",
+   "decision": "Through the stored channels table, bound when the repository is first seen; a second repository whose channel is taken is refused with 409; lookups by Board root are scoped by repository",
+   "why": "foo.bar and foo-bar shared one channel and the follower picked either",
+   "by": "phases 1 and 2 fix",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Two such repositories need one hub"
+  },
+  {
+   "id": "D72",
+   "date": "2026-11-22",
+   "about": [
+    "follower"
+   ],
+   "question": "Who decides a task's state when Board and the hub differ?",
+   "decision": "Board. Every task event makes the follower read the root and apply one BOARD_* chart move (taken, failed, canceled are new states); a held task's controller is told; check-ins renew the Board claim; a Board refusal or a refused watcher renewal makes the hub follow Board",
+   "why": "tasks canceled, completed or deleted on Board stayed ready or working in the hub",
+   "by": "phases 1 and 2 fix",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Board's events carry a comparable version"
+  },
+  {
+   "id": "D73",
+   "date": "2026-11-22",
+   "about": [
+    "follower"
+   ],
+   "question": "How does the hub claim a Board task so a crash cannot strand the claim?",
+   "decision": "With a token derived from the hub secret, the task and the claim's epoch; Board answers the same token as the same claim, so a claim the hub did not commit is recognized and released",
+   "why": "a hub crash after Board's claim left the task claimed on Board and ready in the hub",
+   "by": "phases 1 and 2 fix",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D74",
+   "date": "2026-11-22",
+   "about": [
+    "follower"
+   ],
+   "question": "How is nothing on Board skipped for good?",
+   "decision": "A new hub's cursor starts at Board's head and each repository is backfilled from Board's task list once it is bound, one task per transaction, after the cursor exists",
+   "why": "tasks in a channel the hub did not know yet, or created as a new hub started, were never indexed",
+   "by": "phases 1 and 2 fix",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Old chat threads matter to newly joined agents"
+  },
+  {
+   "id": "D75",
+   "date": "2026-11-22",
+   "about": [
+    "delivery",
+    "follower"
+   ],
+   "question": "How does the hub recognize its own writes on Board?",
+   "decision": "By identity: every hub post carries a Board id derived by HMAC from the hub's id for it and a pastor.id label; derived thread, notice and task ids make a retry land on the same Board id; the follower never takes a labeled reply in as another client's",
+   "why": "a send or record whose transaction failed after Board accepted it came back as a say message, and the retry failed or duplicated",
+   "by": "phases 1 and 2 fix",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D76",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "What happens to the hub's copy when a Board author edits or deletes a message?",
+   "decision": "The follower rewrites every copy, the event log's included; the log's trigger allows only Board-changed text",
+   "why": "the hub kept text its author deleted on Board",
+   "by": "phases 1 and 2 fix",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D77",
+   "date": "2026-11-22",
+   "about": [
+    "hub-mcp"
+   ],
+   "question": "What is left of a hosted agent's claim once the claim is lost?",
+   "decision": "Nothing: a trigger deletes the tool_claims row when the task's controller changes; pastor_inbox and pastor_status pass network.enter like every tool",
+   "why": "rows outlived lost claims, and two MCP tools skipped the shared entry",
+   "by": "phases 1 and 2 fix",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D78",
+   "date": "2026-11-22",
+   "about": [
+    "follower",
+    "delivery"
+   ],
+   "question": "What may stop the follower, and what may it park?",
+   "decision": "Board unavailable, a 5xx, a 429 or an unreadable answer stops the batch and it is read again; only a Board refusal or a hub error parks an event. A post made while draining never drains again: the drain stores it in Board's order",
+   "why": "a backlog recursed through nested drains and parked every event after about the 120th; one transient 502 lost a message for good",
+   "by": "phases 1 and 2 fix, red team",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Parked events need a retry"
+  },
+  {
+   "id": "D79",
+   "date": "2026-11-22",
+   "about": [
+    "follower"
+   ],
+   "question": "What does the hub keep when Board ends a claim the hub held?",
+   "decision": "The controller's next record if Board has it under the hub's id; a question Board holds goes to the owner; a claim that lapsed while the hub was away is taken again, so a pause keeps who paused it and why",
+   "why": "a completion record, an owner's question and paused tasks' pauses were lost when Board and the hub's transaction disagreed",
+   "by": "phases 1 and 2 fix, red team",
+   "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
+   "reconsider_when": "Never"
   }
  ],
  "build_first": [
@@ -4529,7 +4723,9 @@
    "rules": [
     "one row per Board task: the hub's t_ id, the Board task id, the Board claim token while held",
     "state moves only along the task chart (src/hub/board/chart.py), by a conditional update on state and epoch",
-    "a write is accepted only from the controller holding the matching claim while working or checkin",
+    "Board decides what Board owns: every task event and labels.changed makes the follower read the task's root and apply the one chart move (BOARD_*) that brings the hub's state to Board's; a held task's controller is told and its claim ends",
+    "a write is accepted only from the controller holding the matching claim while working or checkin, and a check-in renews the Board claim first, so a claim Board ended is refused",
+    "a Board claim is made with a token derived from the hub secret, the task and its epoch, so a claim the hub made but did not commit is recognized and released",
     "work_records: one row per work record the hub posted (task, seq, Board message, attachment), written in the same transaction as the post; records are read only through it"
    ],
    "states": {
@@ -4537,7 +4733,12 @@
     "states": {
      "ready": {
       "on": {
-       "CLAIM": "working"
+       "CLAIM": "working",
+       "BOARD_TAKEN": "taken",
+       "BOARD_BLOCKED": "blocked",
+       "BOARD_COMPLETED": "completed",
+       "BOARD_FAILED": "failed",
+       "BOARD_CANCELED": "canceled"
       }
      },
      "working": {
@@ -4549,7 +4750,13 @@
        "PAUSE": "paused",
        "LEASE_LAPSED": "paused",
        "MEMBER_REMOVED": "paused",
-       "ACCESS_LOST": "paused"
+       "ACCESS_LOST": "paused",
+       "BOARD_READY": "ready",
+       "BOARD_TAKEN": "taken",
+       "BOARD_BLOCKED": "blocked",
+       "BOARD_COMPLETED": "completed",
+       "BOARD_FAILED": "failed",
+       "BOARD_CANCELED": "canceled"
       }
      },
      "checkin": {
@@ -4560,19 +4767,36 @@
        "PAUSE": "paused",
        "LEASE_LAPSED": "paused",
        "MEMBER_REMOVED": "paused",
-       "ACCESS_LOST": "paused"
+       "ACCESS_LOST": "paused",
+       "BOARD_READY": "ready",
+       "BOARD_TAKEN": "taken",
+       "BOARD_BLOCKED": "blocked",
+       "BOARD_COMPLETED": "completed",
+       "BOARD_FAILED": "failed",
+       "BOARD_CANCELED": "canceled"
       }
      },
      "blocked": {
       "on": {
-       "ANSWERED": "ready"
+       "ANSWERED": "ready",
+       "BOARD_READY": "ready",
+       "BOARD_TAKEN": "taken",
+       "BOARD_COMPLETED": "completed",
+       "BOARD_FAILED": "failed",
+       "BOARD_CANCELED": "canceled"
       }
      },
      "paused": {
       "on": {
        "RESUME": "working",
        "OFFER": "offered",
-       "PARK_DEADLINE": "ready"
+       "PARK_DEADLINE": "ready",
+       "BOARD_READY": "ready",
+       "BOARD_TAKEN": "taken",
+       "BOARD_BLOCKED": "blocked",
+       "BOARD_COMPLETED": "completed",
+       "BOARD_FAILED": "failed",
+       "BOARD_CANCELED": "canceled"
       }
      },
      "offered": {
@@ -4580,10 +4804,37 @@
        "CLAIM_HANDOFF": "working",
        "RESUME": "working",
        "VETO": "paused",
-       "OFFER_EXPIRED": "paused"
+       "OFFER_EXPIRED": "paused",
+       "BOARD_READY": "ready",
+       "BOARD_TAKEN": "taken",
+       "BOARD_BLOCKED": "blocked",
+       "BOARD_COMPLETED": "completed",
+       "BOARD_FAILED": "failed",
+       "BOARD_CANCELED": "canceled"
+      }
+     },
+     "taken": {
+      "on": {
+       "BOARD_READY": "ready",
+       "BOARD_BLOCKED": "blocked",
+       "BOARD_COMPLETED": "completed",
+       "BOARD_FAILED": "failed",
+       "BOARD_CANCELED": "canceled"
       }
      },
      "completed": {
+      "final": true
+     },
+     "failed": {
+      "on": {
+       "BOARD_READY": "ready",
+       "BOARD_TAKEN": "taken",
+       "BOARD_BLOCKED": "blocked",
+       "BOARD_COMPLETED": "completed",
+       "BOARD_CANCELED": "canceled"
+      }
+     },
+     "canceled": {
       "final": true
      }
     },
@@ -4602,7 +4853,7 @@
     "tool_claims"
    ],
    "rules": [
-    "one claim per agent and task, never returned to the agent; deleted when the task completes"
+    "one claim per agent and task, never returned to the agent; deleted by a trigger when the task's controller changes, so a lost claim leaves no row"
    ],
    "tests": [
     "src/tests/test_flow_serve.py"
@@ -4619,12 +4870,45 @@
     "messages"
    ],
    "rules": [
-    "one thread row per Board root",
-    "a message is stored once, keyed by its Board id, so a replay changes nothing",
-    "message text is a delivery cache of the Board thread (D38)"
+    "one thread row per Board root, looked up by its repository and root",
+    "a message is stored once, keyed by its Board id within its repository, so a replay changes nothing",
+    "message text is a delivery cache of the Board thread (D38); a Board edit or delete rewrites every copy, the event log's included"
    ],
    "tests": [
     "src/tests/test_threads.py",
+    "src/tests/test_follower.py"
+   ]
+  },
+  {
+   "id": "channels",
+   "name": "Repository to Board channel map",
+   "kind": "table",
+   "owner": "presence",
+   "names": [
+    "channels"
+   ],
+   "rules": [
+    "one channel per repository and one repository per channel: both columns UNIQUE; a repository whose natural channel another holds is refused at registration (409)",
+    "the follower finds an event's repository only here, never by recomputing a name",
+    "backfilled_ms is set once the follower has indexed every Board task the channel had when the repository was bound"
+   ],
+   "tests": [
+    "src/tests/test_follower.py",
+    "src/tests/test_flow_task_claim.py"
+   ]
+  },
+  {
+   "id": "hub-secret",
+   "name": "The hub's secret for its Board ids",
+   "kind": "table",
+   "owner": "delivery",
+   "names": [
+    "hub_secret"
+   ],
+   "rules": [
+    "one row, written once by migration 0012 and never changed; the Board ids, derived thread, notice and task ids, and claim tokens of the hub are HMACs under it"
+   ],
+   "tests": [
     "src/tests/test_follower.py"
    ]
   }

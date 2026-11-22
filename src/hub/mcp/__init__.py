@@ -3,7 +3,8 @@ import traceback
 from typing import Any, Callable, Dict, List, Optional
 
 from contract import SCHEMAS, parse
-from hub import board, delivery, network, registry
+from hub import delivery, network, registry
+from hub.board import tasks
 from hub.db import transaction
 from contract.platform import PastorError, log_event, new_id, now_ms
 
@@ -70,6 +71,8 @@ def _send(ctx, routes, args: dict) -> Any:
 
 
 def _inbox(ctx, routes, args: dict) -> Any:
+    ctx, _ = network.enter(ctx, routes[("POST", "/v1/inbox")], lambda: {"thread": args["thread"]} if args.get("thread")
+                           else {})
     caller = ctx.caller
     hosted = caller.role == "hosted"
     with transaction(ctx.db) as tx:
@@ -92,7 +95,7 @@ def _discuss(ctx, routes, args: dict) -> Any:
 def _task(ctx, routes, args: dict) -> Any:
     action, name, caller = args["action"], args.get("task"), ctx.caller
     if action == "create":
-        return _route(ctx, routes, "/v1/tasks", {"text": args.get("text") or ""})
+        return _route(ctx, routes, "/v1/tasks", {"text": args.get("text") or "", **({"id": name} if name else {})})
     if name is None:
         raise PastorError("invalid_input", f"$.task: {action} names a task", "Pass task, the id from task.ready.")
     if action in ("show", "records"):
@@ -129,10 +132,11 @@ def _decide(ctx, routes, args: dict) -> Any:
 
 
 def _status(ctx, routes, args: dict) -> dict:
+    ctx, _ = network.enter(ctx, routes[("POST", "/mcp")], lambda: None)
     agent, space = ctx.caller.agent, ctx.caller.space
     with transaction(ctx.db, write=False) as tx:
         presence = registry.presence_of(tx, agent)
-        held = board.held_by(tx, ctx.caller)
+        held = tasks.held_by(tx, ctx.caller)
         found = tx.execute("SELECT type, thread, data FROM events WHERE space = ? AND (type LIKE 'thread.%' OR "
                            "type LIKE 'decision.%' OR type IN ('message.sent', "
                            "'receipt.updated')) ORDER BY id", (space,)).fetchall()

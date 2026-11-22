@@ -49,7 +49,7 @@ class FakeBoard:
         self._messages: Dict[str, Dict[str, Any]] = {}
         self._replies: Dict[str, List[str]] = {}
         self._claims: Dict[str, Dict[str, Any]] = {}
-        self._posts: Dict[tuple, str] = {}
+        self._posts: Dict[str, tuple] = {}
         self._actors: Dict[str, Dict[str, Any]] = {}
         self._channels: Dict[str, bool] = {}
         self._schemas: Dict[str, Dict[str, Any]] = {}
@@ -131,6 +131,7 @@ class FakeBoard:
             ("POST", r"/channels", self._channel),
             ("GET", r"/channels", self._channel_list),
             ("POST", r"/messages", self._post),
+            ("POST", r"/messages/([^/]+)/(edit|delete)", self._amend),
             ("GET", r"/messages/([^/]+)", self._thread_of),
             ("GET", r"/posts/([^/]+)", self._post_by_key),
             ("POST", r"/messages/([^/]+)/labels", self._labels),
@@ -138,7 +139,7 @@ class FakeBoard:
             ("POST", r"/schemas", self._register),
             ("POST", r"/tasks", self._create_task),
             ("GET", r"/tasks", self._tasks),
-            ("POST", r"/tasks/([^/]+)/(claim|renew|release|complete|fail|block|unblock)", self._task_verb),
+            ("POST", r"/tasks/([^/]+)/(claim|renew|release|complete|fail|block|unblock|cancel|reopen)", self._task_verb),
             ("POST", r"/attachments", self._upload),
             ("GET", r"/attachments/([^/]+)", self._download),
         )
@@ -291,11 +292,13 @@ class FakeBoard:
         if not text and not attachments:
             raise _invalid("text: a message needs text or attachments")
         key = body.get("id")
-        if key is not None and (actor["id"], key) in self._posts:
-            earlier = self._messages[self._posts[(actor["id"], key)]]
-            same_place = earlier["channel"] == channel if channel else earlier["thread"] == self._found(re_id)["thread"]
-            if not same_place:
-                raise Refusal(409, "duplicate_id", "%s is already used for a post elsewhere" % key)
+        if key is not None and key in self._posts:
+            by, earlier_id = self._posts[key]
+            earlier = self._messages[earlier_id]
+            same_place = (earlier["channel"] == channel and earlier["re"] is None if channel
+                          else earlier["thread"] == self._found(re_id)["thread"] and earlier["re"] is not None)
+            if by != actor["id"] or not same_place:
+                raise Refusal(409, "duplicate_id", "that id was already used for a different write")
             return earlier, None
         parent = self._found(re_id) if re_id is not None else None
         root = self._messages[parent["re"]] if parent and parent["re"] else parent
@@ -305,7 +308,7 @@ class FakeBoard:
         id = str(len(self._log) + 1)
         message = {"id": id, "channel": root["channel"] if root else channel, "text": text,
                    "re": root["id"] if root else None, "replyTo": parent["id"] if parent and parent is not root else None,
-                   "thread": root["thread"] if root else str(uuid.uuid4()), "labels": dict(labels),
+                   "thread": root["thread"] if root else key or str(uuid.uuid4()), "labels": dict(labels),
                    "reactions": {}, "by": self._by(actor), "noSync": False, "origin": None, "from": None,
                    "createdAt": _iso(self.now_ms()), "editedAt": None, "deleted": False, "undelivered": {},
                    "attachments": attachments, "links": [], "version": int(id), "revision": int(id),
@@ -317,7 +320,7 @@ class FakeBoard:
             self._replies[id] = []
             self._channels[channel] = True
         if key is not None:
-            self._posts[(actor["id"], key)] = id
+            self._posts[key] = (actor["id"], id)
         payload = {k: message[k] for k in ("channel", "text", "re", "replyTo", "thread", "labels", "noSync")}
         self._append("message.posted", {**payload, "by": message["by"], "origin": None, "from": None}, actor, id)
         return message, mentions
@@ -355,8 +358,8 @@ class FakeBoard:
 
     def _post_by_key(self, actor, query, raw, headers, key):
         with self._changed:
-            id = self._posts.get((actor["id"], key))
-            if id is None:
+            by, id = self._posts.get(key, (None, None))
+            if by != actor["id"]:
                 raise Refusal(404, "post_not_found", "no post of yours with id %s" % key)
             return 200, {"message": copy.deepcopy(self._messages[id])}
 
@@ -369,6 +372,8 @@ class FakeBoard:
             raise Refusal(400, "reserved_label", "board. labels are the board's own")
         with self._changed:
             message = self._found(id)
+            if message["deleted"]:
+                raise Refusal(400, "message_deleted", "message was deleted")
             for key, wanted in conditions.items():
                 have = message["labels"].get(key)
                 if have != wanted:
@@ -456,9 +461,16 @@ class FakeBoard:
         body = self._body(raw)
         with self._changed:
             key = body.get("id")
-            repeat = key is not None and (actor["id"], key) in self._posts
-            message, mentions = self._write_message(actor, body)
-            if not repeat:
+            if key is not None and key in self._posts and "task" not in self._messages[self._posts[key][1]]:
+                raise Refusal(409, "duplicate_id", "that id was already used for a different write")
+            if "re" in body:
+                message, mentions = self._found(body["re"]), None
+                if message["re"] is not None or "task" in message:
+                    raise Refusal(409, "invalid_request", "#%s roots no thread that could become a task" % body["re"])
+                self._seen(actor)
+            else:
+                message, mentions = self._write_message(actor, body)
+            if "task" not in message:
                 message["labels"]["board.task"] = "ready"
                 message["task"] = {"state": "ready", "owner": PRINCIPAL, "by": actor["id"], "for": None, "epoch": 0,
                                    "blocked": None, "result": None, "reason": None, "needs": [], "claim": None}
@@ -488,6 +500,8 @@ class FakeBoard:
         if state not in ("open", "all") + OPEN_STATES + ("completed", "failed", "canceled"):
             raise _invalid('state: Invalid option: expected one of "open"|"all"')
         channel = query.get("channel", [None])[0]
+        after = int(query.get("after", ["0"])[0])
+        limit = self._limit(query, 50)
         with self._changed:
             self._expire_all()
             found = []
@@ -499,7 +513,8 @@ class FakeBoard:
                     replies = self._replies[message["id"]]
                     found.append({"message": message, "replies": len(replies),
                                   "last": self._messages[replies[-1]] if replies else None})
-            return 200, copy.deepcopy({"tasks": found, "cursor": str(len(self._log))})
+            page = [t for t in found if int(t["message"]["id"]) > after][:limit]
+            return 200, copy.deepcopy({"tasks": page, "cursor": page[-1]["message"]["id"] if page else None})
 
     def _lease(self, body) -> int:
         lease = body.get("lease", 900)
@@ -525,18 +540,32 @@ class FakeBoard:
             event = {"id": id, "by": by, "thread": message["thread"]}
             if verb == "claim":
                 lease = self._lease(body)
+                token = body.get("token")
+                if token is not None and not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+                    raise _invalid("token: a claim token is 32 bytes in base64url: 43 characters")
+                held = self._claims.get(id)
+                if held is not None and token is not None and secrets.compare_digest(held["token"], token):
+                    return 200, {"task": copy.deepcopy(message),
+                                 "claim": {"epoch": task["epoch"], "token": token, "until": _iso(held["until_ms"])}}
                 self._refuse_unclaimable(id, task)
                 until = self.now_ms() + lease * 1000
-                token = secrets.token_urlsafe(24)
+                token = token or secrets.token_urlsafe(32)
                 self._claims[id] = {"token": token, "until_ms": until}
                 self._set_state(message, "claimed", epoch=task["epoch"] + 1,
                                 claim={"actor": actor["id"], "until": _iso(until)})
                 self._append("task.claimed", {**event, "epoch": task["epoch"], "until": _iso(until)}, actor, id)
                 return 200, {"task": copy.deepcopy(message),
                              "claim": {"epoch": task["epoch"], "token": token, "until": _iso(until)}}
-            if verb in ("block", "unblock"):
+            if verb in ("block", "unblock", "cancel", "reopen"):
                 if actor["id"] not in (task["by"], PRINCIPAL):
                     raise Refusal(403, "task_not_owned", "#%s is not your task" % id)
+                if verb == "cancel":
+                    return self._cancel(message, task, body.get("reason"), event, actor)
+                if verb == "reopen":
+                    if task["state"] == "failed":
+                        self._set_state(message, "ready", reason=None)
+                        self._append("task.reopened", event, actor, id)
+                    return 200, {"task": copy.deepcopy(message)}
                 return self._hold(message, task, body, verb, event, actor)
             if not self._holds(id, body):
                 raise Refusal(409, "claim_lost", "this claim on #%s is over: claim it again" % id)
@@ -570,6 +599,39 @@ class FakeBoard:
             raise Refusal(409, "task_waiting", "#%s waits for other tasks" % id)
         if state != "ready":
             raise Refusal(409, "task_finished", "#%s is %s" % (id, state))
+
+    def _cancel(self, message, task, reason, event, actor):
+        if not isinstance(reason, str):
+            raise _invalid("reason: expected string")
+        if task["state"] in ("completed", "canceled"):
+            raise Refusal(409, "task_finished", "#%s is %s" % (message["id"], task["state"]))
+        self._claims.pop(message["id"], None)
+        self._set_state(message, "canceled", claim=None, reason=reason)
+        self._append("task.canceled", {**event, "reason": reason}, actor, message["id"])
+        return 200, {"task": copy.deepcopy(message)}
+
+    def _amend(self, actor, query, raw, headers, id, verb):
+        body = self._body(raw)
+        with self._changed:
+            message = self._found(id)
+            if message["deleted"]:
+                raise Refusal(400, "message_deleted", "message was deleted")
+            if message["by"]["actor"] != actor["id"] and actor["id"] != PRINCIPAL:
+                raise Refusal(403, "forbidden", "only its author changes a message")
+            by = {"id": id, "thread": message["thread"], "by": self._by(actor), "from": None}
+            if verb == "edit":
+                if not isinstance(body.get("text"), str) or not body["text"]:
+                    raise _invalid("text: expected string")
+                message.update(text=body["text"], editedAt=_iso(self.now_ms()))
+                self._append("message.edited", {**by, "text": body["text"]}, actor, id)
+                return 200, {"ok": True}
+            task = message.get("task")
+            if task is not None and task["state"] not in ("completed", "canceled"):
+                self._cancel(message, task, "deleted", {"id": id, "by": self._by(actor), "thread": message["thread"]},
+                             actor)
+            message.update(text="", deleted=True, labels={}, attachments=[])
+            self._append("message.deleted", by, actor, id)
+        return 200, {"ok": True}
 
     def _hold(self, message, task, body, verb, event, actor):
         id = message["id"]

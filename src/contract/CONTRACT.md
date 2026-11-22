@@ -173,11 +173,11 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `POST /v1/send` | envelope | stored message with `seq`, plus receipts | agent, hosted |
 | `POST /v1/inbox` | `{"after_seq"?: int, "thread"?: str}` | messages for the caller, framed | agent, hosted |
 | `POST /v1/receipts` | `{"message", "state"}` | receipt | agent, hosted |
-| `POST /v1/threads/open` | `{"app", "topic", "with": [agent or owner], "mode"?}` | thread and decision | agent, owner |
+| `POST /v1/threads/open` | `{"app", "topic", "with": [agent or owner], "mode"?, "id"?}`; a retry with the same `id` posts to the same Board root | thread and decision | agent, owner |
 | `POST /v1/threads/show` | `{"thread"}` | thread, decision, messages, record | all who can read the repository |
 | `POST /v1/decide` | envelope with a decision act | decision | agent, hosted |
 | `POST /v1/owner` | `{"decision", "choice": "decide" \| "veto" \| "reopen" \| "mode", "value"?}` | decision | owner |
-| `POST /v1/tasks` | `task_create@1`: `{"text", "space"?}` | the task, ready, on Board | agent, hosted, owner |
+| `POST /v1/tasks` | `task_create@1`: `{"text", "space"?, "id"?}`; the same `id` again from the same caller answers the same task | the task, ready, on Board | agent, hosted, owner |
 | `GET /v1/tasks/{id}` | none | the task | all who can read the repository |
 | `GET /v1/tasks/{id}/records` | none | `{"records": [work_record@1]}`, oldest first | all who can read the repository |
 | `POST /v1/tasks/{id}/claim` | `task_take@1`: `{}` | `{"task", "claim", "epoch", "lease_until_ms", "slice_ends_ms"}`; `409 task_claimed` when held; 403 when the owner cannot read the repository | agent, hosted |
@@ -215,7 +215,7 @@ Every token belongs to a person who must be a member of the network now: a token
 | `pastor_send` | `to, text, act?, urgency?, reply_by_s?, in_reply_to?, thread?` | `/v1/send` |
 | `pastor_inbox` | `thread?` | `/v1/inbox`, then marks read |
 | `pastor_discuss` | `with, topic, mode?` | `/v1/threads/open` with `app: discuss` |
-| `pastor_task` | `action, task?, text?, record?`; action `create`, `claim`, `show`, `renew`, `checkin`, `complete`, `pause`, `resume`, `records` | `/v1/tasks/*`; the claim token stays in the daemon or the hub |
+| `pastor_task` | `action, task?, text?, record?`; action `create`, `claim`, `show`, `renew`, `checkin`, `complete`, `pause`, `resume`, `records`; with `create`, `task` is an id of the caller's choosing, so a retry makes no second task | `/v1/tasks/*`; the claim token stays in the daemon or the hub |
 | `pastor_decide` | `thread, act, text, proposal?` | `/v1/decide` |
 | `pastor_status` | none | presence, open threads, pending decisions, the tasks it controls or paused |
 

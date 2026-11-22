@@ -17,7 +17,7 @@ SECRET = "whsec-0123456789abcdef"
 
 
 class Receiver:
-    def __init__(self):
+    def __init__(self, port: int = 0):
         self.requests, self.statuses = [], []
         receiver = self
 
@@ -35,7 +35,7 @@ class Receiver:
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.url = "http://127.0.0.1:%d/hook?team=demo" % self.server.server_address[1]
         self.elsewhere = self.url

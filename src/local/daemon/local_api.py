@@ -93,7 +93,7 @@ TASK_WRITES = {"renew": "renew", "checkin": "records", "complete": "records", "p
 def task(d, s: Session, args: dict) -> Result:
     action, name = args["action"], args.get("task")
     if action == "create":
-        return _hub(d, s, "/v1/tasks", {"text": args.get("text") or ""})
+        return _hub(d, s, "/v1/tasks", {"text": args.get("text") or "", **({"id": name} if name else {})})
     if name is None:
         raise PastorError("invalid_input", f"$.task: {action} names a task", "Pass task, the id from task.ready.")
     if action in ("show", "records"):

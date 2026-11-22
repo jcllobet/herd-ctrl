@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence
 
@@ -17,6 +19,7 @@ DECISION_STATE_EVENTS = frozenset({"decision.opened", "decision.act", "decision.
                                    "decision.vetoed", "decision.reopened", "decision.timed_out", "decision.closed"})
 RECORD_EVENTS = frozenset({"decision.made", "decision.step_done"})
 DECISION_FIELDS = tuple(SCHEMAS["decision@1"]["properties"])
+OWN_LABEL = "pastor.id"
 
 
 class Activity(NamedTuple):
@@ -33,12 +36,16 @@ def board(tx) -> boardlink.Board:
     return linked
 
 
+BOARD_CODES = {"claim_lost": "claim_lost", "task_claimed": "task_claimed", "task_assigned": "task_claimed",
+               "post_not_found": "not_found"}
+
+
 def board_error(exc: boardlink.BoardError) -> PastorError:
-    if exc.code == "board_unavailable":
-        return PastorError("board_unavailable", f"the Board server cannot be reached: {exc.message}",
+    if exc.code in ("board_unavailable", "unexpected_response") or exc.status == 429 or exc.status >= 500:
+        return PastorError("board_unavailable", f"the Board server cannot serve it now: {exc.code}: {exc.message}",
                            "Retry shortly; nothing was written in the hub.")
-    return PastorError(exc.code if exc.code in ("claim_lost", "task_claimed") else "board_refused",
-                       f"Board refused it: {exc.code}: {exc.message}", exc.hint or "Read Board's answer and retry.")
+    return PastorError(BOARD_CODES.get(exc.code, "board_refused"), f"Board refused it: {exc.code}: {exc.message}",
+                       exc.hint or "Read Board's answer and retry.")
 
 
 def call(tx, method: str, *args, **kwargs):
@@ -46,6 +53,42 @@ def call(tx, method: str, *args, **kwargs):
         return getattr(board(tx), method)(*args, **kwargs)
     except boardlink.BoardError as exc:
         raise board_error(exc) from None
+
+
+def digest(tx, text: str) -> bytes:
+    secret = bytes.fromhex(tx.execute("SELECT secret FROM hub_secret").fetchone()["secret"])
+    return hmac.new(secret, text.encode(), hashlib.sha256).digest()
+
+
+def _mac(tx, text: str) -> str:
+    return digest(tx, text).hex()
+
+
+def derived_id(tx, prefix: str, *parts: str) -> str:
+    return prefix + _mac(tx, "id|" + "|".join(parts))[:26]
+
+
+def own_key(tx, id: str) -> str:
+    return "p-" + _mac(tx, "key|" + id)[:40]
+
+
+def own_post(tx, id: str, labels: Optional[Dict[str, str]] = None) -> dict:
+    return {"id": own_key(tx, id), "labels": {**(labels or {}), OWN_LABEL: id}}
+
+
+def own_id(tx, message: dict) -> Optional[str]:
+    id = (message.get("labels") or {}).get(OWN_LABEL)
+    if not id:
+        return None
+    if message.get("re") is None:
+        return id if message.get("thread") == own_key(tx, id) else None
+    try:
+        posted = call(tx, "posted", own_key(tx, id), profile=(message.get("by") or {}).get("profile"))
+    except PastorError as exc:
+        if exc.code != "not_found":
+            raise
+        return None
+    return id if posted["id"] == message["id"] else None
 
 
 def _no_thread(thread: str) -> PastorError:
@@ -114,22 +157,27 @@ def thread_view(tx, thread: str, space: str) -> Thread:
 
 
 def open_thread(tx, *, space: str, app: str, topic: str, opened_by: str, parties: Sequence[str],
-                observers: Sequence[str] = ()) -> Thread:
+                observers: Sequence[str] = (), id: Optional[str] = None) -> Thread:
     members = [{"agent": a, "role": "party"} for a in parties] + [{"agent": a, "role": "observer"} for a in observers]
     names = [m["agent"] for m in members]
     if not parties or len(set(names)) != len(names):
         raise PastorError("invalid_input", "a thread needs a party and names each agent once",
                           "Pass each agent once, as a party or as an observer.")
     _require_in_space(tx, space, names)
-    root = call(tx, "post", channel=network.channel_of(space), text=topic or app,
-                profile=registry.board_profile(tx, opened_by))
+    id = id or new_id("t_")
+    if tx.execute("SELECT 1 FROM threads WHERE id = ? AND space = ?", (id, space)).fetchone():
+        for member in members:
+            join(tx, thread=id, space=space, agent=member["agent"], role=member["role"])
+        return thread_view(tx, id, space)
+    root = call(tx, "post", channel=registry.channel(tx, space), text=topic or app,
+                profile=registry.board_profile(tx, opened_by), **own_post(tx, id))
     return index_thread(tx, space=space, app=app, topic=topic, opened_by=opened_by, board_root=root["id"],
-                        members=members)
+                        members=members, id=id)
 
 
-def index_thread(tx, *, space: str, app: str, topic: str, opened_by: str, board_root: str,
-                 members: Sequence[dict] = (), id: Optional[str] = None) -> Thread:
-    thread: Thread = {"id": id or new_id("t_"), "space": space, "app": app, "topic": topic,
+def index_thread(tx, *, space: str, app: str, topic: str, opened_by: str, board_root: str, id: str,
+                 members: Sequence[dict] = ()) -> Thread:
+    thread: Thread = {"id": id, "space": space, "app": app, "topic": topic,
                       "participants": list(members), "decision": None, "board_root": board_root,
                       "created_ms": now_ms()}
     tx.execute("INSERT INTO threads(id, space, app, topic, opened_by, created_ms, board_root) "
@@ -151,7 +199,8 @@ def opening_space(tx, ctx, body: dict):
     return network.located(registry.agent_space(tx, first), registry.no_agent(first))
 
 
-def open_with(tx, caller, *, space: str, app: str, topic: str, names: Sequence[str]) -> Thread:
+def open_with(tx, caller, *, space: str, app: str, topic: str, names: Sequence[str],
+              client_id: Optional[str] = None) -> Thread:
     parties = [caller.agent] if caller.space else []
     for name in names:
         found = [name] if "/" in name else registry.live_sessions(tx, owner=name, space=space)
@@ -163,11 +212,12 @@ def open_with(tx, caller, *, space: str, app: str, topic: str, names: Sequence[s
                           "Name a teammate's agent or owner.")
     known = {found.agent for found in registry.agents_in(tx, space)}
     for party in (party for party in parties if party in known):
-        reason = network.refusal(tx, [network.owner_of(party)], space)
+        reason = network.refusal(tx, space, [party])
         if reason:
             raise PastorError("forbidden", f"cannot open a thread with {party}: {reason}",
                               "Open it with someone who can read this repository, or ask an owner to fix access.")
-    return open_thread(tx, space=space, app=app, topic=topic, opened_by=caller.agent, parties=parties)
+    return open_thread(tx, space=space, app=app, topic=topic, opened_by=caller.agent, parties=parties,
+                       id=derived_id(tx, "t_", space, caller.agent, client_id) if client_id else None)
 
 
 def join_rule(phase: Optional[str], role: str) -> str:
@@ -202,9 +252,9 @@ def join(tx, *, thread: str, space: str, agent: str, role: str, consenting: Iter
     return _view(tx, row, activity.decision)
 
 
-def by_board_root(tx, root: str):
-    return tx.execute("SELECT id, space, app, topic, created_ms, board_root FROM threads WHERE board_root = ?",
-                      (root,)).fetchone()
+def by_board_root(tx, space: str, root: str):
+    return tx.execute("SELECT id, space, app, topic, created_ms, board_root FROM threads WHERE space = ? "
+                      "AND board_root = ?", (space, root)).fetchone()
 
 
 def _thread_space(tx, ctx, body: dict) -> network.Located:

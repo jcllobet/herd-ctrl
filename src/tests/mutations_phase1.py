@@ -7,13 +7,14 @@ import tempfile
 PY = sys.executable
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TABLE = "tests.test_network.NetworkTest.test_no_route_serves_a_repository_to_a_member_who_lost_it"
+REACH = "tests.test_follower.FollowerTest.test_a_board_message_reaches_only_agents_registered_in_its_repository"
 OWN = "tests.test_network.NetworkTest.test_an_own_route_acting_on_another_repositorys_resource_answers_as_for_an_unknown_id"
 cases = [
  ("the central check is gone", "hub/network/__init__.py",
   "    if reason:\n        raise PastorError(\"forbidden\", f\"{ctx.caller.agent} is refused",
   "    if False:\n        raise PastorError(\"forbidden\", f\"{ctx.caller.agent} is refused", TABLE),
  ("the repository a request names is not checked", "hub/network/__init__.py",
-  "            reason = refused(tx, ctx.caller, repo)\n", "", TABLE),
+  "            reason = gate(tx, ctx.caller, repo)\n", "", TABLE),
  ("an agent token is not bound to its repository", "hub/network/__init__.py",
   "(SPACE, caller.space or repo)", "(SPACE, repo)", TABLE),
  ("an agent token leaves its repository", "hub/network/__init__.py",
@@ -57,7 +58,7 @@ cases = [
   "[(login, repo) for repo in wanted])\n",
   "tests.test_network.NetworkTest.test_access_lost_after_sending_drops_the_message_at_delivery_and_tells_the_sender"),
  ("parked events of every repository are shown", "hub/board/__init__.py",
-  "        if space is not None and network.refusal(tx, [caller.owner], space) is None:", "        if True:", TABLE),
+  "        if space is not None and network.refusal(tx, space, [caller.owner]) is None:", "        if True:", TABLE),
  ("losing a repository reads as removal", "hub/board/tasks.py",
   "    event = \"ACCESS_LOST\" if network.member_of(tx, login) else \"MEMBER_REMOVED\"", "    event = \"MEMBER_REMOVED\"",
   "tests.test_network.NetworkTest.test_losing_access_to_a_repository_pauses_the_members_running_tasks_there"),
@@ -68,8 +69,16 @@ cases = [
   "        if held[0] != version:", "        if held[0] is None:",
   "tests.test_network.NetworkTest.test_a_member_who_loses_access_sees_no_more_events_of_that_repository"),
  ("an open stream outlives lost access", "hub/api/__init__.py",
-  " or network.refused(tx, ctx.caller, ctx.repo):", ":",
+  " or network.gate(tx, ctx.caller, ctx.repo):", ":",
   "tests.test_network.NetworkTest.test_a_member_who_loses_access_sees_no_more_events_of_that_repository"),
+ ("a Board message reaches an agent registered in another repository", "hub/network/__init__.py",
+  "    if not registry.registered_in(tx, name, space):", "    if False:", REACH),
+ ("a hosted agent is woken for a message its sender may no longer send", "hub/delivery/__init__.py",
+  "        reason = network.refusal(tx, held.space, [held.sender, agent], row[\"sent_ms\"])", "        reason = None",
+  REACH),
+ ("two repositories share one Board channel", "hub/registry/__init__.py",
+  "    if holder is not None:", "    if False:",
+  "tests.test_follower.FollowerTest.test_a_repository_whose_board_channel_another_holds_cannot_join"),
 ]
 survived = 0
 for name, path, old, new, test in cases:

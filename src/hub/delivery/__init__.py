@@ -6,10 +6,10 @@ from hub import network, registry
 from hub.db import transaction
 from hub.delivery import receipts as chart
 from hub.delivery import threads
-from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, index_thread, join, open_thread,
-                                  open_with, opening_space, participants, thread_view)
+from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, derived_id, digest, index_thread, join, own_key,
+                                  open_thread, open_with, opening_space, own_id, own_post, participants, thread_view)
 from hub.events import append
-from contract.platform import PastorError, log_event, new_id, now_ms
+from contract.platform import PastorError, log_event, now_ms
 
 HUB = network.HUB
 HUB_CARD = {"agent": HUB, "owner": HUB, "name": "Pastor hub"}
@@ -30,7 +30,7 @@ REPOSITORY_EVENTS = frozenset({
     "decision.closed", "decision.made", "decision.step_done", "owner.decision", "report.delivered", "coding.touch",
     "coding.edit_denied", "coding.conflict_opened", "coding.conflict_state", "wake.sent", "wake.failed", "task.ready",
     "task.claimed", "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed",
-    "record.posted",
+    "task.taken", "task.failed", "task.canceled", "record.posted",
 })
 
 
@@ -168,10 +168,6 @@ def _walk(tx, held: Held, target: str, actor: str, via: Optional[str] = None, *,
     return held
 
 
-def _refusal(tx, sender: str, recipient: str, space: str, sent_ms: Optional[int] = None) -> Optional[str]:
-    return network.refusal(tx, [network.owner_of(name) for name in (sender, recipient) if name != HUB], space, sent_ms)
-
-
 def _drop(tx, held: Held, reason: str, actor: str) -> None:
     _step(tx, held, "DROP", actor)
     if held.sender != HUB and network.member_of(tx, network.owner_of(held.sender)):
@@ -186,7 +182,7 @@ def _drop_to(tx, login: str) -> None:
     rows = tx.execute(HELD.format(extra="") + "WHERE r.state = ? AND (r.recipient = ? OR r.recipient IN "
                       "(SELECT id FROM agents WHERE owner = ?))", (SENT, login, login)).fetchall()
     for held in map(_held, rows):
-        reason = _refusal(tx, held.sender, held.recipient, held.space)
+        reason = network.refusal(tx, held.space, [held.sender, held.recipient])
         if reason:
             _drop(tx, held, reason, HUB)
 
@@ -198,7 +194,7 @@ def may_stream(tx, caller, event: dict) -> bool:
         return False
     if event["type"] != "message.sent" or caller.role == "frontend":
         return True
-    return _refusal(tx, event["data"]["from"], caller.agent, event["space"], event["data"]["sent_ms"]) is None
+    return network.refusal(tx, event["space"], [event["data"]["from"], caller.agent], event["data"]["sent_ms"]) is None
 
 
 def _recipient_names(caller) -> Tuple[str, str]:
@@ -234,8 +230,6 @@ class _Scope(NamedTuple):
 
 
 def _to_agent(tx, name: str, scope: _Scope) -> List[str]:
-    if registry.card_of(tx, name).get("space") != scope.space:
-        raise PastorError("not_found", f"no agent {name} in {scope.space}", "Send to an agent registered in your space.")
     return [name]
 
 
@@ -243,9 +237,6 @@ def _to_owner(tx, name: str, scope: _Scope) -> List[str]:
     if name == scope.owner:
         raise PastorError("invalid_input", f"$.to: {name} is your own owner",
                           "Address your owner's other sessions by agent id.")
-    if not any(known.owner == name for known in registry.agents_in(tx, scope.space)):
-        raise PastorError("not_found", f"{name} has no agents in {scope.space}",
-                          "Send to an owner whose agents joined your space.")
     return [name]
 
 
@@ -288,7 +279,8 @@ def _place(tx, scope: _Scope, recipients: List[str], envelope: dict) -> str:
             live = [name] if "/" in name else registry.live_sessions(tx, owner=name, space=scope.space)
             parties += [agent for agent in live if agent not in parties]
         return threads.open_thread(tx, space=scope.space, app="chat", topic=_topic(envelope["text"], envelope["act"]),
-                                   opened_by=sender, parties=parties)["id"]
+                                   opened_by=sender, parties=parties,
+                                   id=derived_id(tx, "t_", scope.space, sender, envelope["id"]))["id"]
     inside = {p["agent"] for p in scope.thread["participants"]}
     for name in [sender] + [r for r in recipients if "/" in r]:
         if name not in inside:
@@ -356,10 +348,9 @@ def send(tx, caller, envelope: dict) -> dict:
     scope = _Scope(caller.agent, caller.owner, space, threads.thread_view(tx, thread, space) if thread else None)
     recipients = _recipients(tx, envelope["to"], scope)
     for name in recipients:
-        reason = _refusal(tx, caller.agent, name, space)
-        if reason:
-            raise PastorError("forbidden", f"not sent to {name}: {reason}",
-                              "Send it to someone who can read this repository, or ask an owner to fix access.")
+        refused = network.reach(tx, space, caller.agent, name)
+        if refused is not None:
+            raise refused
     message = _compose(tx, id=envelope["id"], space=space, thread=_place(tx, scope, recipients, envelope),
                        sender=caller.agent, to=envelope["to"], act=envelope["act"], text=envelope["text"],
                        urgency=envelope.get("urgency") or "normal", data=envelope.get("data"), reply_by_ms=None,
@@ -376,22 +367,28 @@ def send(tx, caller, envelope: dict) -> dict:
 def notify(tx, *, thread: str, space: str, to: Sequence[str], text: str, data: Optional[list] = None,
            reply_by_ms: Optional[int] = None, urgency: str = "interrupt") -> dict:
     registry.register_agent(tx, HUB_CARD, "owner")
-    recipients = list(dict.fromkeys(to))
-    message = _compose(tx, id=new_id(), space=space, thread=thread, sender=HUB,
+    recipients = network.reachable(tx, space, HUB, to)
+    seq = (tx.execute("SELECT max(seq) FROM messages WHERE thread = ?", (thread,)).fetchone()[0] or 0) + 1
+    id = derived_id(tx, "n_", thread, str(seq), text, ",".join(recipients))
+    message = _compose(tx, id=id, space=space, thread=thread, sender=HUB,
                        to=[_address(name) for name in recipients], act="system", text=text, urgency=urgency,
                        data=data, reply_by_ms=reply_by_ms, ttl_ms=None, in_reply_to=None)
     return _post(tx, message, recipients)
 
 
+def store_pending(tx, board_id: str) -> dict:
+    return _store(tx, *tx.board_pending.pop(board_id), board_id)
+
+
 def _post(tx, message: dict, recipients: Sequence[str]) -> dict:
     root = threads.thread_row(tx, message["thread"], message["space"])["board_root"]
-    posted = call(tx, "post", re=root, text=message["text"] or f"({message['act']})", id=message["id"],
-                  profile=registry.board_profile(tx, message["from"]))
+    posted = call(tx, "post", re=root, text=message["text"] or f"({message['act']})",
+                  profile=registry.board_profile(tx, message["from"]), **own_post(tx, message["id"]))
     tx.board_pending[posted["id"]] = (message, list(recipients))
+    if tx.draining:
+        return {"message": message, "receipts": []}
     for follow in FOLLOWERS:
-        follow(tx, until=posted["id"])
-    if posted["id"] in tx.board_pending:
-        return _store(tx, *tx.board_pending.pop(posted["id"]), posted["id"])
+        follow(tx)
     return {"message": _stored(tx, message["id"], message["space"]), "receipts": _receipts(tx, message["id"])}
 
 
@@ -399,61 +396,67 @@ def on_post(follow: Callable[..., object]) -> None:
     FOLLOWERS.append(follow)
 
 
-def space_of(tx, channel: str) -> Optional[str]:
-    if channel == network.SPACE:
-        return network.SPACE
-    rows = tx.execute("SELECT DISTINCT space FROM agents WHERE space IS NOT NULL")
-    return next((row["space"] for row in rows if network.channel_of(row["space"]) == channel), None)
+def _known(tx, space: str, board_id: str) -> bool:
+    return tx.execute("SELECT 1 FROM messages WHERE board_id = ? AND space = ? UNION ALL SELECT 1 FROM work_records r "
+                      "JOIN tasks t ON t.id = r.task WHERE r.board_message = ? AND t.space = ?",
+                      (board_id, space, board_id, space)).fetchone() is not None
 
 
-def identity_of_actor(tx, actor: Optional[str]) -> Optional[str]:
-    if not actor or "+" not in actor:
-        return None
-    identity = registry.identity_of_profile(tx, actor.split("+", 1)[1])
-    return None if identity == HUB else identity
-
-
-def _thread_of(tx, board_message: dict, space: str, author: str) -> Optional[str]:
-    root = board_message.get("re") or board_message["id"]
-    row = by_board_root(tx, root)
-    if row is not None:
-        return None if root == board_message["id"] else row["id"]
-    text = board_message["text"] if root == board_message["id"] else call(tx, "message", root)["text"]
-    topic = (text.strip().splitlines() or [""])[0][:200] or "thread"
-    return index_thread(tx, space=space, app="chat", topic=topic, opened_by=author, board_root=root)["id"]
-
-
-def ingest(tx, event: dict) -> Optional[dict]:
-    board_message = event["message"]
+def ingest(tx, space: str, board_message: dict) -> None:
     board_id = board_message["id"]
     if board_id in tx.board_pending:
-        return _store(tx, *tx.board_pending.pop(board_id), board_id)
-    if tx.execute("SELECT 1 FROM messages WHERE board_id = ? UNION ALL SELECT 1 FROM work_records "
-                  "WHERE board_message = ?", (board_id, board_id)).fetchone():
-        return None
-    space = space_of(tx, board_message.get("channel", ""))
-    author = identity_of_actor(tx, (board_message.get("by") or {}).get("actor"))
-    if space is None or author is None:
-        log_event("board.message_skipped", board_id=board_id, why="unknown space" if space is None else "unknown author")
-        return None
-    thread = _thread_of(tx, board_message, space, author)
-    if thread is None:
-        return None
-    named = [name for name in (identity_of_actor(tx, actor) for actor in boardlink.decode_mentions(board_message["text"]))
-             if name]
-    for name in [author] + [name for name in named if "/" in name]:
+        store_pending(tx, board_id)
+        return
+    thread = by_board_root(tx, space, board_message.get("re") or board_id)
+    is_root = board_message.get("re") is None
+    if thread is None or (is_root and thread["app"] != "chat") or _known(tx, space, board_id) or own_id(tx, board_message):
+        return
+    author = network.board_author(tx, space, (board_message.get("by") or {}).get("actor"))
+    if author is None:
+        log_event("board.message_skipped", board_id=board_id, why="an author who is not a member reading " + space)
+        return
+    named = [registry.identity_of_profile(tx, actor.split("+", 1)[1])
+             for actor in boardlink.decode_mentions(board_message["text"]) if "+" in actor]
+    controller = tx.execute("SELECT controller FROM tasks WHERE id = ?", (thread["id"],)).fetchone()
+    found = [name for name in named if name] + ([controller["controller"]] if controller and controller["controller"]
+                                                else [])
+    recipients = [name for name in network.reachable(tx, space, author, found) if name != author]
+    for name in [name for name in [author] + recipients if "/" in name]:
         try:
-            join(tx, thread=thread, space=space, agent=name, role="party")
+            join(tx, thread=thread["id"], space=space, agent=name, role="party")
         except PastorError as exc:
-            log_event("board.join_skipped", thread=thread, agent=name, error=exc.code)
-    controller = tx.execute("SELECT controller FROM tasks WHERE id = ?", (thread,)).fetchone()
-    found = named + ([controller["controller"]] if controller is not None and controller["controller"] else [])
-    recipients = [name for name in dict.fromkeys(found) if name != author]
-    message = _compose(tx, id=f"b_{board_id}", space=space, thread=thread, sender=author,
-                       to=[{"kind": "thread", "id": thread}], act="say", text=board_message["text"][:4000],
+            log_event("board.join_skipped", thread=thread["id"], agent=name, error=exc.code)
+    message = _compose(tx, id=f"b_{board_id}", space=space, thread=thread["id"], sender=author,
+                       to=[{"kind": "thread", "id": thread["id"]}], act="say", text=board_message["text"][:4000],
                        urgency="normal", data=None, reply_by_ms=None, ttl_ms=None, in_reply_to=None)
-    log_event("thread.delivered", thread=thread, board_id=board_id, recipients=len(recipients))
-    return _store(tx, message, recipients, board_id)
+    log_event("thread.delivered", thread=thread["id"], board_id=board_id, recipients=len(recipients))
+    _store(tx, message, recipients, board_id)
+
+
+def amend(tx, space: str, board_message: dict) -> None:
+    text = "" if board_message.get("deleted") else (board_message.get("text") or "")[:4000]
+    row = tx.execute("SELECT id, thread, body FROM messages WHERE board_id = ? AND space = ?",
+                     (board_message["id"], space)).fetchone()
+    if row is not None:
+        tx.execute("UPDATE messages SET body = json_set(body, '$.text', ?) WHERE id = ?", (text, row["id"]))
+        tx.execute("UPDATE events SET data = json_set(data, '$.text', ?) WHERE space = ? AND thread = ? AND "
+                   "type = 'message.sent' AND json_extract(data, '$.id') = ?", (text, space, row["thread"], row["id"]))
+    thread = by_board_root(tx, space, board_message["id"])
+    if thread is not None:
+        topic = (text.strip().splitlines() or [""])[0][:200] or "(deleted on Board)"
+        quoted = [f"{space}: {name}. Claim it" for name in (thread["topic"], topic)]
+        tx.execute("UPDATE messages SET body = json_set(body, '$.text', replace(json_extract(body, '$.text'), ?, ?)) "
+                   "WHERE thread = ? AND sender = ?", (*quoted, thread["id"], HUB))
+        tx.execute("UPDATE events SET data = json_set(data, '$.text', replace(json_extract(data, '$.text'), ?, ?)) "
+                   "WHERE thread = ? AND type = 'message.sent' AND json_extract(data, '$.from') = ?",
+                   (*quoted, thread["id"], HUB))
+        tx.execute("UPDATE threads SET topic = ? WHERE id = ?", (topic, thread["id"]))
+        tx.execute("UPDATE tasks SET title = ? WHERE id = ?", (topic, thread["id"]))
+        tx.execute("UPDATE events SET data = json_set(data, '$.topic', ?) WHERE thread = ? AND type = 'thread.opened'",
+                   (topic, thread["id"]))
+        tx.execute("UPDATE events SET data = json_set(data, '$.title', ?) WHERE thread = ? AND type LIKE 'task.%'",
+                   (topic, thread["id"]))
+    log_event("board.message_amended", board_id=board_message["id"], deleted=bool(board_message.get("deleted")))
 
 
 def frame(message: dict, owner: str, repeat: bool = False) -> str:
@@ -493,7 +496,7 @@ def inbox(tx, caller, after_seq=None, thread=None, via: str = "poll") -> list:
         where.append("m.thread = ?")
         args.append(thread)
     rows = tx.execute(HELD.format(extra=", m.body") + "WHERE " + " AND ".join(where) +
-                      " ORDER BY m.sent_ms, m.thread, m.seq, r.recipient = ? DESC LIMIT ?",
+                      " ORDER BY m.sent_ms, m.rowid, r.recipient = ? DESC LIMIT ?",
                       (*args, agent, INBOX_LIMIT)).fetchall()
     entries, seen = [], set()
     for row in rows:
@@ -501,7 +504,7 @@ def inbox(tx, caller, after_seq=None, thread=None, via: str = "poll") -> list:
         if held.message in seen:
             continue
         seen.add(held.message)
-        reason = _refusal(tx, held.sender, held.recipient, held.space, json.loads(row["body"])["sent_ms"])
+        reason = network.refusal(tx, held.space, [held.sender, held.recipient], json.loads(row["body"])["sent_ms"])
         if reason:
             if held.state == SENT:
                 _drop(tx, held, reason, caller.agent)
@@ -573,23 +576,27 @@ def expire_due(db) -> None:
 
 
 def awaiting_hosted(tx) -> List[Waiting]:
-    rows = tx.execute("SELECT r.recipient, m.thread, m.id, m.reply_by_ms, m.body FROM receipts r "
-                      "JOIN messages m ON m.id = r.message WHERE r.state = ? AND instr(r.recipient, '/') > 0 "
-                      "ORDER BY m.sent_ms, m.thread, m.seq", (SENT,))
+    rows = tx.execute(HELD.format(extra=", m.reply_by_ms, m.sent_ms, m.body") + "WHERE r.state = ? AND "
+                      "instr(r.recipient, '/') > 0 ORDER BY m.sent_ms, m.rowid", (SENT,)).fetchall()
     hosted: Dict[str, bool] = {}
     found: Dict[Tuple[str, str], Waiting] = {}
     for row in rows:
-        agent = row["recipient"]
+        held = _held(row)
+        agent = held.recipient
         if agent not in hosted:
             hosted[agent] = registry.card_of(tx, agent).get("kind") == "hosted_agent"
         if not hosted[agent]:
             continue
+        reason = network.refusal(tx, held.space, [held.sender, agent], row["sent_ms"])
+        if reason:
+            _drop(tx, held, reason, HUB)
+            continue
         nudge = any(item.get("schema") == NOTICE_SCHEMA and item["value"].get("notice") == NUDGE
                     for item in json.loads(row["body"]).get("data", []))
-        was = found.get((agent, row["thread"])) or Waiting(agent, row["thread"], [], None, False)
+        was = found.get((agent, held.thread)) or Waiting(agent, held.thread, [], None, False)
         deadlines = [d for d in (was.reply_by_ms, row["reply_by_ms"]) if d is not None]
-        found[(agent, row["thread"])] = Waiting(agent, row["thread"], was.messages + [row["id"]],
-                                                min(deadlines) if deadlines else None, was.nudge or nudge)
+        found[(agent, held.thread)] = Waiting(agent, held.thread, was.messages + [held.message],
+                                              min(deadlines) if deadlines else None, was.nudge or nudge)
     return list(found.values())
 
 

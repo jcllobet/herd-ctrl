@@ -13,11 +13,13 @@ from typing import List, Optional
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
+from boardlink import Board, encode_mention
 from hub.db import open_db, transaction
-from hub.registry import register_agent
+from hub.registry import profile_name, register_agent
 from local.daemon.model import agent_id
 from tests.board_serve import ServedHub, free_ports, port_range
 from tests.live_presence import Events, call, git, wait_until
+from tests.test_webhooks import Receiver
 
 MAIN = os.path.join(SRC, "pastor.py")
 HARNESS = "claude-code"
@@ -133,9 +135,9 @@ class Laptop:
 
 class Stack:
     def __init__(self, folder: str, ports: range):
-        self.folder = folder
+        self.folder, self.ports = folder, ports
         os.makedirs(folder)
-        self.served = ServedHub(folder, ports, owners="jesus").start()
+        self.served = ServedHub(folder, ports, owners="jesus", env={"PASTOR_WEBHOOK_PRIVATE": "allow"}).start()
         self.hub, self.db_path = self.served.url, self.served.db_path
         jesus_port, jan_port = free_ports(ports, 2)
         self.origins = {name: origin(folder, name) for name in ("payments", "ledger")}
@@ -291,6 +293,33 @@ def another_repository(stack: Stack, steps: Steps, jan_owner: str) -> None:
                 and "jesus/a#b" not in json.dumps(body), f"status {status}, {body}")
 
 
+def board_ingress(stack: Stack, steps: Steps) -> None:
+    receiver = Receiver(free_ports(stack.ports)[0])
+    try:
+        hosted = stack.api("/v1/agents/register", {"agent": "jesus/h", "owner": "jesus", "space": LEDGER,
+                                                   "kind": "hosted_agent"}, stack.jesus_token)[1]
+        stack.api("/v1/webhook", {"agent": "jesus/h", "url": receiver.url, "secret": "s" * 20}, stack.jesus_token)
+        jesus_pay, jan_pay = stack.jesus.sessions["payments"], stack.jan.sessions["payments"]
+        status, sent = jesus_pay.send(jan_pay.agent, "a payments thread")
+        thread = (sent.get("message") or {}).get("thread", "")
+        root = stack.api("/v1/threads/show", {"thread": thread}, stack.jesus_token)[1]["thread"]["board_root"]
+        board = Board.from_token_file(stack.served.board.url, stack.served.board.token_file)
+        actor = board.message(root)["by"]["principal"] + "+" + profile_name("jesus/h")
+        board.post(re=root, text=f"{encode_mention(actor)} PAYMENTS-ONLY please look", profile=profile_name(jan_pay.agent))
+        time.sleep(4)
+        woken = [wake for wake in receiver.wakes() if wake["messages"]]
+        steps.check("N1: a Board mention in a payments thread never wakes a hosted agent registered in ledger",
+                    status == 200 and "token" in hosted and not woken, f"send {status}, wakes with messages {woken}")
+    finally:
+        receiver.close()
+    stack.agent_token(stack.jesus_token, "jesus/live#foo-bar", "github.com/acme/foo-bar")
+    status, body = stack.api("/v1/agents/register", {"agent": "jesus/live#foo.bar", "owner": "jesus",
+                                                     "space": "github.com/acme/foo.bar", "kind": "local_harness"},
+                             stack.jesus_token)
+    steps.check("N2: a repository whose Board channel another repository holds is refused at registration",
+                status == 409 and "repo/acme/foo-bar" in str(body.get("message")), f"status {status}, {body}")
+
+
 def run(stack: Stack, steps: Steps) -> None:
     jesus, jan = stack.jesus, stack.jan
     jesus.start()
@@ -395,6 +424,7 @@ def run(stack: Stack, steps: Steps) -> None:
                 f"task status {status}, ledger stream status {refused}, spaces jan saw {spaces}, "
                 f"secret seen by jan {LEDGER_SECRET in everything.text()}")
     everything.close()
+    board_ingress(stack, steps)
 
 
 def main() -> int:
