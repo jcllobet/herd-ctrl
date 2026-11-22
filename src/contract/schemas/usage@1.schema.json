@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "usage@1",
+  "type": "object",
+  "properties": {
+    "state": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "limited"
+      ]
+    },
+    "resets_at_ms": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "stop_failure",
+        "rate_limit_event",
+        "turn_ok",
+        "t3_turn_error",
+        "codex_rate_limits"
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "state",
+    "source"
+  ]
+}

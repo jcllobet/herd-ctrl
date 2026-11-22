@@ -86,6 +86,7 @@ def component_routes() -> List[Tuple[str, List[dict]]]:
 
 def component_ticks() -> List[Tuple[str, Callable[[Any], None]]]:
     return [("registry.expire_presence", registry.expire_presence), ("delivery.expire_due", delivery.expire_due),
+            ("delivery.forget_text", delivery.forget_text),
             ("watcher.watch_tick", watcher.watch_tick), ("decisions.tick", decisions.tick),
             ("conflicts.tick", conflicts.tick), ("webhooks.deliver_wakes", webhooks.deliver_wakes)]
 

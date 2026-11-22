@@ -286,9 +286,9 @@ def _post_record(tx, row, record: dict, author: str) -> Tuple[dict, dict]:
 
 
 def _index_record(tx, row, record: dict, board_message: str, landed: str, author: str) -> dict:
-    tx.execute("INSERT INTO work_records(task, seq, kind, agent, board_message, attachment, posted_ms) "
-               "VALUES (?, ?, ?, ?, ?, ?, ?)", (row["id"], record["seq"], record["kind"], record["agent"],
-                                                board_message, landed, now_ms()))
+    tx.execute("INSERT INTO work_records(task, seq, kind, agent, board_message, attachment, posted_ms, claim_hash) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (row["id"], record["seq"], record["kind"], record["agent"],
+                                                   board_message, landed, now_ms(), row["claim_hash"]))
     tx.execute("UPDATE tasks SET record_seq = ?, snapshot_commit = coalesce(?, snapshot_commit), updated_ms = ? "
                "WHERE id = ?", (record["seq"], (record.get("snapshot") or {}).get("commit"), now_ms(), row["id"]))
     append(tx, space=row["space"], type="record.posted", actor=author, thread=row["id"],
@@ -313,10 +313,12 @@ def post_record(tx, caller, task: str, claim: str, record, result: Optional[str]
     if not isinstance(record, dict):
         raise PastorError("record_required", "a check-in, completion or pause needs a work record",
                           "Send {\"claim\", \"record\"} with a pastor.work_record@1 record.")
+    if record.get("kind") == "late_work":
+        return late_work(tx, caller, task, claim, record)
     row = _held(tx, caller, task, claim)
     record = _check_record(row, caller, record)
     if record["kind"] not in RECORD_MOVES:
-        raise NotImplementedError(f"{record['kind']} records come with handoff and late work in phase 6")
+        raise NotImplementedError(f"{record['kind']} records come with handoff in phase 6")
     try:
         return _apply_record(tx, caller, row, record, result)
     except PastorError as exc:
@@ -326,6 +328,21 @@ def post_record(tx, caller, task: str, claim: str, record, result: Optional[str]
                           "Nothing was saved and your claim stands. Keep this record, renew the lease with "
                           "POST /v1/tasks/{id}/renew, which works while Board is down, and send the same request "
                           "again.") from None
+
+
+def late_work(tx, caller, task: str, claim: str, record: dict) -> dict:
+    row = _row(tx, task)
+    named = _hash(claim)
+    held = (row["claim_hash"] is not None and hmac.compare_digest(row["claim_hash"], named)) or tx.execute(
+        "SELECT 1 FROM work_records WHERE task = ? AND claim_hash = ? LIMIT 1", (task, named)).fetchone() is not None
+    if not held or holds(row, caller.agent, claim):
+        raise PastorError("forbidden", f"late work on task {task} names a claim {caller.agent} held before",
+                          "Post late work with the claim your agent held when it made those edits; a live "
+                          "controller checks in instead.")
+    record = _check_record(row, caller, record)
+    record, posted = _post_record(tx, row, record, caller.agent)
+    log_event("record.late_work", task=task, agent=caller.agent, seq=record["seq"])
+    return {"task": view(_row(tx, task)), "record": posted}
 
 
 def _apply_record(tx, caller, row, record: dict, result: Optional[str]) -> dict:

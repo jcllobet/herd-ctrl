@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 
-from contract.platform import PastorError
+from contract.platform import PastorError, log_event
 from contract.schema import parse
 
 SCHEMA = "work_record@1"
@@ -55,6 +55,7 @@ def check_work_record(record) -> dict:
     if record["kind"] == "paused" and not record.get("reason"):
         raise PastorError("invalid_input", "$.reason: a paused record says why it paused", HINT)
     _check_paths(record)
+    log_event("record.built", task=record["task"], seq=record["seq"], kind=record["kind"])
     return record
 
 

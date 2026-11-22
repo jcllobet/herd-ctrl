@@ -46,6 +46,7 @@
         "webhook",
         "poll",
         "frontend",
+        "resume",
         null
       ]
     },

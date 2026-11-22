@@ -5,7 +5,7 @@ import boardlink
 from hub import network, registry
 from hub.db import transaction
 from hub.delivery import receipts as chart
-from hub.delivery import threads
+from hub.delivery import threads, wakes
 from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, derived_id, digest, index_thread, join, own_key,
                                   open_thread, open_with, opening_space, own_id, own_post, participants, thread_view)
 from hub.events import append
@@ -19,6 +19,9 @@ DEFAULT_TTL_MS = 60 * 60 * 1000
 DEFAULT_ASK_REPLY_MS = 10 * 60 * 1000
 NUDGE_GRACE_MS = 60 * 1000
 INBOX_LIMIT = 100
+TEXT_CACHE_MS = 7 * 24 * 60 * 60 * 1000
+TEXT_KEPT_OPEN_MS = 30 * 24 * 60 * 60 * 1000
+FORGET_BATCH = 500
 FOLLOWERS: List[Callable[..., object]] = []
 
 ANSWERED_PATH = ("DELIVER", "READ", "ANSWER")
@@ -28,7 +31,8 @@ REPOSITORY_EVENTS = frozenset({
     "thread.participant_left", "thread.closed", "message.sent", "receipt.updated", "decision.opened", "decision.act",
     "decision.mode_changed", "decision.escalated", "decision.vetoed", "decision.reopened", "decision.timed_out",
     "decision.closed", "decision.made", "decision.step_done", "owner.decision", "report.delivered", "coding.touch",
-    "coding.edit_denied", "coding.conflict_opened", "coding.conflict_state", "wake.sent", "wake.failed", "task.ready",
+    "coding.edit_denied", "coding.conflict_opened", "coding.conflict_state", "wake.sent", "wake.failed", "wake.queued",
+    "wake.handed", "wake.claimed", "wake.expired", "task.ready",
     "task.claimed", "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed",
     "task.taken", "task.failed", "task.canceled", "record.posted",
 })
@@ -97,9 +101,9 @@ def _waiting_reason(tx, held: Held) -> Optional[str]:
     if held.state != SENT:
         return None
     if "/" in held.recipient:
-        states = [registry.presence_of(tx, held.recipient)]
+        states = [registry.shown_of(tx, held.recipient)]
     else:
-        states = [known.presence for known in registry.agents_in(tx, held.space) if known.owner == held.recipient]
+        states = [known.shown for known in registry.agents_in(tx, held.space) if known.owner == held.recipient]
     reasons = [registry.waiting_reason(state) for state in states] or [registry.OFFLINE]
     return None if None in reasons else min(reasons, key=registry.REASONS.index)
 
@@ -149,6 +153,8 @@ def _step(tx, held: Held, event: str, actor: str, via: Optional[str] = None) -> 
         raise PastorError("invalid_state", f"the receipt of {held.recipient} for {held.message} is {held.state}, "
                           f"and {event} does not apply", "Read the receipt; it moves sent, delivered, read, acked.")
     delivered = event == "DELIVER"
+    if delivered:
+        wakes.delivered(tx, held.message, held.recipient)
     return _save(tx, held._replace(state=state, via=via if delivered else held.via,
                                    attempts=held.attempts + (1 if delivered else 0), updated_ms=now_ms()), actor)
 
@@ -317,6 +323,10 @@ def _store(tx, message: dict, recipients: Sequence[str], board_id: Optional[str]
     receipts = _receipts(tx, message["id"])
     for receipt in receipts:
         append(tx, space=message["space"], type="receipt.updated", actor=HUB, data=receipt, thread=message["thread"])
+    for name in recipients:
+        if "/" in name and registry.card_of(tx, name).get("kind") == "local_harness":
+            wakes.queue(tx, agent=name, space=message["space"], thread=message["thread"], reason=wakes.MESSAGE,
+                        message=message["id"], deadline_ms=message["ttl_ms"])
     return {"message": message, "receipts": receipts}
 
 
@@ -575,6 +585,41 @@ def expire_due(db) -> None:
             _tell(tx, kind, message, space, recipients, now)
 
 
+def wake_to_resume(tx, task) -> None:
+    wakes.queue(tx, agent=task["paused_by"], space=task["space"], thread=task["id"], reason=wakes.RESUME,
+                task=task["id"], due_ms=task["resets_at_ms"], deadline_ms=task["park_deadline_ms"])
+
+
+def watch_wakes(tx, now: int) -> None:
+    log_event("watch.requeue", at=now)
+    wakes.requeue_due(tx, now)
+    for wake in wakes.expire_due(tx, now):
+        owner = network.owner_of(wake["agent"])
+        if not network.member_of(tx, owner):
+            continue
+        what = f"message {wake['message']}" if wake["message"] else f"resuming task {wake['task']}"
+        notify(tx, thread=wake["thread"], space=wake["space"], to=[owner], urgency="normal",
+               text=f"Not woken: {wake['agent']} did not take wake {wake['wake']} for {what} before its deadline, "
+                    f"after {wake['deliveries']} deliveries.",
+               data=[{"schema": NOTICE_SCHEMA, "value": {"notice": "wake_expired", "wake": wake["wake"],
+                                                         "agent": wake["agent"]}}])
+
+
+def forget_text(db, now: Optional[int] = None) -> None:
+    now = now_ms() if now is None else now
+    with transaction(db) as tx:
+        rows = tx.execute("SELECT id, thread FROM messages m WHERE json_extract(body, '$.text') <> '' AND (sent_ms <= ? "
+                          "OR (sent_ms <= ? AND NOT EXISTS (SELECT 1 FROM receipts r WHERE r.message = m.id AND "
+                          "r.state IN (?, ?, ?)))) LIMIT ?",
+                          (now - TEXT_KEPT_OPEN_MS, now - TEXT_CACHE_MS, SENT, DELIVERED, READ, FORGET_BATCH)).fetchall()
+        for row in rows:
+            tx.execute("UPDATE messages SET body = json_set(body, '$.text', '') WHERE id = ?", (row["id"],))
+            tx.execute("UPDATE events SET data = json_set(data, '$.text', '') WHERE thread = ? AND type = 'message.sent' "
+                       "AND json_extract(data, '$.id') = ?", (row["thread"], row["id"]))
+        if rows:
+            log_event("delivery.text_forgotten", messages=len(rows))
+
+
 def awaiting_hosted(tx) -> List[Waiting]:
     rows = tx.execute(HELD.format(extra=", m.reply_by_ms, m.sent_ms, m.body") + "WHERE r.state = ? AND "
                       "instr(r.recipient, '/') > 0 ORDER BY m.sent_ms, m.rowid", (SENT,)).fetchall()
@@ -600,6 +645,24 @@ def awaiting_hosted(tx) -> List[Waiting]:
     return list(found.values())
 
 
+def _next_wake_route(ctx, _body) -> Optional[dict]:
+    named = ctx.query.get("agent")
+    if named and named != ctx.caller.agent:
+        raise PastorError("forbidden", f"{ctx.caller.agent} reads only its own wakes", "Leave out agent, or name yourself.")
+    with transaction(ctx.db) as tx:
+        return wakes.next_for(tx, ctx.caller.agent)
+
+
+def _ack_wake_route(ctx, _body: dict) -> dict:
+    with transaction(ctx.db) as tx:
+        return wakes.ack(tx, ctx.caller, ctx.query["id"])
+
+
+def _claim_wake_route(ctx, _body: dict) -> Optional[dict]:
+    with transaction(ctx.db) as tx:
+        return wakes.claim(tx, ctx.caller, ctx.query["id"])
+
+
 def _send_route(ctx, envelope: dict) -> dict:
     with transaction(ctx.db) as tx:
         return send(tx, ctx.caller, envelope)
@@ -622,6 +685,11 @@ ROUTES = THREAD_ROUTES + [
      "handler": _inbox_route},
     {"method": "POST", "path": "/v1/receipts", "scope": "own",
      "roles": ("agent", "hosted"), "schema": "receipt_update@1", "handler": _receipts_route},
+    {"method": "GET", "path": "/v1/wakes/next", "scope": "own", "roles": ("agent", "hosted"), "handler": _next_wake_route},
+    {"method": "POST", "path": "/v1/wakes/{id}/ack", "scope": "own", "roles": ("agent", "hosted"),
+     "schema": "wake_take@1", "handler": _ack_wake_route},
+    {"method": "POST", "path": "/v1/wakes/{id}/claim", "scope": "own", "roles": ("agent", "hosted"),
+     "schema": "wake_take@1", "handler": _claim_wake_route},
 ]
 
 

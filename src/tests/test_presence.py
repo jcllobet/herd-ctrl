@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from urllib.parse import quote
 from unittest import mock
 
 from contract.platform import fake_clock
@@ -114,6 +115,38 @@ class WaitingReasonTest(PresenceCase):
                                                            "via": "tool_boundary_hook"}, self.tokens[JESUS])
         self.assertEqual(status, 200, delivered)
         self.assertEqual((delivered["state"], delivered["waiting_reason"]), ("delivered", None))
+
+    def test_the_hub_keeps_message_text_only_as_a_delivery_cache(self):
+        done = self.send(JESUS, "answered long ago")["message"]
+        for state in ("delivered", "acked"):
+            self.hub.post("/v1/receipts", {"message": done["id"], "state": state, "via": "poll"}, self.tokens[JESUS])
+        envelope = {"id": "m-unread", "from": JAN, "to": [{"kind": "agent", "id": JESUS}], "act": "say",
+                    "text": "delivered, never read"}
+        waiting = self.hub.post("/v1/send", envelope, self.tokens[JAN])[1]["message"]
+        self.hub.post("/v1/receipts", {"message": waiting["id"], "state": "delivered", "via": "poll"},
+                      self.tokens[JESUS])
+
+        def texts():
+            return {e["id"]: e["text"] for e in self.events("message.sent") if e["id"] in (done["id"], waiting["id"])}
+
+        self.tick(7 * 24 * 3600 + 1)
+        self.assertEqual(texts(), {done["id"]: "", waiting["id"]: "delivered, never read"})
+        self.tick(23 * 24 * 3600)
+        self.assertEqual(texts(), {done["id"]: "", waiting["id"]: ""})
+
+    def test_an_agent_out_of_usage_shows_limited_and_its_mail_waits_with_reason_limited(self):
+        (receipt,) = self.send(JESUS)["receipts"]
+        resets = self.clock.ms + 3 * 3600 * 1000
+        usage = f"/v1/agents/{quote(JESUS, safe='')}/usage"
+        status, body = self.hub.post(usage, {"state": "limited", "resets_at_ms": resets, "source": "stop_failure"},
+                                     self.tokens[JESUS])
+        self.assertEqual((status, body["state"]), (200, "limited"), body)
+        self.assertEqual((self.state(JESUS), self.presence()[JESUS]["resets_at_ms"]), ("limited", resets))
+        self.assertEqual(self.hub.post(usage, {"state": "ok", "source": "turn_ok"}, self.tokens[JAN])[0], 403)
+        self.hub.post(usage, {"state": "ok", "source": "turn_ok"}, self.tokens[JESUS])
+        updates = [r for r in self.events("receipt.updated") if r["message"] == receipt["message"]]
+        self.assertEqual([r["waiting_reason"] for r in updates], [None, "limited", None])
+        self.assertEqual(self.state(JESUS), "idle")
 
 
 if __name__ == "__main__":

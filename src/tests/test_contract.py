@@ -1,5 +1,6 @@
 import json
 import threading
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 import tempfile
@@ -35,7 +36,7 @@ class FixtureTest(unittest.TestCase):
                 self.assertTrue(caught.exception.message.startswith(case["path"] + ":"), caught.exception.message)
                 self.assertIn(name, caught.exception.hint)
 
-    def test_the_mock_serves_a_task_and_its_work_records_from_the_fixtures(self):
+    def test_the_mock_serves_a_task_its_work_records_and_a_wake_claimed_once(self):
         from contract import serve_mock
         server = ThreadingHTTPServer(("127.0.0.1", 0), serve_mock.Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -49,6 +50,16 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual([r["seq"] for r in records], [1, 2])
         for record in records:
             check_work_record(record)
+        root = f"http://127.0.0.1:{server.server_address[1]}/v1/wakes"
+        with urllib.request.urlopen(root + "/next?agent=jan%2Ft3%23mock") as answer:
+            wake = json.loads(answer.read())["wake"]
+        claim = urllib.request.Request(f"{root}/{wake}/claim", data=b"{}", method="POST")
+        with urllib.request.urlopen(claim) as answer:
+            self.assertEqual(json.loads(answer.read())["state"], "claimed")
+        with self.assertRaises(urllib.error.HTTPError) as again:
+            urllib.request.urlopen(claim)
+        self.assertEqual(again.exception.code, 409)
+        again.exception.close()
 
     def test_the_mock_feed_matches_the_frozen_event_schema(self):
         lines = (CONTRACT / "mock-events.jsonl").read_text().splitlines()

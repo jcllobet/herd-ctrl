@@ -3,6 +3,7 @@ import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 
 EVENTS = [line for line in (Path(__file__).with_name("mock-events.jsonl")).read_text().splitlines() if line]
 MEMBERS = json.loads((Path(__file__).parent / "fixtures" / "network_member@1.json").read_text())["valid"]
@@ -10,6 +11,9 @@ RECORDS = json.loads((Path(__file__).parent / "fixtures" / "work_record@1.json")
 TASKS = {json.loads(line)["data"]["id"]: json.loads(line)["data"] for line in EVENTS
          if json.loads(line)["type"].startswith("task.")}
 WEEK_MS = 7 * 24 * 60 * 60 * 1000
+WAKES = {"w_01JDA0MOCK": {"wake": "w_01JDA0MOCK", "agent": "jan/t3#mock", "space": "github.com/jcllobet/pastor-ai",
+                          "thread": "t_01JDA0", "reason": "resume", "message": None, "task": "t_01JDA0",
+                          "state": "queued", "deliveries": 0, "deadline_ms": 4102444800000}}
 
 
 def _member(login):
@@ -46,10 +50,30 @@ POSTS = {"/v1/network/invite": lambda b: _invite(b["login"]), "/v1/network/join"
          "/v1/network/remove": lambda b: _remove(b["login"]), "/v1/network/access": _access}
 
 
+def _wake(path):
+    parts = path.strip("/").split("/")
+    wake = WAKES.get(parts[2]) if len(parts) == 4 and parts[:2] == ["v1", "wakes"] else None
+    if wake is None:
+        return 404, {"error": "not_found", "message": f"no wake {path}", "hint": "Use w_01JDA0MOCK."}
+    if parts[3] == "ack" and wake["state"] in ("queued", "handed"):
+        wake.update(state="handed", deliveries=wake["deliveries"] + 1)
+        return 200, wake
+    if parts[3] == "claim" and wake["state"] in ("queued", "handed"):
+        wake["state"] = "claimed"
+        return 200, wake
+    return 409, {"error": "claim_lost", "message": f"wake {wake['wake']} is {wake['state']}", "hint": "Start nothing."}
+
+
+def _usage(path, body):
+    handle = unquote(path.split("/")[3])
+    return 200, {"agent": handle, "state": "limited" if body.get("state") == "limited" else "idle",
+                 "usage": body.get("state"), "resets_at_ms": body.get("resets_at_ms")}
+
+
 class Handler(BaseHTTPRequestHandler):
-    def _json(self, payload):
+    def _json(self, payload, status=200):
         body = json.dumps(payload).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
@@ -57,13 +81,27 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path.startswith("/v1/wakes/"):
+            status, payload = _wake(self.path)
+            self._json(payload, status)
+            return
+        if self.path.startswith("/v1/agents/") and self.path.endswith("/usage"):
+            status, payload = _usage(self.path, body)
+            self._json(payload, status)
+            return
         handler = POSTS.get(self.path)
         if handler is None:
             self.send_error(404)
             return
-        self._json(handler(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")))
+        self._json(handler(body))
 
     def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == "/v1/wakes/next":
+            agent = (parse_qs(url.query).get("agent") or [""])[0]
+            self._json(next((w for w in WAKES.values() if w["agent"] == agent and w["state"] == "queued"), None))
+            return
         if self.path == "/v1/network":
             self._json(MEMBERS)
             return

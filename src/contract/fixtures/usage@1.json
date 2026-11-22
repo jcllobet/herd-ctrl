@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {
+      "state": "limited",
+      "resets_at_ms": 1795356818000,
+      "source": "stop_failure"
+    },
+    {
+      "state": "ok",
+      "source": "turn_ok"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.state",
+      "value": {
+        "state": "busy",
+        "source": "stop_failure"
+      }
+    }
+  ]
+}

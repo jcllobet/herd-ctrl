@@ -304,6 +304,11 @@ class NetworkTest(unittest.TestCase):
             ("POST", "/v1/webhook"): {"owner": ("/v1/webhook", {"agent": "jan/grok", "url": "https://example.com/w",
                                                                "secret": "s" * 32})},
             ("GET", "/v1/network"): {"agent": ("/v1/network", None)},
+            ("GET", "/v1/wakes/next"): {"agent": ("/v1/wakes/next", None)},
+            ("POST", "/v1/wakes/{id}/ack"): {"agent": ("/v1/wakes/w_1/ack", {})},
+            ("POST", "/v1/wakes/{id}/claim"): {"agent": ("/v1/wakes/w_1/claim", {})},
+            ("POST", "/v1/agents/{handle}/usage"): {"agent": ("/v1/agents/jan%2Fa%23led/usage",
+                                                              {"state": "ok", "source": "turn_ok"})},
         }
         routes = self.hub.server.routes
         self.assertEqual(sorted(requests), sorted(key for key, route in routes.items() if "agent" in route.roles
@@ -337,6 +342,9 @@ class NetworkTest(unittest.TestCase):
         said = {"id": "01BETAMSG", "from": "jesus/a#b", "act": "say", "text": SECRET,
                 "to": [{"kind": "owner", "id": "jan"}]}
         self.assertEqual(self.hub.post("/v1/send", said, beta["jesus"])[0], 200)
+        woken = {**said, "id": "01BETAWAKE", "to": [{"kind": "agent", "id": "jan/a#b"}]}
+        self.assertEqual(self.hub.post("/v1/send", woken, beta["jesus"])[0], 200)
+        wake = self.hub.get("/v1/wakes/next", beta["jan"])[1]["wake"]
         touch = {"file": "ledger/settle.py", "symbol": "settle", "kind": "signature", "base_hash": "b0"}
         self.assertEqual(self.hub.post("/v1/touches", touch, beta["jesus"])[0], 200)
         status, task = self.hub.post("/v1/tasks", {"text": SECRET}, beta["jesus"])
@@ -364,8 +372,10 @@ class NetworkTest(unittest.TestCase):
             ("POST", "/mcp", "task"): lambda i: tool("pastor_task", action="show", task=i),
             ("POST", "/v1/threads/show", "thread"): lambda i: http("/v1/threads/show", {"thread": i}),
             ("POST", "/v1/tasks/{id}/claim", "task"): lambda i: http(f"/v1/tasks/{i}/claim", {}),
+            ("POST", "/v1/wakes/{id}/ack", "wake"): lambda i: http(f"/v1/wakes/{i}/ack", {}),
+            ("POST", "/v1/wakes/{id}/claim", "wake"): lambda i: http(f"/v1/wakes/{i}/claim", {}),
         }
-        ids = {"thread": tb, "reply": "01BETAMSG", "message": "01BETAMSG", "inbox": tb, "task": task["id"]}
+        ids = {"thread": tb, "reply": "01BETAMSG", "message": "01BETAMSG", "inbox": tb, "task": task["id"], "wake": wake}
         replayed = {
             "act": http("/v1/decide", {**act, "from": "jan/a#a", "thread": ta}),
             "message": http("/v1/send", {**said, "from": "jan/a#a", "to": [{"kind": "agent", "id": "jesus/a#a"}]}),
@@ -375,7 +385,8 @@ class NetworkTest(unittest.TestCase):
         unnamed = {"inbox": http("/v1/inbox", {"after_seq": 0}), "hold": http("/v1/hold", {"files": [touch["file"]]}),
                    "touch": http("/v1/touches", {**touch, "symbol": "other"})}
         own = {key for key, route in self.hub.server.routes.items() if route.scope == network.OWN}
-        nothing_named = {("POST", "/v1/agents/signal"), ("GET", "/mcp"), ("POST", "/v1/hold"), ("POST", "/v1/touches")}
+        nothing_named = {("POST", "/v1/agents/signal"), ("GET", "/mcp"), ("POST", "/v1/hold"), ("POST", "/v1/touches"),
+                         ("GET", "/v1/wakes/next"), ("POST", "/v1/agents/{handle}/usage")}
         self.assertEqual(own - {key[:2] for key in named} - nothing_named, set())
         for key, call in named.items():
             with self.subTest(route=key):

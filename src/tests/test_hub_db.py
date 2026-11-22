@@ -18,7 +18,7 @@ CHARTS = [
 ]
 CONFLICT = ("INSERT INTO conflicts(id, space, file, symbol, severity, first_party, second_party, hold_until_ms, "
             "opened_ms, updated_ms) VALUES (?, 's', 'f.py', 'refund', 'breaking', 'jesus/codex#1', 'jan/claude-code#1', 0, 0, 0)")
-WAKE = "INSERT INTO wakes(agent, thread, next_at_ms, created_ms) VALUES ('jan/claude-code#1', 't', 0, 0)"
+WAKE = "INSERT INTO webhook_posts(agent, thread, next_at_ms, created_ms) VALUES ('jan/claude-code#1', 't', 0, 0)"
 REPORT = "INSERT INTO reports(id, record, owner, kind, task, text, created_ms) VALUES (?, 'r', 'jan', 'plan', 't', 'x', 0)"
 
 
@@ -159,11 +159,11 @@ class DbTest(unittest.TestCase):
         self.seeded()
         with transaction(self.db) as tx:
             tx.execute(WAKE)
-            tx.execute("UPDATE wakes SET attempts = 2")
+            tx.execute("UPDATE webhook_posts SET attempts = 2")
         self.refused(WAKE)
-        self.refused("UPDATE wakes SET attempts = 1")
+        self.refused("UPDATE webhook_posts SET attempts = 1")
         with transaction(self.db) as tx:
-            tx.execute("UPDATE wakes SET outcome = 'sent', done_ms = 1")
+            tx.execute("UPDATE webhook_posts SET outcome = 'sent', done_ms = 1")
             tx.execute(WAKE)
 
 

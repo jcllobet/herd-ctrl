@@ -23,11 +23,14 @@ class AgentSummary(NamedTuple):
     owner: str
     kind: str
     presence: str
+    shown: str
 
 
 AGENT_ROLES = ("agent", "hosted")
 NETWORK = "network"
 OFFLINE = "offline"
+LIMITED = "limited"
+USAGE = ("ok", LIMITED)
 OFFLINE_AFTER_MS = 60 * 1000
 TIMEOUT: presence.Event = "NO_HEARTBEAT_60S"
 VIEW = {"offline": "offline", "idle": "idle", "asleep": "closed", "busy_interruptible": "busy",
@@ -178,7 +181,7 @@ def no_agent(agent: str) -> PastorError:
 
 
 def _agent_row(tx, agent: str):
-    row = tx.execute("SELECT id, space, presence, card FROM agents WHERE id = ? AND role IN (?, ?)",
+    row = tx.execute("SELECT id, space, presence, usage, usage_resets_ms, card FROM agents WHERE id = ? AND role IN (?, ?)",
                      (agent, *AGENT_ROLES)).fetchone()
     if row is None:
         raise no_agent(agent)
@@ -200,11 +203,31 @@ def record_signal(tx, agent: str, signal: str) -> str:
     return moved
 
 
+def shown(presence_state: str, usage: str) -> str:
+    return LIMITED if usage == LIMITED and presence_state != OFFLINE else VIEW[presence_state]
+
+
 def _move(tx, row, moved: str, actor: str) -> None:
     tx.execute("UPDATE agents SET presence = ?, presence_ms = ? WHERE id = ?", (moved, now_ms(), row["id"]))
-    append(tx, space=row["space"], type="agent.presence", actor=actor, data={"agent": row["id"], "presence": moved})
+    _tell(tx, row, actor, shown(row["presence"], row["usage"]), shown(moved, row["usage"]), presence=moved)
+
+
+def _tell(tx, row, actor: str, before: str, after: str, **data) -> None:
+    append(tx, space=row["space"], type="agent.presence", actor=actor, data={"agent": row["id"], **data})
     for watcher in _watchers:
-        watcher(tx, row["id"], row["presence"], moved)
+        watcher(tx, row["id"], before, after)
+
+
+def set_usage(tx, agent: str, state: str, resets_at_ms: Optional[int], source: str) -> dict:
+    row = _agent_row(tx, agent)
+    resets = resets_at_ms if state == LIMITED else None
+    if (row["usage"], row["usage_resets_ms"]) != (state, resets):
+        tx.execute("UPDATE agents SET usage = ?, usage_resets_ms = ?, usage_source = ? WHERE id = ?",
+                   (state, resets, source, agent))
+        _tell(tx, row, agent, shown(row["presence"], row["usage"]), shown(row["presence"], state),
+              presence=row["presence"], usage=state, resets_at_ms=resets, source=source)
+        log_event("presence.usage", agent=agent, usage=state, resets_at_ms=resets, source=source)
+    return {"agent": agent, "state": shown(row["presence"], state), "usage": state, "resets_at_ms": resets}
 
 
 def on_presence(watcher: Watcher) -> None:
@@ -212,13 +235,13 @@ def on_presence(watcher: Watcher) -> None:
 
 
 def waiting_reason(state: str) -> Optional[str]:
-    return WAITING.get(VIEW[state])
+    return WAITING.get(state)
 
 
 def expire_presence(db) -> None:
     timed_out = [state for state, moves in presence.TRANSITIONS.items() if TIMEOUT in moves]
     with transaction(db) as tx:
-        rows = tx.execute(f"SELECT id, space, presence FROM agents WHERE role = 'agent' AND presence IN "
+        rows = tx.execute(f"SELECT id, space, presence, usage FROM agents WHERE role = 'agent' AND presence IN "
                           f"({', '.join('?' * len(timed_out))}) AND coalesce(seen_ms, 0) <= ?",
                           (*timed_out, now_ms() - OFFLINE_AFTER_MS)).fetchall()
         for row in rows:
@@ -231,7 +254,7 @@ def set_webhook(tx, agent: str, url: str, secret: str) -> str:
     state = presence.next(row["presence"], SIGNALS["webhook_healthy"]) or row["presence"]
     tx.execute("UPDATE agents SET webhook_url = ?, webhook_secret = ?, presence = ?, presence_ms = ? WHERE id = ?",
                (url, secret, state, now_ms(), agent))
-    append(tx, space=row["space"], type="agent.presence", actor=agent, data={"agent": agent, "presence": state})
+    _tell(tx, row, agent, shown(row["presence"], row["usage"]), shown(state, row["usage"]), presence=state)
     return state
 
 
@@ -242,6 +265,11 @@ def webhook_of(tx, agent: str) -> Optional[Tuple[str, str]]:
 
 def presence_of(tx, agent: str) -> str:
     return _agent_row(tx, agent)["presence"]
+
+
+def shown_of(tx, agent: str) -> str:
+    row = _agent_row(tx, agent)
+    return shown(row["presence"], row["usage"])
 
 
 def card_of(tx, agent: str) -> AgentCard:
@@ -255,9 +283,10 @@ def live_sessions(tx, *, owner: str, space: str) -> List[str]:
 
 
 def agents_in(tx, space: str) -> List[AgentSummary]:
-    rows = tx.execute("SELECT id, owner, card, presence FROM agents WHERE space = ? AND revoked_ms IS NULL "
+    rows = tx.execute("SELECT id, owner, card, presence, usage FROM agents WHERE space = ? AND revoked_ms IS NULL "
                       "ORDER BY id", (space,))
-    return [AgentSummary(row["id"], row["owner"], json.loads(row["card"])["kind"], row["presence"]) for row in rows]
+    return [AgentSummary(row["id"], row["owner"], json.loads(row["card"])["kind"], row["presence"],
+                         shown(row["presence"], row["usage"])) for row in rows]
 
 
 def _register(ctx, card: dict) -> dict:
@@ -302,10 +331,11 @@ def _presence_space(tx, ctx, _body) -> str:
 
 def _presence(ctx, _body) -> List[dict]:
     with transaction(ctx.db, write=False) as tx:
-        rows = tx.execute("SELECT id, owner, card, presence, seen_ms FROM agents WHERE space = ? AND role IN (?, ?) "
-                          "AND revoked_ms IS NULL ORDER BY id", (ctx.repo, *AGENT_ROLES)).fetchall()
+        rows = tx.execute("SELECT id, owner, card, presence, usage, usage_resets_ms, seen_ms FROM agents WHERE space = ? "
+                          "AND role IN (?, ?) AND revoked_ms IS NULL ORDER BY id", (ctx.repo, *AGENT_ROLES)).fetchall()
     return [{"handle": row["id"], "owner": row["owner"], "harness": json.loads(row["card"]).get("harness"),
-             "state": VIEW[row["presence"]], "last_seen_ms": row["seen_ms"]} for row in rows]
+             "state": shown(row["presence"], row["usage"]), "last_seen_ms": row["seen_ms"],
+             **({"resets_at_ms": row["usage_resets_ms"]} if row["usage"] == LIMITED else {})} for row in rows]
 
 
 def _signal(ctx, body: dict) -> dict:
@@ -314,7 +344,17 @@ def _signal(ctx, body: dict) -> dict:
     return {"agent": ctx.caller.agent, "presence": state}
 
 
+def _usage(ctx, body: dict) -> dict:
+    if ctx.query["handle"] != ctx.caller.agent:
+        raise PastorError("forbidden", f"{ctx.caller.agent} reports usage only for itself",
+                          "Post to /v1/agents/{your own handle}/usage.")
+    with transaction(ctx.db) as tx:
+        return set_usage(tx, ctx.caller.agent, body["state"], body.get("resets_at_ms"), body["source"])
+
+
 ROUTES = [
+    {"method": "POST", "path": "/v1/agents/{handle}/usage", "scope": "own", "roles": ("agent", "hosted"),
+     "schema": "usage@1", "handler": _usage},
     {"method": "POST", "path": "/v1/agents/register", "scope": _card_space,
      "roles": ("owner",), "schema": "agent_card@1", "handler": _register},
     {"method": "POST", "path": "/v1/agents/signal", "scope": "own", "roles": ("agent",), "schema": "signal@1",
