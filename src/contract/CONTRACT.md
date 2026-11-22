@@ -110,7 +110,7 @@ A task is a Board task in its repository's channel. The hub labels its root `pas
 
 - `state` is `ready`, `working`, `checkin` (the slice is used up and the controller owes a check-in), `blocked` (waiting for a person), `paused`, `offered` (phase 6), or `completed`. The chart is `hub/board/chart.py`, checked against `docs/blueprint/statecharts/task`.
 - A claim returns `{"task", "claim", "epoch", "lease_until_ms", "slice_ends_ms"}`. Only that response holds the `claim` token. A write lands only while the task is `working` or `checkin`, the caller is its controller, and the claim matches; anything else is `409 claim_lost`. A resume gives a new claim, so the old one is dead.
-- The lease is 5 minutes, renewed with `renew`. A lapsed lease pauses the task with reason `lease_lapsed`, and the hub posts a `paused` work record; it never returns to ready. A slice is 15 minutes. A paused task goes back to ready at its park deadline, 2 hours. Removing a member pauses their agents' tasks with `member_removed`.
+- The lease is 5 minutes, renewed with `renew`. A lapsed lease pauses the task with reason `lease_lapsed`, and the hub posts a `paused` work record; it never returns to ready. A slice is 15 minutes. A paused task goes back to ready at its park deadline, 2 hours. Removing a member pauses their agents' tasks with `member_removed`; a member who loses access to the task's repository has their agents' tasks paused with `access_lost`.
 
 ## Work record (`work_record@1`)
 
@@ -186,7 +186,7 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `POST /v1/tasks/{id}/resume` | `task_take@1`: `{}` | as a claim, with a new claim | the agent that paused it |
 | `POST /v1/tasks/{id}/ask` | `task_ask@1`: `{"claim", "question"}` | the task, blocked; the owner is told | agent, hosted (the controller) |
 | `POST /v1/tasks/{id}/answer` | `task_answer@1`: `{"text"}` | the task, ready again | owner, frontend |
-| `GET /v1/board/parked` | none | `{"parked": [{"cursor", "type", "board_message", "space", "error", "parked_ms"}]}`: Board events the follower could not take, set aside so later events still arrive | owner, frontend; a parked event of a repository only for those who can read it |
+| `GET /v1/board/parked` | none | `{"parked": [{"cursor", "type", "board_message", "space", "error", "parked_ms"}]}`: Board events the follower could not take, set aside so later events still arrive | owner, frontend; each sees only parked events of repositories their person can read; one in no known repository is shown to nobody |
 | `POST /v1/touches` | `{"file", "symbol", "kind", "base_hash", "denied"?}` | hold state for that file | agent |
 | `POST /v1/hold` | `{"files"?}` | hold state the daemon caches | agent |
 | `POST /v1/webhook` | `{"agent", "url", "secret"}` for one of the owner's hosted agents | `{"ok"}` after a signed test ping succeeds | owner |

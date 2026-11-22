@@ -40,8 +40,24 @@ def _login(value: str) -> str:
     return login
 
 
+def _memo(tx, key: tuple, read: Callable[[], Any]) -> Any:
+    if not tx.readonly:
+        return read()
+    memo = tx.network_memo
+    if memo is None:
+        version = tx.execute("SELECT version FROM network_version").fetchone()[0]
+        held = tx.database.network_memo
+        if held[0] != version:
+            held = tx.database.network_memo = (version, {})
+        memo = tx.network_memo = held[1]
+    if key not in memo:
+        memo[key] = read()
+    return memo[key]
+
+
 def _row(tx, login: str):
-    return tx.execute("SELECT state, expires_ms, since_ms FROM members WHERE login = ?", (login,)).fetchone()
+    return _memo(tx, ("member", login), lambda: tx.execute(
+        "SELECT state, expires_ms, since_ms FROM members WHERE login = ?", (login,)).fetchone())
 
 
 def state_of(tx, login: str) -> str:
@@ -71,8 +87,8 @@ def member_of(tx, login: str) -> bool:
 
 
 def can_read(tx, login: str, repo: str) -> bool:
-    return tx.execute("SELECT 1 FROM member_repos WHERE login = ? AND repo IN (?, ?)",
-                      (login, repo, EVERY)).fetchone() is not None
+    return _memo(tx, ("reads", login, repo), lambda: tx.execute(
+        "SELECT 1 FROM member_repos WHERE login = ? AND repo IN (?, ?)", (login, repo, EVERY)).fetchone() is not None)
 
 
 def refusal(tx, logins: Iterable[str], repo: str, sent_ms: Optional[int] = None) -> Optional[str]:

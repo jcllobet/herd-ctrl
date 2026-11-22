@@ -12,7 +12,7 @@
     "agent": {"type": "string", "minLength": 1, "maxLength": 200},
     "harness": {"type": ["string", "null"], "maxLength": 100},
     "at_ms": {"type": "integer", "minimum": 0},
-    "reason": {"type": ["string", "null"], "enum": ["usage_limit", "rate_limit", "session_closed", "lease_lapsed", "stopped", "stalled", "member_removed", null]},
+    "reason": {"type": ["string", "null"], "enum": ["usage_limit", "rate_limit", "session_closed", "lease_lapsed", "stopped", "stalled", "member_removed", "access_lost", null]},
     "resets_at_ms": {"type": ["integer", "null"], "minimum": 0},
     "base": {"type": ["string", "null"], "maxLength": 64},
     "on_main": {"type": "array", "maxItems": 200, "items": {"type": "string", "minLength": 1, "maxLength": 64}},

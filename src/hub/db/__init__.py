@@ -3,7 +3,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from contract.platform import PastorError, log_event
 
@@ -43,6 +43,8 @@ class Tx(sqlite3.Connection):
     database: "Database"
     after_commit: List[Callable[[], None]]
     board_pending: Dict[str, Any]
+    readonly: bool
+    network_memo: Optional[Dict[Any, Any]]
 
 
 class Database:
@@ -50,6 +52,7 @@ class Database:
         self.path = path
         self.board = None
         self.board_schema_ready = False
+        self.network_memo: Tuple[Optional[int], Dict[Any, Any]] = (None, {})
 
     def connect(self) -> Tx:
         try:
@@ -61,6 +64,8 @@ class Database:
         tx.database = self
         tx.after_commit = []
         tx.board_pending = {}
+        tx.readonly = False
+        tx.network_memo = None
         return tx
 
 
@@ -96,6 +101,7 @@ def open_db(path: str) -> Database:
 @contextmanager
 def transaction(db: Database, write: bool = True) -> Iterator[Tx]:
     tx = db.connect()
+    tx.readonly = not write
     try:
         tx.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield tx

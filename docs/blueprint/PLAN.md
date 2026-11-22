@@ -113,7 +113,7 @@ It is posted at each check-in, at each pause, at completion, at a handoff, and a
 |---|---|
 | `task`, `repo`, `seq`, `kind` | Which task; a number that grows by one per record; one of `checkin`, `paused`, `handoff`, `completed`, `late_work` |
 | `agent`, `harness`, `at_ms` | Who wrote it and when |
-| `reason`, `resets_at_ms` | Why it paused (`usage_limit`, `rate_limit`, `session_closed`, `lease_lapsed`, `stopped`, `stalled`, `member_removed`) and when usage comes back, if known |
+| `reason`, `resets_at_ms` | Why it paused (`usage_limit`, `rate_limit`, `session_closed`, `lease_lapsed`, `stopped`, `stalled`, `member_removed`, `access_lost`) and when usage comes back, if known |
 | `base` | The commit on main the diff applies to |
 | `on_main` | Commits of this task already on main |
 | `snapshot` | `{ref, commit, taken_at_ms}` on the repository's own git host |

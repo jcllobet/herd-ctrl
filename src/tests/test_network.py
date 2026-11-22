@@ -5,13 +5,19 @@ import tempfile
 import unittest
 import uuid
 from contextlib import closing
+from unittest import mock
+
+import boardlink
+from boardlink import Board
 
 from contract import SCHEMAS
 from contract.platform import fake_clock, new_id, now_ms
 from hub import network
+from hub.board import follow_step
 from hub.db import MIGRATIONS, open_db, transaction
-from hub.registry import register_agent
+from hub.registry import board_profile, register_agent
 from tests.support import LiveHub
+from tests.task_support import record
 from tests.test_remote_mcp import Client
 
 REPO = "github.com/acme/payments"
@@ -236,10 +242,29 @@ class NetworkTest(unittest.TestCase):
         touch = {"file": "ledger/SECRET_FILE.py", "symbol": "settle", "kind": "signature", "base_hash": "b0"}
         self.assertEqual(self.hub.post("/v1/touches", touch, jesus)[0], 200)
         return jan, {"thread": opened["thread"]["id"], "decision": opened["decision"]["id"], "task": task["id"],
-                     "act": act, "touch": touch}
+                     "act": act, "touch": touch, "jesus": jesus, "root": opened["thread"]["board_root"]}
+
+    def park_in_ledger(self, root):
+        follow_step(self.hub.db)
+        with transaction(self.hub.db) as tx:
+            profile = board_profile(tx, "jesus/a#led")
+        Board(self.hub.board.url, self.hub.board.token).post(re=root, text=SECRET, profile=profile)
+        decode = boardlink.decode_mentions
+
+        def breaks(text):
+            if text == SECRET:
+                raise RuntimeError(SECRET)
+            return decode(text)
+
+        with mock.patch.object(boardlink, "decode_mentions", breaks):
+            follow_step(self.hub.db)
 
     def test_no_route_serves_a_repository_to_a_member_who_lost_it_or_to_an_agent_registered_elsewhere(self):
         jan_agent, work = self.ledger_work()
+        held = self.hub.post(f"/v1/tasks/{work['task']}/claim", {}, work["jesus"])[1]
+        self.assertEqual(self.hub.post(f"/v1/tasks/{work['task']}/records", {"claim": held["claim"], "record": record(
+            work["task"], 1, "jesus/a#led", repo=OTHER, note=SECRET)}, work["jesus"])[0], 200)
+        self.park_in_ledger(work["root"])
         thread, task, claim = {"thread": work["thread"]}, f"/v1/tasks/{work['task']}", {"claim": "c"}
         payments = self.hub.register("jan", JAN, space=REPO)
         elsewhere = {"thread": self.hub.post("/v1/threads/show", thread, payments),
@@ -250,6 +275,9 @@ class NetworkTest(unittest.TestCase):
         answer, failed = Client(self.hub, payments).tool("pastor_task", action="show", task=work["task"])
         self.assertEqual((failed, answer.get("error")), (True, "forbidden"))
         self.assertEqual(self.access("jan", [REPO])[0], 200)
+        parked = {login: self.hub.get("/v1/board/parked", self.hub.owner_tokens[login])[1]["parked"]
+                  for login in ("jesus", "jan")}
+        self.assertEqual(([p["space"] for p in parked["jesus"]], parked["jan"]), ([OTHER], []))
         led, chat = f"?space={OTHER}", {"app": "chat", "topic": "t", "with": ["jesus/a#led"]}
         send = {"id": "m-led", "from": "jan/a#led", "act": "say", "text": "t",
                 "to": [{"kind": "agent", "id": "jesus/a#led"}]}
@@ -302,7 +330,7 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(self.hub.post(f"/v1/tasks/{work['task']}/claim", {}, jan_agent)[0], 200)
         self.assertEqual(self.access("jan", [REPO])[0], 200)
         status, task = self.hub.get(f"/v1/tasks/{work['task']}", self.hub.owner_tokens["jesus"])
-        self.assertEqual((status, task["state"], task["paused"]["reason"]), (200, "paused", "member_removed"))
+        self.assertEqual((status, task["state"], task["paused"]["reason"]), (200, "paused", "access_lost"))
 
     def test_a_message_about_a_repository_the_recipient_cannot_read_is_refused_with_the_reason(self):
         self.bring_in_jan(repos=[REPO])

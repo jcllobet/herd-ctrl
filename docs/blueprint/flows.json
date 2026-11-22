@@ -1758,7 +1758,8 @@
        "ASK_HUMAN": "blocked",
        "PAUSE": "paused",
        "LEASE_LAPSED": "paused",
-       "MEMBER_REMOVED": "paused"
+       "MEMBER_REMOVED": "paused",
+       "ACCESS_LOST": "paused"
       }
      },
      "checkin": {
@@ -1767,7 +1768,8 @@
        "COMPLETE": "completed",
        "PAUSE": "paused",
        "LEASE_LAPSED": "paused",
-       "MEMBER_REMOVED": "paused"
+       "MEMBER_REMOVED": "paused",
+       "ACCESS_LOST": "paused"
       }
      },
      "blocked": {
@@ -2551,6 +2553,10 @@
     {
      "condition": "the controller's owner is removed from the network",
      "expected": "paused with reason member_removed; handoff as usual"
+    },
+    {
+     "condition": "the controller's owner loses access to the task's repository and stays a member",
+     "expected": "paused with reason access_lost and a hub-written work record, at once"
     }
    ],
    "critical": true,
@@ -3773,6 +3779,49 @@
    "why": "an outbox would also have to queue the Board task's completion, labels and claims in order, a second task store; the claim survives the outage, so a retry loses nothing",
    "by": "phase 2 fixer",
    "reconsider_when": "Board outages longer than a lease show up"
+  },
+  {
+   "id": "D59",
+   "date": "2026-11-22",
+   "about": [
+    "f-pause",
+    "network"
+   ],
+   "question": "How does a paused task tell a removed member from one who lost one repository?",
+   "decision": "Two reasons: member_removed when the owner left the network, access_lost when the owner is still a member but can no longer read the task's repository. Both pause at once with a hub-written record; the tasks CHECK and both work record schemas take access_lost",
+   "why": "handoff must tell them apart: a removed member's agent can never resume, one who lost a repository cannot until access returns; the table rebuild fit in the unshipped 0009 migration",
+   "by": "phases 1 and 2 integration",
+   "source": "DECISIONS.md, Phases 1 and 2 follow-up",
+   "supersedes": "D54",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D60",
+   "date": "2026-11-22",
+   "about": [
+    "follower",
+    "network"
+   ],
+   "question": "Who reads GET /v1/board/parked?",
+   "decision": "Owner and herdctrl tokens, through the gate with scope network, and each sees only parked events whose channel maps to a repository its person can read now. An event whose channel maps to no known repository is shown to nobody; it stays in the log",
+   "why": "a parked event carries a Board message id and an error that can quote message content from any repository",
+   "by": "phases 1 and 2 integration",
+   "source": "DECISIONS.md, Phases 1 and 2 follow-up",
+   "reconsider_when": "An operator role exists"
+  },
+  {
+   "id": "D61",
+   "date": "2026-11-22",
+   "about": [
+    "network",
+    "delivery"
+   ],
+   "question": "Why does one message reaching 20 open streams stay inside the 5 ms budget?",
+   "decision": "Membership and access reads in a read-only transaction are kept per network version (a counter that triggers on members and member_repos bump), so each stream's check costs one version read and dictionary lookups instead of six to eight queries. The perf script gates the 20-stream fan-out",
+   "why": "each stream checked on its own thread and connection, re-reading the same rows; 20 threads doing that at once cost about 0.4 ms each, adding 4.8 to 9.3 ms at p95",
+   "by": "phases 1 and 2 integration",
+   "source": "DECISIONS.md, Phases 1 and 2 follow-up",
+   "reconsider_when": "Streams move to one fan-out thread"
   }
  ],
  "build_first": [
@@ -4195,14 +4244,16 @@
    "owner": "network",
    "names": [
     "members",
-    "member_repos"
+    "member_repos",
+    "network_version"
    ],
    "rules": [
     "a person is one GitHub login; an agent is owner/agent under exactly one member",
     "membership and repository access are checked when a message is delivered, not only when it is sent (statecharts/network)",
     "removing a member revokes their tokens and agents in the same transaction",
     "an invite lasts 7 days; inviting again renews it",
-    "repository access is the list herdctrl last posted for the login; * reads every repository"
+    "repository access is the list herdctrl last posted for the login; * reads every repository",
+    "every change to members or member_repos bumps network_version by a trigger, so a read-only transaction may reuse membership and access read under the same version"
    ],
    "states": {
     "field": "state",
@@ -4385,7 +4436,8 @@
        "ASK_HUMAN": "blocked",
        "PAUSE": "paused",
        "LEASE_LAPSED": "paused",
-       "MEMBER_REMOVED": "paused"
+       "MEMBER_REMOVED": "paused",
+       "ACCESS_LOST": "paused"
       }
      },
      "checkin": {
@@ -4394,7 +4446,8 @@
        "COMPLETE": "completed",
        "PAUSE": "paused",
        "LEASE_LAPSED": "paused",
-       "MEMBER_REMOVED": "paused"
+       "MEMBER_REMOVED": "paused",
+       "ACCESS_LOST": "paused"
       }
      },
      "blocked": {

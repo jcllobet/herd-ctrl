@@ -19,7 +19,7 @@ RENEW_BEFORE_MS = 150 * 1000
 EVENT_TYPE = {"CLAIM": "task.claimed", "SLICE_END": "task.slice_ended", "CHECKIN": "task.checkin",
               "COMPLETE": "task.completed", "ASK_HUMAN": "task.blocked", "ANSWERED": "task.ready",
               "PAUSE": "task.paused", "LEASE_LAPSED": "task.paused", "MEMBER_REMOVED": "task.paused",
-              "RESUME": "task.resumed", "PARK_DEADLINE": "task.ready"}
+              "ACCESS_LOST": "task.paused", "RESUME": "task.resumed", "PARK_DEADLINE": "task.ready"}
 RECORD_MOVES = {"checkin": "CHECKIN", "completed": "COMPLETE", "paused": "PAUSE"}
 COLUMNS = ("id, space, board_task, title, state, controller, claim_hash, epoch, lease_until_ms, slice_ends_ms, "
            "board_epoch, board_token, board_until_ms, paused_by, paused_reason, resets_at_ms, park_deadline_ms, "
@@ -61,16 +61,14 @@ def _row(tx, task: str):
     return row
 
 
-def show(tx, caller, task: str) -> dict:
-    row = _row(tx, task)
-    _check_reader(tx, caller, row)
-    return view(row)
+def show(tx, task: str) -> dict:
+    return view(_row(tx, task))
 
 
 def held_by(tx, caller) -> List[dict]:
     rows = tx.execute(f"SELECT {COLUMNS} FROM tasks WHERE controller = ? OR paused_by = ? ORDER BY created_ms",
                       (caller.agent, caller.agent)).fetchall()
-    return [view(row) for row in rows if network.refusal(tx, [caller.owner], row["space"]) is None]
+    return [view(row) for row in rows]
 
 
 def view(row) -> dict:
@@ -154,24 +152,13 @@ def index_board_task(tx, event: dict) -> None:
     _index(tx, root, space, author)
 
 
-def create(tx, caller, text: str, space: Optional[str] = None) -> dict:
-    space = space or caller.space
-    if space is None or space == network.SPACE:
+def create(tx, caller, text: str, space: str) -> dict:
+    if space == network.SPACE:
         raise PastorError("invalid_input", "$.space: a task belongs to one repository",
                           "Name the repository's space, or create it from an agent registered there.")
-    reason = network.refusal(tx, [caller.owner], space)
-    if reason:
-        raise PastorError("forbidden", f"cannot add a task to {space}: {reason}", "Ask an owner to fix access.")
     root = delivery.call(tx, "create_task", channel=network.channel_of(space), text=text,
                          profile=registry.board_profile(tx, caller.agent))
     return view(_index(tx, root, space, caller.agent))
-
-
-def _check_reader(tx, caller, row) -> None:
-    reason = network.refusal(tx, [caller.owner], row["space"])
-    if reason:
-        raise PastorError("forbidden", f"{caller.agent} cannot read task {row['id']}: {reason}",
-                          "Only members who can read the repository, and their agents, read and take its tasks.")
 
 
 def _new_claim(caller, row, now: int) -> dict:
@@ -189,7 +176,6 @@ def _claimed(tx, row, token: str) -> dict:
 
 def claim(tx, caller, task: str) -> dict:
     row = _row(tx, task)
-    _check_reader(tx, caller, row)
     if row["state"] != chart.INITIAL:
         raise PastorError("task_claimed" if row["state"] in chart.RUNNING else "invalid_state",
                           f"task {task} is {row['state']}" + (f", held by {row['controller']}" if row["controller"] else ""),
@@ -210,7 +196,6 @@ def holds(row, agent: str, claim: str) -> bool:
 
 def _held(tx, caller, task: str, claim: str):
     row = _row(tx, task)
-    _check_reader(tx, caller, row)
     if not holds(row, caller.agent, claim):
         raise PastorError("claim_lost", f"{caller.agent} holds no live claim on task {task}, which is {row['state']}",
                           "Stop writing to it; read it with GET /v1/tasks/{id} and claim or resume it if you may.")
@@ -338,7 +323,6 @@ def resume(tx, caller, task: str) -> dict:
         raise PastorError("invalid_state", f"task {task} is {row['state']}"
                           + (f", paused by {row['paused_by']}" if row["paused_by"] else ""),
                           "Only the agent that paused a task resumes it.")
-    _check_reader(tx, caller, row)
     fresh = _new_claim(caller, row, now_ms())
     return _claimed(tx, _move(tx, row, "RESUME", caller.agent, **fresh["changes"]), fresh["token"])
 
@@ -355,7 +339,6 @@ def ask(tx, caller, task: str, claim: str, question: str) -> dict:
 
 def answer(tx, caller, task: str, text: str) -> dict:
     row = _row(tx, task)
-    _check_reader(tx, caller, row)
     if row["state"] != "blocked":
         raise PastorError("invalid_state", f"task {task} is {row['state']}, not waiting for a person",
                           "Answer a task that asked a question.")
@@ -385,12 +368,13 @@ def stop_by_hub(tx, row, event: str, reason: str):
     return _stop(tx, _row(tx, row["id"]), event, HUB, reason)
 
 
-def _member_removed(tx, login: str) -> None:
+def _access_lost(tx, login: str) -> None:
+    event = "ACCESS_LOST" if network.member_of(tx, login) else "MEMBER_REMOVED"
     rows = tx.execute(f"SELECT {COLUMNS} FROM tasks WHERE state IN (?, ?) AND controller IN "
                       "(SELECT id FROM agents WHERE owner = ?)", (*chart.RUNNING, login)).fetchall()
     for row in rows:
         if not network.can_read(tx, login, row["space"]):
-            stop_by_hub(tx, row, "MEMBER_REMOVED", "member_removed")
+            stop_by_hub(tx, row, event, event.lower())
 
 
 def due(tx, where: str, args: tuple) -> list:
@@ -428,9 +412,7 @@ def keep_board_claim(tx, row, now: int) -> None:
     log_event("task.board_renewed", task=row["id"], until=held.get("until"))
 
 
-def records(tx, caller, task: str) -> List[dict]:
-    row = _row(tx, task)
-    _check_reader(tx, caller, row)
+def records(tx, task: str) -> List[dict]:
     found = []
     for indexed in tx.execute("SELECT seq, attachment, sha256 FROM work_records WHERE task = ? ORDER BY seq", (task,)):
         content = delivery.call(tx, "attachment", indexed["attachment"])
@@ -441,4 +423,4 @@ def records(tx, caller, task: str) -> List[dict]:
     return found
 
 
-network.on_access_lost(_member_removed)
+network.on_access_lost(_access_lost)

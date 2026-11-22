@@ -197,25 +197,22 @@ def measure(rounds, ports, board):
                                    for mode, samples in fanout.items()}}
     report["stream_added_p95_ms"] = round(report["stream_fanout_ms"]["with"]["p95"]
                                           - report["stream_fanout_ms"]["without"]["p95"], 3)
-    report["stream_added_gated"] = ("no: it is the sum of one check per open stream, run one after another on the "
-                                    "hub's one Python interpreter, so it grows with the number of streams; the gate "
-                                    "counts each stream's check, stream_check_cpu_ms_per_event")
     for mode, parts in timings.items():
         report[mode] = {name: {"p50": round(pct(samples, 50), 3), "p95": round(pct(samples, 95), 3)}
                         for name, samples in parts.items()}
     report["added_p95_ms"] = {name: round(report["with"][name]["p95"] - report["without"][name]["p95"], 3)
                               for name in ("send", "inbox")}
     worst = max(report["check_alone_ms"]["p95"], report["stream_check_ms"]["p95"],
-                report["stream_check_cpu_ms_per_event"]["p95"], *report["added_p95_ms"].values())
+                report["stream_check_cpu_ms_per_event"]["p95"], report["stream_added_p95_ms"],
+                *report["added_p95_ms"].values())
     report["result"] = "PASS" if worst < BUDGET_MS else "FAIL"
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description="Delivery with and without the access gate and the delivery check "
-                                                 "on the same hub, and the stream check with 20 open streams; each "
-                                                 "check must add under 5 ms p95. The 20-stream fan-out is reported, "
-                                                 "not gated: it adds up one check per stream.")
+                                                 "on the same hub, and one message reaching 20 open streams with and "
+                                                 "without the stream check; each must add under 5 ms p95.")
     parser.add_argument("--rounds", type=int, default=500)
     parser.add_argument("--ports", default="8810-8814", help="the range to take the Board's and the hub's ports from")
     args = parser.parse_args()
