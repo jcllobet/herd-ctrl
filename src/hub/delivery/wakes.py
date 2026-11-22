@@ -1,5 +1,5 @@
 import os
-from typing import Any, Callable, List, Optional
+from typing import List, Optional
 
 from contract.platform import PastorError, log_event, new_id, now_ms
 from hub.events import append
@@ -10,8 +10,6 @@ MESSAGE, RESUME, ASK = "message", "resume", "ask"
 RESERVE_MS = 60 * 1000
 COLUMNS = ("id, agent, space, thread, reason, message, task, ask, due_ms, state, deliveries, retry_ms, deadline_ms, "
            "created_ms, claimed_ms")
-Taken = Callable[[Any, dict], None]
-_on_taken: List[Taken] = []
 
 
 def redeliver_ms() -> int:
@@ -76,7 +74,7 @@ def ack(tx, caller, wake: str) -> dict:
                (HANDED, now + redeliver_ms(), wake))
     row = _row(tx, wake)
     _event(tx, row, "wake.handed", caller.agent)
-    return _taken(tx, view(row))
+    return view(row)
 
 
 def claim(tx, caller, wake: str) -> Optional[dict]:
@@ -91,17 +89,7 @@ def claim(tx, caller, wake: str) -> Optional[dict]:
         raise PastorError("claim_lost", f"wake {wake} is already claimed", "Another turn took this wake; start nothing.")
     row = _row(tx, wake)
     _event(tx, row, "wake.claimed", caller.agent)
-    return _taken(tx, view(row))
-
-
-def _taken(tx, wake: dict) -> dict:
-    for watcher in _on_taken:
-        watcher(tx, wake)
-    return wake
-
-
-def on_taken(watcher: Taken) -> None:
-    _on_taken.append(watcher)
+    return view(row)
 
 
 def delivered(tx, message: str, agent: str) -> None:

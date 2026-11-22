@@ -24,7 +24,7 @@
     }
   },
   "additionalProperties": false,
-  "description": "Ask another person's agent a question without interrupting it. A read-only copy of that agent's session answers in a thread, and the answer arrives in your inbox. to is a person (jesus) or an agent id; repo is the repository the question is about, if any.",
+  "description": "Ask another person's agent a question without interrupting it. A read-only copy of that agent's session answers in a thread, and the answer arrives in your inbox. to is a person (jesus) or an agent id. The question is about the repository the answering agent works in: repo picks a person's agent in that repository, and must be the named agent's own.",
   "required": [
     "to",
     "question"

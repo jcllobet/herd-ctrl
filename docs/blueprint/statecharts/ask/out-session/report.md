@@ -1,7 +1,8 @@
 # Ask
 
-TLC reached 60 states and 255 steps. The chart draws 6 states and 6 arrows.
-The view hides 210 steps, so the chart does not draw them.
+TLC reached 416 states and 1448 steps. The chart draws 6 states and 6 arrows.
+The chart does not draw 64 steps that stay in one chart state.
+The view hides 1136 steps, so the chart does not draw them.
 
 ## NeverIntoTheWorkingTurn breaks
 The shortest path has 2 steps:

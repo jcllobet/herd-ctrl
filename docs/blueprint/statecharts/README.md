@@ -29,8 +29,10 @@ The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's
 | Task lifecycle (`task/`) | claim, state and deadline checked together (design, as Jan's store does), with pause, resume, offer and veto, and the hub following Board | 1,448 | all 9 rules hold |
 | Task lifecycle | claim token checked alone | 3,276 | NoWriteWithoutLiveClaim breaks in 3 steps |
 | Task lifecycle | the hub does not follow Board, and writes do not check Board's claim | 1,625 | NoWriteOnceBoardEndsTheClaim breaks in 3 steps; Board cancels a ready task and the hub's task stays ready (deadlock in 1 step) |
-| Ask without interrupting (`ask/`) | answer from a read-only fork (design) | 48 | all 6 rules hold, including AlwaysEnds |
-| Ask without interrupting | answer in the working session | 60 | NeverIntoTheWorkingTurn breaks in 2 steps |
+| Ask without interrupting (`ask/`) | answer from a read-only fork, gate on the fork's repository, answer sent as the fork (design) | 352 | all 6 rules hold, including AlwaysEnds |
+| Ask without interrupting | answer in the working session | 416 | NeverIntoTheWorkingTurn breaks in 2 steps |
+| Ask without interrupting | gate on the repository the asker names | 512 | NoAnswerWithoutRepoAccess breaks in 3 steps |
+| Ask without interrupting | answer sent as the working agent | 368 | NeverIntoTheWorkingTurn breaks in 4 steps |
 | Idle wake (`wake/`) | claim by wake id, refused after expiry (design) | 148 | all 5 rules hold, including WorkEndsClaimedOrReported |
 | Idle wake | every turn that sees the wake claims it | 148 | AtMostOneClaim breaks in 6 steps; NoClaimAfterTheOwnerWasToldItExpired breaks in 3 |
 | Trust network (`network/`) | sender and recipient checked at delivery, an open event stream checked at every event, every agent call checked at the hub's one gate, every lookup by id of an agent's route filtered on its repository (design) | 108 | all 7 rules hold |
@@ -217,7 +219,7 @@ stateDiagram-v2
 
 ## Ask another person's agent without interrupting it
 
-Jan's agent asks Jesus's agent how it built something. The hub checks that both owners can read the repository the question is about. Jesus's daemon answers from a read-only fork of the agent's session, so the working session never sees the question, whether it is busy, idle or closed. The hub refuses it at once, with the reason, when either owner cannot read the repository. If the daemon stays offline, or the fork fails or runs out of usage or time, the question expires and both owners are told once. Answering in the working session itself puts the question into a running turn in 2 steps.
+Jan's agent asks Jesus's agent how it built something. There are two repositories, and the question may name one or none. The hub routes it to a session whose fork reads one of them (`ForkRepo`; which one does not matter, so the model fixes it). The design (`Gate = "fork"`) checks that both owners read the repository the fork reads and that a named repository is that one; the naive gate (`Gate = "named"`) checks only the named repository, and the fork answers from a repository the asker cannot read, or into the network channel, in 3 steps (`ask/out-named`). Jesus's daemon answers from a read-only fork of the agent's session, so the working session never sees the question, whether it is busy, idle or closed. The answer is sent as the fork (`AnswerFrom = "fork"`); sent as the working agent, removing the asker with the answer unread sends that agent a notice in 4 steps (`ask/out-asagent`). If the daemon stays offline, or the fork fails or runs out of usage or time, the question expires and the asker is told once. Answering in the working session itself puts the question into a running turn in 2 steps.
 
 ```mermaid
 ---
@@ -225,18 +227,18 @@ title: "Ask another person's agent without interrupting it"
 ---
 stateDiagram-v2
   s0: Question posted
-  s1: Refused, no repo access
-  s2: At Jesus's daemon
-  s3: Expired, both owners told
+  s1: At Jesus's daemon
+  s2: Expired, the asker told
+  s3: Refused, an owner cannot read the fork's repository
   s4: A read-only fork answers
   s5: Answered in the thread
   [*] --> s0
-  s0 --> s1: the asker cannot read that repo
-  s0 --> s3: the deadline passes
-  s0 --> s2: the hub hands it over
-  s2 --> s3: the deadline passes
-  s2 --> s4: the daemon starts an answer
-  s4 --> s3: the fork fails or the deadline passes
+  s0 --> s2: the deadline passes
+  s0 --> s3: an owner cannot read the repository the fork reads
+  s0 --> s1: the hub hands it over
+  s1 --> s2: the deadline passes
+  s1 --> s4: the daemon starts an answer
+  s4 --> s2: the fork fails or the deadline passes
   s4 --> s5: the answer is posted
 ```
 

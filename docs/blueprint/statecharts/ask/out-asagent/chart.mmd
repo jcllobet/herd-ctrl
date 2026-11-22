@@ -1,0 +1,31 @@
+---
+title: "Ask another person's agent without interrupting it"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks NeverIntoTheWorkingTurn in some cases
+    lg1: Path to the NeverIntoTheWorkingTurn bug
+  }
+  class lg0 mayBreak
+  class lg1 bugPath
+  s0: Question posted
+  s1: At Jesus's daemon
+  s2: Expired, the asker told
+  s3: Refused, an owner cannot read the fork's repository
+  s4: A read-only fork answers
+  s5: Answered in the thread
+  [*] --> s0
+  s0 --> s2: the deadline passes
+  s0 --> s3: an owner cannot read the repository the fork reads
+  s0 --> s1: the hub hands it over
+  s1 --> s2: the deadline passes
+  s1 --> s4: the daemon starts an answer
+  s4 --> s2: the fork fails or the deadline passes
+  s4 --> s5: the answer is posted
+  s5 --> s5: the asker is removed with the answer unread
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
+  class s0 bugPath
+  class s1 bugPath
+  class s4 bugPath
+  class s5 mayBreak
+  class s5 bugPath

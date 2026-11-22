@@ -4,11 +4,12 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 from typing import Iterator, List, Optional
 
 from contract.platform import log_event, read_regular, reset_at
-from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, ForkFailed, Identity, Signal, identify,
-                            inject, wake)
+from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, ForkFailed, Identity, NeverRead, Signal,
+                            identify, inject, wake)
 
 HARNESS = "claude-code"
 VERBS = {"identify": BUILT, "presence": BUILT, "intent": "phase 5", "inject": BUILT, "wake": BUILT, "resume": BUILT,
@@ -19,9 +20,13 @@ PASSING = ("overloaded", "server_error")
 USAGE_ERRORS = ("usage_limit_reached", "model_requires_usage_credits")
 TRANSCRIPT_TAIL = 256 * 1024
 FORK_TOOLS = "Read,Grep,Glob"
-NEVER_READ = (".env*", "*.pem", "*.key", "id_*", "credentials*")
 FORK_TURNS = 8
 FORK_SETTINGS = json.dumps({"disableAllHooks": True})
+FORK_ENV = ("HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
+            "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+            "NODE_EXTRA_CA_CERTS")
+FORK_ENV_PREFIX = "ANTHROPIC_"
+ALARM = "import os, signal, sys; signal.alarm(int(sys.argv[1])); os.execv(sys.argv[2], sys.argv[2:])"
 BOARD_VERBS = {"spawn": "Agent -> board tasks create", "send": "SendMessage -> board reply",
                "wait": "Monitor -> board tail", "stop": "TaskStop -> board tasks cancel",
                "idle": "Stop hook -> the pastor.phase label"}
@@ -100,24 +105,28 @@ def intent(*_args, **_kwargs):
     raise NotImplementedError("intent lands in phase 5; the edit guard in local/guard answers PreToolUse until then")
 
 
-def fork_argv(session_id: str) -> List[str]:
+def fork_argv(session_id: str, never: NeverRead) -> List[str]:
     model = os.environ.get("PASTOR_FORK_MODEL")
     return [binary(), "-p", "--resume", session_id, "--fork-session", "--no-session-persistence",
-            "--tools", FORK_TOOLS, "--disallowedTools", *[f"Read(**/{name})" for name in NEVER_READ],
+            "--tools", FORK_TOOLS, "--disallowedTools", *[f"Read(**/{name})" for name in never.names],
+            *[f"Read(/{folder}/**)" for folder in never.folders],
             "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "",
             "--settings", FORK_SETTINGS, "--max-turns", str(FORK_TURNS), "--output-format", "json",
             *(["--model", model] if model else [])]
 
 
-def fork_ask(identity: Identity, prompt: str, timeout_s: float) -> str:
-    proc = subprocess.Popen(fork_argv(identity.session_id), cwd=identity.cwd, stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
-    try:
-        out, _ = proc.communicate(prompt, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        raise ForkFailed(f"the fork ran past its {timeout_s:g} s limit") from None
+def fork_env() -> dict:
+    return {name: value for name, value in os.environ.items() if name in FORK_ENV or name.startswith(FORK_ENV_PREFIX)}
+
+
+def fork_ask(identity: Identity, prompt: str, timeout_s: float, never: NeverRead) -> str:
+    limit = math.ceil(timeout_s)
+    argv = [sys.executable, "-I", "-S", "-c", ALARM, str(limit), *fork_argv(identity.session_id, never)]
+    proc = subprocess.Popen(argv, cwd=identity.cwd, env=fork_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True)
+    out, _ = proc.communicate(prompt)
+    if proc.returncode == -signal.SIGALRM:
+        raise ForkFailed(f"the fork ran past its {limit} s limit")
     try:
         result = json.loads(out)
     except ValueError:

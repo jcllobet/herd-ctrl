@@ -1,0 +1,24 @@
+---
+title: "Ask another person's agent without interrupting it"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: Breaks NoAnswerWithoutRepoAccess
+    lg1: Path to the NoAnswerWithoutRepoAccess bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  s0: Question posted
+  s1: At Jesus's daemon
+  s2: A read-only fork answers
+  s3: Answered in the thread
+  [*] --> s0
+  s0 --> s1: the hub hands it over
+  s1 --> s2: the daemon starts an answer
+  s2 --> s3: the answer is posted
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 bugPath
+  class s1 bugPath
+  class s2 bugPath
+  class s3 breaks
+  class s3 bugPath

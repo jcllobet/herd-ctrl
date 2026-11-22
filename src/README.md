@@ -132,7 +132,7 @@ stateDiagram-v2
 
 ### Questions to another person's agent
 
-An agent asks with `pastor_ask`. The hub refuses the question at once, with the reason, when either owner is not a member or cannot read the repository it names. Otherwise it opens a thread in that repository's channel, or in the network channel when it names none, and queues one wake for the asked agent. That agent's daemon takes the wake and answers from a read-only fork of the agent's session, so the working session never sees the question. The chart is in `hub/delivery/ask_chart.py`; `docs/blueprint/statecharts/ask` checks it.
+An agent asks with `pastor_ask`. The hub first picks the agent that answers (the agent named, or a person's agent in the named repository, else seen last; never one in another repository), and the question is about that agent's repository, the one its fork reads. It refuses the question at once, with the reason, when either owner is not a member or cannot read that repository. Otherwise it opens a thread in that repository's channel and queues one wake for the asked agent. That agent's daemon takes the wake and answers from a read-only fork of the agent's session, posted as `<agent> (fork)`, so the working session never sees the question, the answer or any notice about them. The chart is in `hub/delivery/ask_chart.py`; `docs/blueprint/statecharts/ask` checks it.
 
 ```mermaid
 stateDiagram-v2

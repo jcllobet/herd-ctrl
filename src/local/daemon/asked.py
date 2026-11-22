@@ -6,9 +6,10 @@ from contract.platform import log_event
 from local import adapters
 from local.daemon.hub import HubUnreachable, Refused
 from local.daemon.model import Session
-from local.daemon.snapshot import holds_secret
+from local.daemon.snapshot import NEVER_SHARE, holds_secret
 
 ANSWERS_OFF = "answers-off.json"
+NEVER_READ = NEVER_SHARE + (".netrc", ".npmrc", ".pypirc", ".git/config")
 FORKS_AT_ONCE = 2
 MAX_ANSWER = 3800
 
@@ -32,14 +33,21 @@ class Asked:
         threading.Thread(target=self._answer, args=(s, wake), name=f"pastor-ask-{wake['ask']}", daemon=True).start()
 
     def _answer(self, s: Session, wake: dict) -> None:
+        ask, reason = wake["ask"], None
         try:
             with self._slots:
-                self._run(s, wake)
+                reason = self._run(s, wake)
         except (HubUnreachable, Refused) as exc:
-            log_event("ask.unanswered", agent=s.agent, ask=wake["ask"], error=repr(exc))
+            log_event("ask.unanswered", agent=s.agent, ask=ask, error=repr(exc))
+        except Exception as exc:
+            log_event("ask.broke", agent=s.agent, ask=ask, error=repr(exc))
+            reason = (str(exc) if isinstance(exc, adapters.ForkFailed)
+                      else f"the asked daemon failed while answering ({type(exc).__name__})")
         finally:
             with self._lock:
-                self._taking.discard(wake["ask"])
+                self._taking.discard(ask)
+        if reason:
+            self._fail(s, ask, reason)
 
     def _refusal(self, s: Session) -> Optional[str]:
         adapter = adapters.load(s.harness or "")
@@ -47,44 +55,41 @@ class Asked:
             return f"{s.harness or 'this harness'} cannot fork a session yet"
         if self.d.listed(ANSWERS_OFF, s.cwd):
             return f"{self.d.owner} turned off answers from forks for this project"
-        if s.limited:
-            return f"{self.d.owner} is out of usage"
         if not s.session_id or not os.path.isfile(s.transcript):
             return "the asked session has no transcript to fork"
         return None
 
     def _fail(self, s: Session, ask: str, reason: str) -> None:
-        status, _ = self.d.hub.call_as(s, f"/v1/asks/{ask}/fail", {"reason": reason})
+        try:
+            status, _ = self.d.hub.call_as(s, f"/v1/asks/{ask}/fail", {"reason": reason})
+        except (HubUnreachable, Refused) as exc:
+            status = repr(exc)
         log_event("ask.failed", agent=s.agent, ask=ask, reason=reason, status=status)
 
-    def _run(self, s: Session, wake: dict) -> None:
+    def _run(self, s: Session, wake: dict) -> Optional[str]:
         ask, hub = wake["ask"], self.d.hub
         status, _ = hub.call_as(s, f"/v1/wakes/{wake['wake']}/ack", {})
         if status != 200:
             log_event("ask.dropped", agent=s.agent, ask=ask, step="ack", status=status)
-            return
+            return None
         status, shown = hub.call_as(s, f"/v1/asks/{ask}")
         if status != 200:
             log_event("ask.dropped", agent=s.agent, ask=ask, step="read", status=status)
-            return
+            return None
         refused = self._refusal(s)
         if refused:
-            self._fail(s, ask, refused)
-            return
+            return refused
         status, claimed = hub.call_as(s, f"/v1/wakes/{wake['wake']}/claim", {})
         if status != 200 or not claimed:
             log_event("ask.dropped", agent=s.agent, ask=ask, step="claim", status=status)
-            return
+            return None
         prompt = adapters.fork_prompt(self.d.owner, shown["asker"], shown["repo"], shown["text"] or "")
+        never = adapters.NeverRead(NEVER_READ, (os.path.realpath(self.d.home),))
         log_event("ask.fork", agent=s.agent, ask=ask, session=s.session_id)
-        try:
-            text = adapters.load(s.harness).fork_ask(adapters.Identity(s.session_id, s.cwd, s.transcript), prompt,
-                                                     fork_timeout_s())
-        except adapters.ForkFailed as exc:
-            self._fail(s, ask, str(exc))
-            return
+        text = adapters.load(s.harness).fork_ask(adapters.Identity(s.session_id, s.cwd, s.transcript), prompt,
+                                                 fork_timeout_s(), never)
         if holds_secret(text):
-            self._fail(s, ask, "the answer held text shaped like a secret, so it was withheld")
-            return
+            return "the answer held text shaped like a secret, so it was withheld"
         status, _ = hub.call_as(s, f"/v1/asks/{ask}/answer", {"text": text[:MAX_ANSWER]})
         log_event("ask.answered", agent=s.agent, ask=ask, status=status)
+        return None

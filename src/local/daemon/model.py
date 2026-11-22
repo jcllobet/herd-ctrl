@@ -140,8 +140,12 @@ def frame(message: dict, my_owner: str, repeat: bool = False) -> str:
 
 
 SECRETS = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S), "[redacted]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)", re.S), "[redacted]"),
     (re.compile(r"\bpst_[A-Za-z0-9_\-]{20,}"), "[redacted]"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), "[redacted]"),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{30,}"), "[redacted]"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^\s/:@]+:)[^\s/@]+@"), r"\1[redacted]@"),
+    (re.compile(r"(?i)(\b(?:machine\s+\S+|default)(?:\s+login\s+\S+)?\s+password\s+)\S+"), r"\1[redacted]"),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"), "[redacted]"),
     (re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"), "[redacted]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), "[redacted]"),

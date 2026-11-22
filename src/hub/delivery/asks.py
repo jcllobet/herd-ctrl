@@ -54,22 +54,37 @@ def _expire(tx, row, reason: str, actor: str = network.HUB) -> dict:
     after = _move(tx, row, "EXPIRE", actor, reason=reason)
     text = f"Question {row['id']} from {row['asker']} to {row['asked']} expired: {reason}."
     data = [{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "ask_expired", "ask": row["id"], "reason": reason}}]
-    owners = [network.owner_of(row["asker"]), network.owner_of(row["asked"])]
-    for names, urgency in (([row["asker"]], "normal"), (owners, "low")):
-        told = [name for name in dict.fromkeys(names) if network.refusal(tx, row["space"], [name]) is None]
-        delivery.notice(tx, thread=row["thread"], space=row["space"], recipients=told, text=text, data=data,
-                        urgency=urgency)
+    told = network.refusal(tx, row["space"], [row["asker"]]) is None
+    delivery.notice(tx, thread=row["thread"], space=row["space"], recipients=[row["asker"]] if told else [], text=text,
+                    data=data, urgency="normal")
+    if told:
+        delivery.notice(tx, thread=row["thread"], space=row["space"], recipients=[network.owner_of(row["asker"])],
+                        text=text, data=data, urgency="low")
     return after
 
 
-def _route(tx, to: str, repo: Optional[str]) -> str:
+def _fork_of(tx, agent: str) -> str:
+    fork = f"{agent} (fork)"
+    if tx.execute("SELECT 1 FROM agents WHERE id = ?", (fork,)).fetchone() is None:
+        registry.register_agent(tx, {"agent": fork, "owner": network.owner_of(agent), "name": fork}, "owner")
+    return fork
+
+
+def _answering(tx, to: str, repo: Optional[str]) -> str:
     if "/" in to:
+        space = registry.agent_space(tx, to)
+        if space is None:
+            raise registry.no_agent(to)
+        if repo not in (None, space):
+            raise PastorError("not_found", f"{to} works in {space}, not {repo}",
+                              f"Leave out repo to ask about {space}, or ask a person about {repo}.")
         return to
     row = tx.execute("SELECT id FROM agents WHERE owner = ? AND role = 'agent' AND revoked_ms IS NULL "
-                     "AND json_extract(card, '$.kind') = 'local_harness' "
-                     "ORDER BY space IS ? DESC, coalesce(seen_ms, 0) DESC, id LIMIT 1", (to, repo)).fetchone()
+                     "AND json_extract(card, '$.kind') = 'local_harness' AND space = coalesce(?, space) "
+                     "ORDER BY coalesce(seen_ms, 0) DESC, id LIMIT 1", (to, repo)).fetchone()
     if row is None:
-        raise PastorError("not_found", f"{to} has no agent to ask", "Ask a person whose agents joined the network.")
+        raise PastorError("not_found", f"{to} has no agent{f' in {repo}' if repo else ''} to ask",
+                          "Ask about a repository where they have an agent, or message them.")
     return row["id"]
 
 
@@ -81,26 +96,30 @@ def _refusal(tx, space: str, asker: str, asked: str) -> Optional[str]:
     return reason
 
 
+def _insert(tx, id: str, space: str, asker: str, asked: str, deadline: int, state: str, reason: Optional[str] = None,
+            thread: Optional[str] = None, question: Optional[str] = None):
+    now = now_ms()
+    tx.execute(f"INSERT INTO asks({COLUMNS}, updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)",
+               (id, space, space, asker, asked, state, reason, thread, question, deadline, now, now))
+    log_event("ask.moved", ask=id, was=None, state=state, reason=reason)
+    return _row(tx, id)
+
+
 def ask(tx, caller, body: dict) -> dict:
     id = threads.derived_id(tx, "q_", caller.agent, body["id"])
     earlier = _row(tx, id)
     if earlier is not None:
         return view(earlier)
-    repo = registry.normalize_space(body["repo"]) if body.get("repo") else None
-    space = repo or network.SPACE
-    asked = _route(tx, body["to"], repo)
+    asked = _answering(tx, body["to"], registry.normalize_space(body["repo"]) if body.get("repo") else None)
     if asked == caller.agent:
         raise PastorError("invalid_input", "$.to: names the asking agent itself", "Ask another agent or person.")
+    space = registry.agent_space(tx, asked)
+    deadline = now_ms() + min(body.get("deadline_s") or DEFAULT_DEADLINE_S, MAX_DEADLINE_S) * 1000
     reason = _refusal(tx, space, caller.agent, asked)
-    now = now_ms()
-    deadline = now + min(body.get("deadline_s") or DEFAULT_DEADLINE_S, MAX_DEADLINE_S) * 1000
     if reason:
-        tx.execute(f"INSERT INTO asks({COLUMNS}, updated_ms) VALUES (?, ?, ?, ?, ?, 'refused', ?, NULL, NULL, NULL, "
-                   "?, ?, ?)", (id, space, repo, caller.agent, asked, reason, deadline, now, now))
-        log_event("ask.refused", ask=id, asker=caller.agent, asked=asked, reason=reason)
-        return view(_row(tx, id))
+        return view(_insert(tx, id, space, caller.agent, asked, deadline, chart.next(chart.INITIAL, "REFUSE"), reason))
     thread = threads.derived_id(tx, "t_", space, id)
-    topic = f"Question for {asked}" + (f" about {repo}" if repo else "")
+    topic = f"Question for {asked} about {space}"
     root = threads.call(tx, "post", channel=registry.channel(tx, space), text=topic,
                         profile=registry.board_profile(tx, caller.agent), **threads.own_post(tx, thread))
     threads.index_thread(tx, space=space, app="chat", topic=topic, opened_by=caller.agent, board_root=root["id"],
@@ -108,12 +127,10 @@ def ask(tx, caller, body: dict) -> dict:
     question = delivery.compose(tx, id=threads.derived_id(tx, "m_", id), space=space, thread=thread,
                                 sender=caller.agent, to=[{"kind": "agent", "id": asked}], act="ask",
                                 text=body["question"], urgency="normal",
-                                data=[{"schema": ASK_SCHEMA, "value": {"ask": id, "repo": repo}}],
+                                data=[{"schema": ASK_SCHEMA, "value": {"ask": id, "repo": space}}],
                                 reply_by_ms=deadline, ttl_ms=deadline, in_reply_to=None)
     delivery.post(tx, question, [])
-    tx.execute(f"INSERT INTO asks({COLUMNS}, updated_ms) VALUES (?, ?, ?, ?, ?, 'posted', NULL, ?, ?, NULL, ?, ?, ?)",
-               (id, space, repo, caller.agent, asked, thread, question["id"], deadline, now, now))
-    row = _row(tx, id)
+    row = _insert(tx, id, space, caller.agent, asked, deadline, chart.INITIAL, thread=thread, question=question["id"])
     append(tx, space=space, type="ask.updated", actor=caller.agent, data=view(row), thread=thread)
     if registry.shown_of(tx, asked) == registry.LIMITED:
         return _expire(tx, row, f"{network.owner_of(asked)} is out of usage, so {asked} cannot answer now")
@@ -121,9 +138,9 @@ def ask(tx, caller, body: dict) -> dict:
     return view(row)
 
 
-def _taken(tx, wake: dict) -> None:
-    if wake["reason"] != wakes.ASK:
-        return
+def _taken(tx, wake: Optional[dict]) -> Optional[dict]:
+    if wake is None or wake["reason"] != wakes.ASK:
+        return wake
     row = _row(tx, wake["ask"])
     if row["state"] in chart.FINAL:
         raise PastorError("invalid_state", f"question {row['id']} is {row['state']}", "Drop the wake.")
@@ -132,6 +149,7 @@ def _taken(tx, wake: dict) -> None:
         row = _row(tx, wake["ask"])
     if wake["state"] == wakes.CLAIMED:
         _move(tx, row, "START_ANSWER", wake["agent"])
+    return wake
 
 
 def _mine(tx, caller, ask: str, *roles: str):
@@ -150,7 +168,8 @@ def answer(tx, caller, ask: str, text: str) -> dict:
     if reason:
         return _expire(tx, row, f"not answered: {reason}", caller.agent)
     message = delivery.compose(tx, id=threads.derived_id(tx, "m_", ask, "answer"), space=row["space"],
-                               thread=row["thread"], sender=row["asked"], to=[{"kind": "agent", "id": row["asker"]}],
+                               thread=row["thread"], sender=_fork_of(tx, row["asked"]),
+                               to=[{"kind": "agent", "id": row["asker"]}],
                                act="answer", text=f"[fork answer] {text}", urgency="normal",
                                data=[{"schema": FORK_SCHEMA, "value": {"ask": ask, "agent": row["asked"]}}],
                                reply_by_ms=None, ttl_ms=None, in_reply_to=row["question"])
@@ -195,6 +214,13 @@ def _answer_route(ctx, body: dict) -> dict:
         return answer(tx, ctx.caller, ctx.query["id"], body["text"])
 
 
+def _take_route(take):
+    def handler(ctx, _body: dict) -> Optional[dict]:
+        with transaction(ctx.db) as tx:
+            return _taken(tx, take(tx, ctx.caller, ctx.query["id"]))
+    return handler
+
+
 def _fail_route(ctx, body: dict) -> dict:
     with transaction(ctx.db) as tx:
         return fail(tx, ctx.caller, ctx.query["id"], body["reason"])
@@ -209,6 +235,8 @@ ROUTES = [
      "schema": "ask_answer@1", "handler": _answer_route},
     {"method": "POST", "path": "/v1/asks/{id}/fail", "scope": network.SPACE, "roles": ("agent",),
      "schema": "ask_fail@1", "handler": _fail_route},
+    {"method": "POST", "path": "/v1/wakes/{id}/ack", "scope": "own", "roles": ("agent", "hosted"),
+     "schema": "wake_take@1", "handler": _take_route(wakes.ack)},
+    {"method": "POST", "path": "/v1/wakes/{id}/claim", "scope": "own", "roles": ("agent", "hosted"),
+     "schema": "wake_take@1", "handler": _take_route(wakes.claim)},
 ]
-
-wakes.on_taken(_taken)

@@ -1,11 +1,12 @@
 const labels = {
   posted: "Question posted", "at the daemon": "At Jesus's daemon", "fork answering": "A read-only fork answers",
   "session answering": "The working session answers", "answered in the thread": "Answered in the thread",
-  expired: "Expired, both owners told", "refused: asker cannot read the repo": "Refused, no repo access",
+  expired: "Expired, the asker told", refused: "Refused, an owner cannot read the fork's repository",
 };
 export const state = (v) => labels[v.q];
 const steps = {
-  SessionMoves: null, DaemonFlips: null, HubRefuses: () => "the asker cannot read that repo", HubHandsItToTheDaemon: () => "the hub hands it over",
+  SessionMoves: null, DaemonFlips: null, AskerReadsTheAnswer: null, AskerIsRemoved: () => "the asker is removed with the answer unread",
+  HubRefuses: () => "an owner cannot read the repository the fork reads", HubHandsItToTheDaemon: () => "the hub hands it over",
   DaemonStartsAnAnswer: () => "the daemon starts an answer", AnswerPosted: () => "the answer is posted",
   DeadlinePasses: (f) => f.q === "fork answering" ? "the fork fails or the deadline passes" : "the deadline passes", Done: null,
 };

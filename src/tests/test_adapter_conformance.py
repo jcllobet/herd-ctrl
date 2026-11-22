@@ -15,7 +15,8 @@ from tests.fake_hub import FakeHub, LocalDaemon
 ADAPTER = os.environ.get("PASTOR_ADAPTER", "claude-code")
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 FAKE_CLAUDE = """import json, os, sys
-with open(os.environ["FAKE_CLAUDE_LOG"], "a") as out:
+LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude.log")
+with open(LOG, "a") as out:
     out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": sys.stdin.read()}) + "\\n")
 print(json.dumps({"type": "result", "result": "ok"}))
 """
@@ -35,7 +36,7 @@ class ClaudeCodeDriver:
         with open(script, "w") as out:
             out.write(f"#!{sys.executable}\n{FAKE_CLAUDE}")
         os.chmod(script, 0o755)
-        self.env = {"PASTOR_CLAUDE_BIN": script, "FAKE_CLAUDE_LOG": self.log}
+        self.env = {"PASTOR_CLAUDE_BIN": script}
         pipe = os.path.join(folder, "pipe.jsonl")
         os.mkfifo(pipe)
         usage = ("limited", None, "stop_failure")

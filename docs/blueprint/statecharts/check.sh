@@ -28,6 +28,8 @@ run task Task-tokenonly.cfg view-task.mjs out-tokenonly NoWriteWithoutLiveClaim
 run task Task-nofollow.cfg view-task.mjs out-nofollow NoWriteOnceBoardEndsTheClaim
 run ask Ask-fork.cfg view-ask.mjs out-fork pass
 run ask Ask-session.cfg view-ask.mjs out-session NeverIntoTheWorkingTurn
+run ask Ask-named.cfg view-ask.mjs out-named NoAnswerWithoutRepoAccess
+run ask Ask-asagent.cfg view-ask.mjs out-asagent NeverIntoTheWorkingTurn
 run wake Wake-safe.cfg view-wake.mjs out-safe pass
 run wake Wake-nodedupe.cfg view-wake.mjs out-nodedupe AtMostOneClaim
 run network Network-delivery.cfg view-network.mjs out-delivery pass

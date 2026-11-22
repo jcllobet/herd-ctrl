@@ -12,7 +12,7 @@ from boardlink import Board
 
 from contract import SCHEMAS
 from contract.platform import fake_clock, new_id, now_ms
-from hub import delivery, network
+from hub import network
 from hub.board import follow_step
 from hub.db import MIGRATIONS, open_db, transaction
 from hub.registry import board_profile, register_agent
@@ -478,8 +478,7 @@ class NetworkTest(unittest.TestCase):
         with self.hub.stream(self.hub.owner_tokens["jesus"], timeout=1.0) as events:
             seen, _ = drain(events)
         self.assertEqual(sorted((e["type"], e["space"]) for e in seen),
-                         sorted([(kind, network.SPACE) for kind in known if kind in delivery.NETWORK_TALK]
-                                + [(kind, network.SPACE if kind.startswith("network.") else REPO) for kind in known]))
+                         sorted((kind, network.SPACE if kind.startswith("network.") else REPO) for kind in known))
 
     def test_only_the_frontend_joins_people_and_sets_their_access(self):
         self.bring_in_jan()

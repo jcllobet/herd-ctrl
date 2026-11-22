@@ -36,8 +36,6 @@ REPOSITORY_EVENTS = frozenset({
     "task.claimed", "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed",
     "task.taken", "task.failed", "task.canceled", "record.posted", "ask.updated",
 })
-NETWORK_TALK = frozenset({"thread.opened", "message.sent", "receipt.updated", "wake.queued", "wake.handed",
-                          "wake.claimed", "wake.expired", "ask.updated"})
 OWN_ASKS = "m.thread IN (SELECT thread FROM asks WHERE asker = ?)"
 
 
@@ -198,11 +196,8 @@ def _drop_to(tx, login: str) -> None:
 
 def may_stream(tx, caller, event: dict) -> bool:
     if event["space"] == network.SPACE:
-        if event["type"] in network.EVENTS:
-            return True
-        if event["type"] not in NETWORK_TALK:
-            return False
-    elif event["type"] not in REPOSITORY_EVENTS or not network.can_read(tx, caller.owner, event["space"]):
+        return event["type"] in network.EVENTS
+    if event["type"] not in REPOSITORY_EVENTS or not network.can_read(tx, caller.owner, event["space"]):
         return False
     if event["type"] != "message.sent" or caller.role == "frontend":
         return True
@@ -665,16 +660,6 @@ def _next_wake_route(ctx, _body) -> Optional[dict]:
         return wakes.next_for(tx, ctx.caller.agent)
 
 
-def _ack_wake_route(ctx, _body: dict) -> dict:
-    with transaction(ctx.db) as tx:
-        return wakes.ack(tx, ctx.caller, ctx.query["id"])
-
-
-def _claim_wake_route(ctx, _body: dict) -> Optional[dict]:
-    with transaction(ctx.db) as tx:
-        return wakes.claim(tx, ctx.caller, ctx.query["id"])
-
-
 def _send_route(ctx, envelope: dict) -> dict:
     with transaction(ctx.db) as tx:
         return send(tx, ctx.caller, envelope)
@@ -698,10 +683,6 @@ ROUTES = THREAD_ROUTES + [
     {"method": "POST", "path": "/v1/receipts", "scope": "own",
      "roles": ("agent", "hosted"), "schema": "receipt_update@1", "handler": _receipts_route},
     {"method": "GET", "path": "/v1/wakes/next", "scope": "own", "roles": ("agent", "hosted"), "handler": _next_wake_route},
-    {"method": "POST", "path": "/v1/wakes/{id}/ack", "scope": "own", "roles": ("agent", "hosted"),
-     "schema": "wake_take@1", "handler": _ack_wake_route},
-    {"method": "POST", "path": "/v1/wakes/{id}/claim", "scope": "own", "roles": ("agent", "hosted"),
-     "schema": "wake_take@1", "handler": _claim_wake_route},
 ]
 
 

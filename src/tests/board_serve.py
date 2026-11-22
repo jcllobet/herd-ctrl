@@ -58,19 +58,19 @@ class RealBoard:
         self.url = ""
         self.token_file = ""
         self.env = {}
-        self._folder = ""
+        self.folder = ""
         self._process = None
 
     def __enter__(self) -> "RealBoard":
         self.port = self.port or _unused_port()
-        self._folder = tempfile.mkdtemp(prefix="pastor-board-")
-        config = os.path.join(self._folder, "cfg")
+        self.folder = tempfile.mkdtemp(prefix="pastor-board-")
+        config = os.path.join(self.folder, "cfg")
         os.makedirs(config)
         self.url = "http://127.0.0.1:%d/api/board" % self.port
         self.env = {"XDG_CONFIG_HOME": config, "BOARD_URL": self.url}
         try:
             self._process = subprocess.Popen(
-                [self.cli, "serve", "--no-inspect", "--no-open", "--dir", os.path.join(self._folder, ".board"),
+                [self.cli, "serve", "--no-inspect", "--no-open", "--dir", os.path.join(self.folder, ".board"),
                  "--port", str(self.port)],
                 env={**os.environ, **self.env}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True)
@@ -116,8 +116,8 @@ class RealBoard:
             except subprocess.TimeoutExpired:
                 os.killpg(self._process.pid, 9)
                 self._process.wait()
-        if self._folder:
-            shutil.rmtree(self._folder, ignore_errors=True)
+        if self.folder:
+            shutil.rmtree(self.folder, ignore_errors=True)
 
 
 @contextmanager
