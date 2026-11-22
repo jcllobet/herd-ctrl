@@ -366,7 +366,7 @@ def _open_thread(ctx, body: dict) -> dict:
         raise PastorError("invalid_input", "$.mode: a chat thread has no decision", "Leave out mode, or use app discuss.")
     mode_set_by = "default" if "mode" not in body else ("owners" if ctx.caller.role == "owner" else "parties")
     with transaction(ctx.db) as tx:
-        thread = delivery.open_with(tx, ctx.caller, app=app, topic=body["topic"], names=body["with"])
+        thread = delivery.open_with(tx, ctx.caller, space=ctx.repo, app=app, topic=body["topic"], names=body["with"])
         decision = None if app == "chat" else open_decision(
             tx, thread=thread["id"], question=body["topic"], mode=body.get("mode", "peers"), mode_set_by=mode_set_by)
     return {"thread": {**thread, "decision": decision["id"] if decision else None}, "decision": decision}
@@ -377,6 +377,10 @@ def _decide(ctx, envelope: dict) -> Decision:
         return act(tx, ctx.caller, envelope)
 
 
+def _decision_space(tx, ctx, body: dict) -> str:
+    return _get(tx, body["decision"]).space
+
+
 def _owner(ctx, body: dict) -> dict:
     with transaction(ctx.db) as tx:
         return owner_choice(tx, owner=ctx.caller.owner, decision=body["decision"], choice=body["choice"],
@@ -384,8 +388,10 @@ def _owner(ctx, body: dict) -> dict:
 
 
 ROUTES = [
-    {"method": "POST", "path": "/v1/threads/open", "roles": ("agent", "owner"), "schema": "thread_open@1",
-     "handler": _open_thread},
-    {"method": "POST", "path": "/v1/decide", "roles": ("agent", "hosted"), "schema": "envelope@1", "handler": _decide},
-    {"method": "POST", "path": "/v1/owner", "roles": ("owner",), "schema": "owner_action@1", "handler": _owner},
+    {"method": "POST", "path": "/v1/threads/open", "scope": delivery.opening_space, "roles": ("agent", "owner"),
+     "schema": "thread_open@1", "handler": _open_thread},
+    {"method": "POST", "path": "/v1/decide", "scope": "own", "roles": ("agent", "hosted"), "schema": "envelope@1",
+     "handler": _decide},
+    {"method": "POST", "path": "/v1/owner", "scope": _decision_space, "roles": ("owner",), "schema": "owner_action@1",
+     "handler": _owner},
 ]

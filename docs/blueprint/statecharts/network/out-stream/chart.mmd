@@ -55,6 +55,11 @@ stateDiagram-v2
       s11 --> s12: Jan opens an event stream [when Jan is one of member with an agent, reads the repository, member, reads the repository]
       s12 --> s13: the stream sends a repository event [when Jan is none of member with an agent, reads the repository, member, reads the repository]
     }
+    --
+    state "Calls" as r3 {
+      s14: every agent call checked
+      [*] --> s14
+    }
   }
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
   class s0 bugPath
@@ -67,3 +72,4 @@ stateDiagram-v2
   class s12 bugPath
   class s13 breaks
   class s13 bugPath
+  class s14 bugPath

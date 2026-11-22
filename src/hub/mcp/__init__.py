@@ -4,8 +4,7 @@ import traceback
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from contract import SCHEMAS, parse
-from hub import delivery, registry
-from hub import board
+from hub import board, delivery, network, registry
 from hub.db import transaction
 from contract.platform import PastorError, log_event, new_id, now_ms
 
@@ -54,14 +53,16 @@ def _recipients(to) -> List[dict]:
     return out
 
 
-def _route(ctx, routes, path: str, body: dict) -> Any:
-    route = routes.get(("POST", path))
+def _route(ctx, routes, path: str, body: Optional[dict], method: str = "POST", **query: str) -> Any:
+    route = routes.get((method, path))
     if route is None:
         raise NotImplementedError(f"{path} is not built yet")
     if ctx.caller.role not in route.roles:
         raise PastorError("forbidden", f"a {ctx.caller.role} token cannot call {path}",
                           f"That tool needs a token with role {', '.join(sorted(route.roles))}.")
-    return route.handler(ctx, parse(route.schema, body) if route.schema else body)
+    body = parse(route.schema, body) if route.schema else body
+    ctx = ctx._replace(query=query)
+    return route.handler(ctx._replace(repo=network.admit(ctx, route.scope, body)), body)
 
 
 def _send(ctx, routes, args: dict) -> Any:
@@ -98,30 +99,28 @@ def _discuss(ctx, routes, args: dict) -> Any:
 
 def _task(ctx, routes, args: dict) -> Any:
     action, name, caller = args["action"], args.get("task"), ctx.caller
-    key = (ctx.db.path, caller.agent, name or "")
-    with transaction(ctx.db) as tx:
-        if action == "create":
-            return board.create(tx, caller, args.get("text") or "")
-        if name is None:
-            raise PastorError("invalid_input", f"$.task: {action} names a task", "Pass task, the id from task.ready.")
-        if action == "show":
-            return board.show(tx, caller, name)
-        if action == "records":
-            return {"records": board.records(tx, caller, name)}
-        if action in ("claim", "resume"):
-            held = (board.claim if action == "claim" else board.resume)(tx, caller, name)
-            with _claims_lock:
-                _claims[key] = held["claim"]
-            return {k: v for k, v in held.items() if k != "claim"}
+    if action == "create":
+        return _route(ctx, routes, "/v1/tasks", {"text": args.get("text") or ""})
+    if name is None:
+        raise PastorError("invalid_input", f"$.task: {action} names a task", "Pass task, the id from task.ready.")
+    if action in ("show", "records"):
+        return _route(ctx, routes, "/v1/tasks/{id}" + ("/records" if action == "records" else ""), None, "GET", id=name)
+    key = (ctx.db.path, caller.agent, name)
+    if action in ("claim", "resume"):
+        held = _route(ctx, routes, f"/v1/tasks/{{id}}/{action}", {}, id=name)
         with _claims_lock:
-            claim = _claims.get(key)
-        if claim is None:
-            raise PastorError("claim_lost", f"{caller.agent} holds no claim on task {name}",
-                              "Claim it first with pastor_task(action=\"claim\", task=...).")
-        if action == "renew":
-            return board.renew(tx, caller, name, claim)
-        answer = board.post_record(tx, caller, name, claim, args.get("record"),
-                                   args.get("text") if action == "complete" else None)
+            _claims[key] = held["claim"]
+        return {k: v for k, v in held.items() if k != "claim"}
+    with _claims_lock:
+        claim = _claims.get(key)
+    if claim is None:
+        raise PastorError("claim_lost", f"{caller.agent} holds no claim on task {name}",
+                          "Claim it first with pastor_task(action=\"claim\", task=...).")
+    if action == "renew":
+        return _route(ctx, routes, "/v1/tasks/{id}/renew", {"claim": claim}, id=name)
+    body = {"claim": claim, **({"record": args["record"]} if args.get("record") is not None else {}),
+            **({"result": args["text"]} if action == "complete" and args.get("text") else {})}
+    answer = _route(ctx, routes, "/v1/tasks/{id}/records", body, id=name)
     if answer["task"]["state"] == "completed":
         with _claims_lock:
             _claims.pop(key, None)
@@ -275,6 +274,7 @@ def _no_stream(ctx, request) -> None:
 
 
 ROUTES = [
-    {"method": "POST", "path": "/mcp", "roles": ("hosted", "agent"), "raw": True, "handler": handle_mcp},
-    {"method": "GET", "path": "/mcp", "roles": ("hosted", "agent"), "raw": True, "handler": _no_stream},
+    {"method": "POST", "path": "/mcp", "scope": "own",
+     "roles": ("hosted", "agent"), "raw": True, "handler": handle_mcp},
+    {"method": "GET", "path": "/mcp", "scope": "own", "roles": ("hosted", "agent"), "raw": True, "handler": _no_stream},
 ]

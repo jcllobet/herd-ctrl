@@ -388,7 +388,8 @@ def _member_removed(tx, login: str) -> None:
     rows = tx.execute(f"SELECT {COLUMNS} FROM tasks WHERE state IN (?, ?) AND controller IN "
                       "(SELECT id FROM agents WHERE owner = ?)", (*chart.RUNNING, login)).fetchall()
     for row in rows:
-        stop_by_hub(tx, row, "MEMBER_REMOVED", "member_removed")
+        if not network.can_read(tx, login, row["space"]):
+            stop_by_hub(tx, row, "MEMBER_REMOVED", "member_removed")
 
 
 def due(tx, where: str, args: tuple) -> list:
@@ -443,4 +444,4 @@ def records(tx, caller, task: str) -> List[dict]:
     return found
 
 
-network.on_removed(_member_removed)
+network.on_access_lost(_member_removed)

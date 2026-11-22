@@ -3666,6 +3666,34 @@
    "by": "phase 2 builder",
    "source": "DECISIONS.md, Phase 2",
    "reconsider_when": "Never"
+  },
+  {
+   "id": "D53",
+   "date": "2026-11-22",
+   "about": [
+    "m-identity",
+    "network"
+   ],
+   "question": "Where is repository access decided for a hub request?",
+   "decision": "In one gate in the hub's dispatcher: every route declares its scope (network, the agent token's own repository, or a function naming the repository the request or its resource concerns), and the gate refuses with 403 a person who is not a member, an agent or hosted token whose owner cannot read the repository it registered in or that names another repository, and a person who cannot read the repository the request concerns. A route without a scope stops the hub from starting. MCP tools go through the same routes",
+   "why": "Two verifiers in a row found routes that forgot their own access check; a per-route check depends on each author remembering it",
+   "by": "phase 1 fix 2",
+   "source": "DECISIONS.md, Phase 1 fix 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D54",
+   "date": "2026-11-22",
+   "about": [
+    "f-task-claim",
+    "network"
+   ],
+   "question": "What happens to a member's running tasks when they lose access to the repository?",
+   "decision": "They pause at once with member_removed and a hub-written record, and messages waiting for them there are dropped with the reason, as removal does for the whole network",
+   "why": "Waiting for the lease to lapse leaves an agent holding work in a repository its owner can no longer read; a new reason needs a table rebuild for the tasks CHECK",
+   "by": "phase 1 fix 2",
+   "source": "DECISIONS.md, Phase 1 fix 2",
+   "reconsider_when": "Handoff (phase 6) needs to tell lost access from removal"
   }
  ],
  "build_first": [

@@ -140,14 +140,17 @@ def index_thread(tx, *, space: str, app: str, topic: str, opened_by: str, board_
     return thread
 
 
-def open_with(tx, caller, *, app: str, topic: str, names: Sequence[str]) -> Thread:
-    space = caller.space
-    if space is None:
-        first = next((name for name in names if "/" in name), None)
-        if first is None:
-            raise PastorError("invalid_input", "$.with: an owner names at least one agent",
-                              "The thread goes in that agent's space.")
-        space = registry.card_of(tx, first)["space"]
+def opening_space(tx, ctx, body: dict) -> str:
+    if ctx.caller.space is not None:
+        return ctx.caller.space
+    first = next((name for name in body["with"] if "/" in name), None)
+    if first is None:
+        raise PastorError("invalid_input", "$.with: an owner names at least one agent",
+                          "The thread goes in that agent's space.")
+    return registry.card_of(tx, first)["space"]
+
+
+def open_with(tx, caller, *, space: str, app: str, topic: str, names: Sequence[str]) -> Thread:
     parties = [caller.agent] if caller.space else []
     for name in names:
         found = [name] if "/" in name else registry.live_sessions(tx, owner=name, space=space)
@@ -159,7 +162,7 @@ def open_with(tx, caller, *, app: str, topic: str, names: Sequence[str]) -> Thre
                           "Name a teammate's agent or owner.")
     known = {found.agent for found in registry.agents_in(tx, space)}
     for party in (party for party in parties if party in known):
-        reason = network.refusal(tx, [caller.owner, network.owner_of(party)], space)
+        reason = network.refusal(tx, [network.owner_of(party)], space)
         if reason:
             raise PastorError("forbidden", f"cannot open a thread with {party}: {reason}",
                               "Open it with someone who can read this repository, or ask an owner to fix access.")
@@ -203,20 +206,22 @@ def by_board_root(tx, root: str):
                       (root,)).fetchone()
 
 
+def _thread_space(tx, ctx, body: dict) -> str:
+    row = _thread_row(tx, body["thread"])
+    if ctx.caller.space not in (None, row["space"]):
+        raise _no_thread(body["thread"])
+    return row["space"]
+
+
 def _show(ctx, body: dict) -> dict:
     with transaction(ctx.db, write=False) as tx:
         row = _thread_row(tx, body["thread"])
-        if ctx.caller.space not in (None, row["space"]):
-            raise _no_thread(body["thread"])
-        reason = network.refusal(tx, [ctx.caller.owner], row["space"])
-        if reason:
-            raise PastorError("forbidden", f"cannot show {row['id']}: {reason}", "Ask an owner to fix access.")
         activity = _activity(tx, row["id"], row["space"])
         return {"thread": _view(tx, row, activity.decision), "decision": activity.decision,
                 "messages": activity.messages, "record": activity.record}
 
 
 ROUTES = [
-    {"method": "POST", "path": "/v1/threads/show", "roles": ("owner", "agent", "hosted", "frontend"),
-     "schema": "thread_show@1", "handler": _show},
+    {"method": "POST", "path": "/v1/threads/show", "scope": _thread_space,
+     "roles": ("owner", "agent", "hosted", "frontend"), "schema": "thread_show@1", "handler": _show},
 ]

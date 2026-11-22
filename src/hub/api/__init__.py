@@ -26,6 +26,7 @@ class Route(NamedTuple):
     method: str
     path: str
     roles: FrozenSet[str]
+    scope: Any
     schema: Optional[str]
     handler: Callable[..., Any]
     raw: bool
@@ -35,6 +36,7 @@ class Context(NamedTuple):
     db: Any
     caller: Any
     query: Dict[str, str]
+    repo: Optional[str] = None
 
 
 def _route(entry: dict, owner: str) -> Route:
@@ -42,12 +44,17 @@ def _route(entry: dict, owner: str) -> Route:
     unknown = set(entry) - set(Route._fields)
     if unknown:
         raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
-    route = Route(entry.get("method"), entry.get("path"), frozenset(entry.get("roles", ())), entry.get("schema"),
-                  entry.get("handler"), bool(entry.get("raw", False)))
+    route = Route(entry.get("method"), entry.get("path"), frozenset(entry.get("roles", ())), entry.get("scope"),
+                  entry.get("schema"), entry.get("handler"), bool(entry.get("raw", False)))
     if route.method not in ("GET", "POST") or not str(route.path).startswith("/"):
         raise ValueError(f"{where}: method must be GET or POST and path must start with /")
     if not route.roles or not route.roles <= ROLES:
         raise ValueError(f"{where}: roles must be a non-empty subset of {sorted(ROLES)}")
+    if route.scope not in (network.SPACE, network.OWN) and not callable(route.scope):
+        raise ValueError(f"{where}: scope must be {network.SPACE!r}, {network.OWN!r} for the agent token's repository, "
+                         "or a function (tx, ctx, body) naming the repository the request concerns")
+    if route.scope == network.OWN and not route.roles <= set(registry.AGENT_ROLES):
+        raise ValueError(f"{where}: scope {network.OWN!r} is for routes only agent and hosted tokens call")
     if route.schema is not None and route.schema not in SCHEMAS:
         raise ValueError(f"{where}: schema {route.schema} is not in contract/schemas")
     if not route.raw and (route.method == "POST") != (route.schema is not None):
@@ -195,11 +202,12 @@ class _Handler(BaseHTTPRequestHandler):
                               f"This route takes a token with role {', '.join(sorted(route.roles))}.")
         query = {key: values[-1] for key, values in parse_qs(urlsplit(self.path).query).items()}
         query.update(params)
+        body = parse(route.schema, self._read_json()) if route.schema and not route.raw else None
         ctx = Context(self.server.db, caller, query)
+        ctx = ctx._replace(repo=network.admit(ctx, route.scope, body))
         if route.raw:
             route.handler(ctx, self)
             return 200
-        body = parse(route.schema, self._read_json()) if route.schema else None
         self._send_json(200, route.handler(ctx, body))
         return 200
 
@@ -209,13 +217,9 @@ class _Handler(BaseHTTPRequestHandler):
             raise PastorError("unauthorized", "missing bearer token", "Send the header Authorization: Bearer <token>.")
         with transaction(self.server.db, write=False) as tx:
             caller = registry.authenticate(tx, token)
-            member = caller is not None and network.member_of(tx, caller.owner)
         if caller is None:
             raise PastorError("unauthorized", "unknown token", "Use a token from pastor serve "
                               "--bootstrap-owner-tokens or from POST /v1/agents/register.")
-        if not member:
-            raise PastorError("forbidden", f"{caller.owner} is not a member of this network",
-                              "Ask a member to invite you, then join with GitHub on herdctrl.")
         return caller
 
     def _read_json(self) -> Any:
@@ -251,13 +255,13 @@ def _bearer(headers) -> str:
     return token.strip() if scheme.lower() == "bearer" else ""
 
 
+def _stream_space(tx, ctx: Context, body: None) -> str:
+    named = ctx.query.get("space")
+    return registry.normalize_space(named) if named else ctx.caller.space or network.SPACE
+
+
 def _events(ctx: Context, request: _Handler) -> None:
-    space = ctx.query.get("space")
-    if ctx.caller.space is not None:
-        if space not in (None, ctx.caller.space):
-            raise PastorError("forbidden", f"{ctx.caller.agent} reads only space {ctx.caller.space}",
-                              "Leave out space, or name your own.")
-        space = ctx.caller.space
+    space = ctx.repo if ctx.query.get("space") or ctx.caller.space else None
     request.send_response(200)
     request.send_header("Content-Type", "text/event-stream")
     request.send_header("Cache-Control", "no-store")
@@ -267,7 +271,7 @@ def _events(ctx: Context, request: _Handler) -> None:
     server, token = request.server, _bearer(request.headers)
 
     def visible(tx, batch: List[dict]) -> Optional[List[dict]]:
-        if registry.authenticate(tx, token) != ctx.caller:
+        if registry.authenticate(tx, token) != ctx.caller or network.refused(tx, ctx.caller, ctx.repo):
             return None
         return [event for event in batch if delivery.may_stream(tx, ctx.caller, event)]
 
@@ -280,5 +284,6 @@ def _events(ctx: Context, request: _Handler) -> None:
 
 
 ROUTES = [
-    {"method": "GET", "path": "/v1/events", "roles": tuple(ROLES), "raw": True, "handler": _events},
+    {"method": "GET", "path": "/v1/events", "scope": _stream_space, "roles": tuple(ROLES), "raw": True,
+     "handler": _events},
 ]

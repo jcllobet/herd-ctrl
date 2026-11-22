@@ -236,6 +236,11 @@ def _register(ctx, body: dict) -> dict:
     return {"ok": True}
 
 
+def _agent_space(tx, ctx, body: dict) -> str:
+    return registry.card_of(tx, body["agent"])["space"]
+
+
 ROUTES = [
-    {"method": "POST", "path": "/v1/webhook", "roles": ("owner",), "schema": "webhook@1", "handler": _register},
+    {"method": "POST", "path": "/v1/webhook", "scope": _agent_space, "roles": ("owner",), "schema": "webhook@1",
+     "handler": _register},
 ]

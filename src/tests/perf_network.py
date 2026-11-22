@@ -160,12 +160,13 @@ def measure(rounds, ports, board):
     server = create_server(db, "127.0.0.1", free_ports(ports)[0])
     url = "http://127.0.0.1:%d" % server.server_address[1]
     threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
-    checked = delivery._refusal
+    checked, admit = delivery._refusal, network.admit
     timings = {"with": {"send": [], "inbox": []}, "without": {"send": [], "inbox": []}}
     try:
         for n in range(rounds * 2 + 20):
             mode = "with" if n % 2 == 0 else "without"
             delivery._refusal = checked if mode == "with" else (lambda *args: None)
+            network.admit = admit if mode == "with" else (lambda ctx, scope, body: ctx.caller.space or network.SPACE)
             envelope = {"id": f"perf-{n}", "from": SENDER, "act": "say", "text": f"message {n}",
                         "to": [{"kind": "agent", "id": RECIPIENT}]}
             began = time.perf_counter()
@@ -178,10 +179,10 @@ def measure(rounds, ports, board):
             if n >= 20:
                 timings[mode]["send"].append((sent - began) * 1000)
                 timings[mode]["inbox"].append((done - sent) * 1000)
-        delivery._refusal = checked
+        delivery._refusal, network.admit = checked, admit
         cpu, fanout = streamed_checks(db, url, sender, owners, min(rounds, 200))
     finally:
-        delivery._refusal = checked
+        delivery._refusal, network.admit = checked, admit
         server.shutdown()
         server.server_close()
     direct = check_only(db, 2000)
@@ -196,6 +197,9 @@ def measure(rounds, ports, board):
                                    for mode, samples in fanout.items()}}
     report["stream_added_p95_ms"] = round(report["stream_fanout_ms"]["with"]["p95"]
                                           - report["stream_fanout_ms"]["without"]["p95"], 3)
+    report["stream_added_gated"] = ("no: it is the sum of one check per open stream, run one after another on the "
+                                    "hub's one Python interpreter, so it grows with the number of streams; the gate "
+                                    "counts each stream's check, stream_check_cpu_ms_per_event")
     for mode, parts in timings.items():
         report[mode] = {name: {"p50": round(pct(samples, 50), 3), "p95": round(pct(samples, 95), 3)}
                         for name, samples in parts.items()}
@@ -208,9 +212,10 @@ def measure(rounds, ports, board):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Delivery with and without the membership and access check on "
-                                                 "the same hub, and the stream check with 20 open streams; each "
-                                                 "check must add under 5 ms p95.")
+    parser = argparse.ArgumentParser(description="Delivery with and without the access gate and the delivery check "
+                                                 "on the same hub, and the stream check with 20 open streams; each "
+                                                 "check must add under 5 ms p95. The 20-stream fan-out is reported, "
+                                                 "not gated: it adds up one check per stream.")
     parser.add_argument("--rounds", type=int, default=500)
     parser.add_argument("--ports", default="8810-8814", help="the range to take the Board's and the hub's ports from")
     args = parser.parse_args()

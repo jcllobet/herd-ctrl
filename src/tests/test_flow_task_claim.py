@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import unittest
@@ -10,9 +9,7 @@ from hub.db import transaction
 from hub.watcher import watch_tick
 from contract.platform import now_ms
 from tests.task_support import CHANNEL, JAN, JESUS, SPACE, TaskHubCase, record
-from tests.test_remote_mcp import Client
 
-SECRET = "KEY-ROTATION-SECRET-41"
 LATER = 10 ** 12
 
 
@@ -41,41 +38,6 @@ class ClaimTest(TaskHubCase):
         root = self.board.message(task["board_task"])
         self.assertEqual(root["task"]["state"], "claimed")
         self.assertEqual(root["labels"]["pastor.phase"], "working")
-
-    def test_a_claim_is_refused_when_the_owner_cannot_read_the_repository(self):
-        task = self.new_task()
-        self.ok("/v1/network/access", {"login": "jan", "repos": ["github.com/acme/other"]},
-                self.hub.frontend_tokens["jan"])
-        status, body = self.hub.post(f"/v1/tasks/{task['id']}/claim", {}, self.tokens[JAN])
-        self.assertEqual((status, body.get("error")), (403, "forbidden"))
-        self.assertIn("cannot read", body["message"])
-        self.assertEqual(self.get(f"/v1/tasks/{task['id']}", self.tokens[JESUS])["state"], "ready")
-
-    def test_a_member_who_cannot_read_the_repository_reads_no_task_thread_or_record_through_any_route(self):
-        task = self.new_task(f"Rotate the refunds key {SECRET}")["id"]
-        held = self.ok(f"/v1/tasks/{task}/claim", {}, self.tokens[JAN])
-        self.ok(f"/v1/tasks/{task}/records", {"claim": held["claim"], "record": record(task, 1, JAN, note=SECRET)},
-                self.tokens[JAN])
-        self.ok("/v1/send", {"id": "m-secret", "from": JESUS, "to": [{"kind": "agent", "id": JAN}], "act": "say",
-                             "text": SECRET, "thread": task}, self.tokens[JESUS])
-        self.ok("/v1/network/access", {"login": "jan", "repos": ["github.com/acme/other"]},
-                self.hub.frontend_tokens["jan"])
-        agent, owner, tools = self.tokens[JAN], self.hub.owner_tokens["jan"], Client(self.hub, self.tokens[JAN])
-        answers = {
-            "task": self.hub.get(f"/v1/tasks/{task}", agent), "owner task": self.hub.get(f"/v1/tasks/{task}", owner),
-            "records": self.hub.get(f"/v1/tasks/{task}/records", agent),
-            "check-in": self.hub.post(f"/v1/tasks/{task}/records",
-                                      {"claim": held["claim"], "record": record(task, 2, JAN)}, agent),
-            "status": tools.tool("pastor_status"),
-            "tool inbox": tools.tool("pastor_inbox"),
-            "inbox": self.hub.post("/v1/inbox", {"after_seq": 0, "thread": task}, agent),
-            "thread": self.hub.post("/v1/threads/show", {"thread": task}, agent),
-            "owner thread": self.hub.post("/v1/threads/show", {"thread": task}, owner),
-            "tool show": tools.tool("pastor_task", action="show", task=task),
-            "tool records": tools.tool("pastor_task", action="records", task=task),
-        }
-        for route, answer in answers.items():
-            self.assertNotIn(SECRET, json.dumps(answer), route)
 
     def test_a_task_added_on_board_by_another_client_is_followed_as_ready(self):
         follow_step(self.hub.db)

@@ -35,7 +35,6 @@ REASONS = ("busy", "no_session", "limited", "offline")
 WAITING = {"busy": "busy", "closed": "no_session", "limited": "limited", "offline": "offline"}
 Watcher = Callable[[Any, str, str, str], None]
 _watchers: List[Watcher] = []
-_register_rules: List[Callable[[Any, dict], None]] = []
 
 SIGNALS: Dict[str, Optional[presence.Event]] = {
     "session_start": "SESSION_START", "prompt": "PROMPT", "tool_start": "TOOL_START", "tool_end": "TOOL_END",
@@ -124,10 +123,6 @@ def revoke(tx, owner: str) -> List[str]:
                       (owner,)).fetchall()
     tx.execute("UPDATE agents SET revoked_ms = ? WHERE owner = ? AND revoked_ms IS NULL", (now_ms(), owner))
     return [row["id"] for row in rows if row["role"] in AGENT_ROLES]
-
-
-def register_rule(check: Callable[[Any, dict], None]) -> None:
-    _register_rules.append(check)
 
 
 def _agent_row(tx, agent: str):
@@ -221,26 +216,30 @@ def _register(ctx, card: dict) -> dict:
     if not re.fullmatch(re.escape(owner) + r"/[A-Za-z0-9][A-Za-z0-9._-]*(#[A-Za-z0-9._-]+)?", card["agent"]):
         raise PastorError("invalid_input", "$.agent: must be owner/harness#session or owner/name",
                           f"Use an id such as {owner}/codex#<session> or {owner}/grok.")
-    card = {**card, "space": normalize_space(card["space"])}
-    if not card["space"]:
-        raise PastorError("invalid_input", "$.space: empty once normalized", "Send the project's git remote.")
+    card = {**card, "space": ctx.repo}
     with transaction(ctx.db) as tx:
-        for check in _register_rules:
-            check(tx, card)
         token = register_agent(tx, card, "hosted" if card["kind"] == "hosted_agent" else "agent")
     return {**card, "token": token}
 
 
-def _presence(ctx, _body) -> List[dict]:
+def _card_space(tx, ctx, card: dict) -> str:
+    space = normalize_space(card["space"])
+    if not space:
+        raise PastorError("invalid_input", "$.space: empty once normalized", "Send the project's git remote.")
+    return space
+
+
+def _presence_space(tx, ctx, _body) -> str:
     space = normalize_space(ctx.query.get("space") or ctx.caller.space or "")
-    if ctx.caller.space is not None and space != ctx.caller.space:
-        raise PastorError("forbidden", f"{ctx.caller.agent} reads only space {ctx.caller.space}",
-                          "Leave out space, or name your own.")
     if not space:
         raise PastorError("invalid_input", "space: required", "Name the space, such as ?space=github.com/org/repo.")
+    return space
+
+
+def _presence(ctx, _body) -> List[dict]:
     with transaction(ctx.db, write=False) as tx:
         rows = tx.execute("SELECT id, owner, card, presence, seen_ms FROM agents WHERE space = ? AND role IN (?, ?) "
-                          "AND revoked_ms IS NULL ORDER BY id", (space, *AGENT_ROLES)).fetchall()
+                          "AND revoked_ms IS NULL ORDER BY id", (ctx.repo, *AGENT_ROLES)).fetchall()
     return [{"handle": row["id"], "owner": row["owner"], "harness": json.loads(row["card"]).get("harness"),
              "state": VIEW[row["presence"]], "last_seen_ms": row["seen_ms"]} for row in rows]
 
@@ -252,7 +251,10 @@ def _signal(ctx, body: dict) -> dict:
 
 
 ROUTES = [
-    {"method": "POST", "path": "/v1/agents/register", "roles": ("owner",), "schema": "agent_card@1", "handler": _register},
-    {"method": "POST", "path": "/v1/agents/signal", "roles": ("agent",), "schema": "signal@1", "handler": _signal},
-    {"method": "GET", "path": "/v1/presence", "roles": ("owner", "frontend", "agent", "hosted"), "handler": _presence},
+    {"method": "POST", "path": "/v1/agents/register", "scope": _card_space,
+     "roles": ("owner",), "schema": "agent_card@1", "handler": _register},
+    {"method": "POST", "path": "/v1/agents/signal", "scope": "own", "roles": ("agent",), "schema": "signal@1",
+     "handler": _signal},
+    {"method": "GET", "path": "/v1/presence", "scope": _presence_space,
+     "roles": ("owner", "frontend", "agent", "hosted"), "handler": _presence},
 ]

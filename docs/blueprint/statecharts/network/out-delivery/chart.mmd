@@ -48,4 +48,9 @@ stateDiagram-v2
       s11 --> s12: Jan opens an event stream [when Jan is none of invited, outside, removed]
       s12 --> s11: the hub ends Jan's stream [when Jan is one of invited, removed]
     }
+    --
+    state "Calls" as r3 {
+      s13: every agent call checked
+      [*] --> s13
+    }
   }

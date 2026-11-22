@@ -12,6 +12,7 @@ from hub import network
 from hub.db import MIGRATIONS, open_db, transaction
 from hub.registry import register_agent
 from tests.support import LiveHub
+from tests.test_remote_mcp import Client
 
 REPO = "github.com/acme/payments"
 OTHER = "github.com/acme/ledger"
@@ -32,6 +33,10 @@ def drain(events):
         return seen, True
     except OSError:
         return seen, False
+
+
+def both(path, body):
+    return {"owner": (path, body), "agent": (path, body)}
 
 
 class NetworkTest(unittest.TestCase):
@@ -214,12 +219,92 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual([m["id"] for m in self.inbox(jan)], [sent["message"]["id"]])
         self.assertEqual(self.network()["jan"]["state"], "member")
 
-    def test_an_agent_registers_only_in_a_repository_its_owner_can_read(self):
-        self.bring_in_jan(repos=[REPO])
-        status, body = self.hub.post("/v1/agents/register", {"agent": JAN, "owner": "jan", "space": OTHER,
-                                                             "kind": "local_harness"}, self.hub.owner_tokens["jan"])
-        self.assertEqual(status, 403)
-        self.assertIn(f"jan cannot read {OTHER}", body["message"])
+    def ledger_work(self):
+        self.bring_in_jan(repos=[REPO, OTHER])
+        jesus, jan = (self.hub.register(owner, f"{owner}/a#led", space=OTHER) for owner in ("jesus", "jan"))
+        self.hub.register("jan", "jan/grok", space=OTHER, kind="hosted_agent")
+        for token in (jesus, jan):
+            self.assertEqual(self.hub.post("/v1/agents/signal", {"signal": "session_start"}, token)[0], 200)
+        status, opened = self.hub.post("/v1/threads/open", {"app": "discuss", "topic": SECRET, "with": ["jan/a#led"]},
+                                       jesus)
+        self.assertEqual(status, 200, opened)
+        status, task = self.hub.post("/v1/tasks", {"text": SECRET}, jesus)
+        self.assertEqual(status, 200, task)
+        act = {"id": "01LEDGERACT", "from": "jan/a#led", "act": "share_context", "text": SECRET,
+               "thread": opened["thread"]["id"], "to": [{"kind": "thread", "id": opened["thread"]["id"]}]}
+        self.assertEqual(self.hub.post("/v1/decide", act, jan)[0], 200)
+        touch = {"file": "ledger/SECRET_FILE.py", "symbol": "settle", "kind": "signature", "base_hash": "b0"}
+        self.assertEqual(self.hub.post("/v1/touches", touch, jesus)[0], 200)
+        return jan, {"thread": opened["thread"]["id"], "decision": opened["decision"]["id"], "task": task["id"],
+                     "act": act, "touch": touch}
+
+    def test_no_route_serves_a_repository_to_a_member_who_lost_it_or_to_an_agent_registered_elsewhere(self):
+        jan_agent, work = self.ledger_work()
+        thread, task, claim = {"thread": work["thread"]}, f"/v1/tasks/{work['task']}", {"claim": "c"}
+        payments = self.hub.register("jan", JAN, space=REPO)
+        elsewhere = {"thread": self.hub.post("/v1/threads/show", thread, payments),
+                     "task": self.hub.get(task, payments), "claim": self.hub.post(f"{task}/claim", {}, payments)}
+        for name, (status, answer) in elsewhere.items():
+            self.assertIn(status, (403, 404), f"{name}: {answer}")
+            self.assertNotIn(SECRET, json.dumps(answer))
+        answer, failed = Client(self.hub, payments).tool("pastor_task", action="show", task=work["task"])
+        self.assertEqual((failed, answer.get("error")), (True, "forbidden"))
+        self.assertEqual(self.access("jan", [REPO])[0], 200)
+        led, chat = f"?space={OTHER}", {"app": "chat", "topic": "t", "with": ["jesus/a#led"]}
+        send = {"id": "m-led", "from": "jan/a#led", "act": "say", "text": "t",
+                "to": [{"kind": "agent", "id": "jesus/a#led"}]}
+        requests = {
+            ("GET", "/v1/events"): {"owner": (f"/v1/events{led}", None), "agent": ("/v1/events", None)},
+            ("POST", "/mcp"): {"agent": ("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})},
+            ("GET", "/mcp"): {"agent": ("/mcp", None)},
+            ("POST", "/v1/agents/register"): {"owner": ("/v1/agents/register", {
+                "agent": "jan/a#new", "owner": "jan", "space": OTHER, "kind": "local_harness"})},
+            ("POST", "/v1/agents/signal"): {"agent": ("/v1/agents/signal", {"signal": "prompt"})},
+            ("GET", "/v1/presence"): {"owner": (f"/v1/presence{led}", None), "agent": ("/v1/presence", None)},
+            ("POST", "/v1/threads/show"): both("/v1/threads/show", thread),
+            ("POST", "/v1/threads/open"): both("/v1/threads/open", chat),
+            ("POST", "/v1/send"): {"agent": ("/v1/send", send)},
+            ("POST", "/v1/inbox"): {"agent": ("/v1/inbox", {"after_seq": 0})},
+            ("POST", "/v1/receipts"): {"agent": ("/v1/receipts", {"message": "m-led", "state": "read"})},
+            ("POST", "/v1/decide"): {"agent": ("/v1/decide", work["act"])},
+            ("POST", "/v1/owner"): {"owner": ("/v1/owner", {"decision": work["decision"], "choice": "mode",
+                                                           "value": "debate"})},
+            ("POST", "/v1/tasks"): {"owner": ("/v1/tasks", {"text": "t", "space": OTHER}),
+                                    "agent": ("/v1/tasks", {"text": "t"})},
+            ("GET", "/v1/tasks/{id}"): both(task, None),
+            ("GET", "/v1/tasks/{id}/records"): both(f"{task}/records", None),
+            ("POST", "/v1/tasks/{id}/claim"): {"agent": (f"{task}/claim", {})},
+            ("POST", "/v1/tasks/{id}/renew"): {"agent": (f"{task}/renew", claim)},
+            ("POST", "/v1/tasks/{id}/records"): {"agent": (f"{task}/records", claim)},
+            ("POST", "/v1/tasks/{id}/pause"): {"agent": (f"{task}/pause", {**claim, "reason": "stopped",
+                                                                           "record_seq": 1})},
+            ("POST", "/v1/tasks/{id}/resume"): {"agent": (f"{task}/resume", {})},
+            ("POST", "/v1/tasks/{id}/ask"): {"agent": (f"{task}/ask", {**claim, "question": "q"})},
+            ("POST", "/v1/tasks/{id}/answer"): {"owner": (f"{task}/answer", {"text": "t"})},
+            ("POST", "/v1/touches"): {"agent": ("/v1/touches", work["touch"])},
+            ("POST", "/v1/hold"): {"agent": ("/v1/hold", {})},
+            ("POST", "/v1/webhook"): {"owner": ("/v1/webhook", {"agent": "jan/grok", "url": "https://example.com/w",
+                                                               "secret": "s" * 32})},
+            ("GET", "/v1/network"): {"agent": ("/v1/network", None)},
+        }
+        routes = self.hub.server.routes
+        self.assertEqual(sorted(requests), sorted(key for key, route in routes.items() if "agent" in route.roles
+                                                  or ("owner" in route.roles and route.scope != network.SPACE)))
+        tokens = {"owner": self.hub.owner_tokens["jan"], "agent": jan_agent}
+        for key, calls in requests.items():
+            for role, (path, body) in calls.items():
+                with self.subTest(route=key, token=role):
+                    status, answer = (self.hub.get(path, tokens[role]) if body is None
+                                      else self.hub.post(path, body, tokens[role]))
+                    self.assertEqual(status, 403, answer)
+                    self.assertNotIn(SECRET, json.dumps(answer))
+
+    def test_losing_access_to_a_repository_pauses_the_members_running_tasks_there(self):
+        jan_agent, work = self.ledger_work()
+        self.assertEqual(self.hub.post(f"/v1/tasks/{work['task']}/claim", {}, jan_agent)[0], 200)
+        self.assertEqual(self.access("jan", [REPO])[0], 200)
+        status, task = self.hub.get(f"/v1/tasks/{work['task']}", self.hub.owner_tokens["jesus"])
+        self.assertEqual((status, task["state"], task["paused"]["reason"]), (200, "paused", "member_removed"))
 
     def test_a_message_about_a_repository_the_recipient_cannot_read_is_refused_with_the_reason(self):
         self.bring_in_jan(repos=[REPO])
@@ -235,7 +320,6 @@ class NetworkTest(unittest.TestCase):
         status, sent = self.send(jesus, JESUS, JAN)
         self.assertEqual(status, 200, sent)
         self.access("jan", [OTHER])
-        self.assertEqual(self.inbox(jan), [])
         self.assertEqual(self.receipt(sent["message"]["id"], JAN), "dropped")
         notices = [m["framed"] for m in self.inbox(jesus)]
         self.assertTrue(any(f"jan cannot read {REPO}" in text for text in notices), notices)
@@ -266,7 +350,8 @@ class NetworkTest(unittest.TestCase):
             status, body = self.hub.post("/v1/tasks", {"text": SECRET}, jesus)
             self.assertEqual(status, 200, body)
             self.hub.register("jesus", "jesus/claude-code#l1", space=OTHER)
-            (all_seen, _), (payments_seen, _) = drain(everything), drain(payments)
+            (all_seen, _), (payments_seen, ended) = drain(everything), drain(payments)
+        self.assertTrue(ended, "the stream about the repository jan lost is still open")
         after = [e for e in all_seen if e["id"] > next(e["id"] for e in all_seen if e["type"] == "network.access"
                                                          and e["data"]["repos"] == [OTHER])]
         self.assertEqual([(e["type"], e["space"]) for e in after], [("agent.joined", OTHER)])

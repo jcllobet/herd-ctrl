@@ -29,7 +29,8 @@ def raises(error):
 
 
 def post_route(path, handler, roles=("owner", "agent", "hosted", "frontend")):
-    return {"method": "POST", "path": path, "roles": roles, "schema": "signal@1", "handler": handler}
+    return {"method": "POST", "path": path, "scope": "network", "roles": roles, "schema": "signal@1",
+            "handler": handler}
 
 
 TEST_ROUTES = [post_route("/t/echo", echo, roles=("agent",)),
@@ -127,6 +128,9 @@ class RouteTableTest(unittest.TestCase):
             "an unknown schema": [{**good, "schema": "nothing@1"}],
             "a JSON POST without a schema": [{**good, "schema": None}],
             "an unknown key": [{**good, "auth": False}],
+            "no scope": [{key: value for key, value in good.items() if key != "scope"}],
+            "an unknown scope": [{**good, "scope": "everything"}],
+            "an owner route scoped to the agent token's repository": [{**good, "scope": "own"}],
         }
         for case, entries in bad.items():
             with self.subTest(case=case), self.assertRaises(ValueError):

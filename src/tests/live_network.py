@@ -215,6 +215,46 @@ def delivered(stack: Stack, sender: Session, recipient: Session, label: str, ste
     steps.check(f"{label}: the receipt moves to delivered", bool(ok), f"states {stack.receipt_states(message)}")
 
 
+def ledger_setup(stack: Stack, steps: Steps, jan_owner: str) -> Optional[tuple]:
+    jesus_led = stack.agent_token(stack.jesus_token, "jesus/a#led", LEDGER)
+    jan_led = stack.agent_token(jan_owner, "jan/a#led", LEDGER)
+    for token in (jesus_led, jan_led):
+        stack.api("/v1/agents/signal", {"signal": "session_start"}, token)
+    status, opened = stack.api("/v1/threads/open", {"app": "discuss", "topic": "LEDGER-DECISION-SECRET",
+                                                    "with": ["jan/a#led"]}, jesus_led)
+    act = {"id": f"01LEDGERACT{os.getpid():015d}", "from": "jan/a#led", "act": "share_context",
+           "text": "ledger context", "thread": (opened.get("thread") or {}).get("id", ""),
+           "to": [{"kind": "thread", "id": (opened.get("thread") or {}).get("id", "")}]}
+    acted, _ = stack.api("/v1/decide", act, jan_led)
+    touched, _ = stack.api("/v1/touches", {"file": "ledger/SECRET_FILE.py", "symbol": "settle", "kind": "signature",
+                                           "base_hash": "b0"}, jesus_led)
+    if not steps.check("ledger setup: a discuss thread, a share_context act and a touch in ledger",
+                       (status, acted, touched) == (200, 200, 200), f"open {status}, act {acted}, touch {touched}"):
+        return None
+    return jan_led, opened["decision"]["id"], act
+
+
+def ledger_refused(stack: Stack, steps: Steps, jan_owner: str, jan_led: str, decision: str, act: dict) -> None:
+    status, body = stack.api("/v1/owner", {"decision": decision, "choice": "mode", "value": "debate"}, jan_owner)
+    steps.check("D1: jan, who lost ledger, cannot act on or read a ledger decision through /v1/owner",
+                status == 403 and "LEDGER-DECISION-SECRET" not in json.dumps(body), f"status {status}, {body}")
+    status, body = stack.api("/v1/decide", act, jan_led)
+    steps.check("D2: replaying an act already seen returns no decision to jan's ledger agent",
+                status == 403 and "LEDGER-DECISION-SECRET" not in json.dumps(body), f"status {status}, {body}")
+    status, body = stack.api("/v1/hold", {}, jan_led)
+    steps.check("D3: /v1/hold refuses jan's ledger agent", status == 403 and "SECRET_FILE" not in json.dumps(body),
+                f"status {status}, {body}")
+    status, body = stack.api("/v1/touches", {"file": "ledger/SECRET_FILE.py", "symbol": "settle", "kind": "signature",
+                                             "base_hash": "b0"}, jan_led)
+    steps.check("D3: /v1/touches refuses jan's ledger agent and opens no conflict", status == 403,
+                f"status {status}, {body}")
+    for name, path, token in (("owner token with ?space=", f"/v1/presence?space={LEDGER}", jan_owner),
+                              ("ledger agent token", "/v1/presence", jan_led)):
+        status, body = stack.api(path, token=token)
+        steps.check(f"D4: /v1/presence refuses jan's {name}", status == 403 and "jesus/a#led" not in json.dumps(body),
+                    f"status {status}, {body}")
+
+
 def run(stack: Stack, steps: Steps) -> None:
     jesus, jan = stack.jesus, stack.jan
     jesus.start()
@@ -294,27 +334,30 @@ def run(stack: Stack, steps: Steps) -> None:
     steps.check("eve's token (minted outside the network) is refused", status == 403,
                 f"status {status}, {body.get('message')}")
 
+    jan_owner = json.load(open(jan.token_file))["jan"]["owner"]
+    ledger_work = ledger_setup(stack, steps, jan_owner)
     status, _ = stack.api("/v1/network/access", {"login": "jan", "repos": [PAYMENTS]}, stack.herdctrl)
+    if ledger_work:
+        ledger_refused(stack, steps, jan_owner, *ledger_work)
     status, body = jesus.sessions["ledger"].send(jan.sessions["ledger"].agent)
     steps.check("jan lost read access to ledger: a message about it is refused with a reason the sender sees",
                 status == 403 and f"jan cannot read {LEDGER}" in str(body.get("message")),
                 f"status {status}, {body.get('message')}")
 
-    jan_owner = json.load(open(jan.token_file))["jan"]["owner"]
-    everything, ledger = Watch(stack.hub, jan_owner), Watch(stack.hub, jan_owner, LEDGER)
+    everything = Watch(stack.hub, jan_owner)
+    refused, _ = stack.api(f"/v1/events?space={LEDGER}", token=jan_owner)
     poster = stack.agent_token(stack.jesus_token, "jesus/live#ledger", LEDGER)
     status, _ = stack.api("/v1/tasks", {"text": LEDGER_SECRET}, poster)
     stack.agent_token(stack.jesus_token, "jesus/live#payments", PAYMENTS)
     seen = wait_until(lambda: any(e["data"].get("agent") == "jesus/live#payments" for e in everything.events), 5)
     time.sleep(0.5)
-    spaces = sorted({e["space"] for e in everything.events + ledger.events})
-    steps.check("jan, who reads only payments, sees none of ledger's events, with or without ?space=",
-                status == 200 and bool(seen) and LEDGER not in spaces and LEDGER_SECRET not in everything.text()
-                and LEDGER_SECRET not in ledger.text() and herdctrl_saw(stack, LEDGER_SECRET),
-                f"task status {status}, spaces jan saw {spaces}, ledger stream events {len(ledger.events)}, "
-                f"secret seen by jan {LEDGER_SECRET in everything.text() + ledger.text()}")
+    spaces = sorted({e["space"] for e in everything.events})
+    steps.check("jan, who reads only payments, sees none of ledger's events, and a ?space=ledger stream is refused",
+                status == 200 and refused == 403 and bool(seen) and LEDGER not in spaces
+                and LEDGER_SECRET not in everything.text() and herdctrl_saw(stack, LEDGER_SECRET),
+                f"task status {status}, ledger stream status {refused}, spaces jan saw {spaces}, "
+                f"secret seen by jan {LEDGER_SECRET in everything.text()}")
     everything.close()
-    ledger.close()
 
 
 def main() -> int:

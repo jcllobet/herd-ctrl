@@ -1,6 +1,6 @@
 import json
 import re
-from typing import Callable, Iterable, List, Optional
+from typing import Any, Callable, Iterable, List, Optional
 
 from contract.platform import OWNER_NAME, PastorError, log_event, now_ms
 from hub import registry
@@ -10,11 +10,12 @@ from hub.network import members as chart
 
 SPACE = "network"
 EVENTS = frozenset({"network.invited", "network.joined", "network.removed", "network.access"})
+OWN = "own"
 HUB = "hub"
 EVERY = "*"
 INVITE_MS = 7 * 24 * 60 * 60 * 1000
-Removed = Callable[[object, str], None]
-_on_removed: List[Removed] = []
+AccessLost = Callable[[object, str], None]
+_on_access_lost: List[AccessLost] = []
 
 
 def channel_of(space: str) -> str:
@@ -87,6 +88,28 @@ def refusal(tx, logins: Iterable[str], repo: str, sent_ms: Optional[int] = None)
     return None
 
 
+def refused(tx, caller, repo: str = SPACE) -> Optional[str]:
+    if caller.space not in (None, repo) and repo != SPACE:
+        return f"{caller.agent} works only in {caller.space}, the repository it registered in"
+    for space in dict.fromkeys((SPACE, caller.space or repo)):
+        reason = refusal(tx, [caller.owner], space)
+        if reason:
+            return reason
+    return None
+
+
+def admit(ctx, scope, body: Any) -> str:
+    with transaction(ctx.db, write=False) as tx:
+        reason = refused(tx, ctx.caller)
+        if reason is None:
+            repo = SPACE if scope == SPACE else ctx.caller.space if scope == OWN else scope(tx, ctx, body)
+            reason = refused(tx, ctx.caller, repo)
+    if reason:
+        raise PastorError("forbidden", f"{ctx.caller.agent} is refused: {reason}",
+                          "Members call the hub only about repositories they can read on GitHub.")
+    return repo
+
+
 def found(tx, login: str) -> None:
     if state_of(tx, login) == chart.INITIAL:
         _move(tx, login, "FOUND", HUB)
@@ -123,7 +146,7 @@ def remove(tx, by: str, login: str) -> dict:
     state = _move(tx, login, "REMOVE", by)
     agents = registry.revoke(tx, login)
     tx.execute("DELETE FROM member_repos WHERE login = ?", (login,))
-    for watcher in _on_removed:
+    for watcher in _on_access_lost:
         watcher(tx, login)
     append(tx, space=SPACE, type="network.removed", actor=by,
            data={"login": login, "state": state, "by": by, "agents": agents})
@@ -139,12 +162,14 @@ def set_repos(tx, login: str, repos: Iterable[str], actor: str) -> dict:
     wanted = sorted({repo if repo == EVERY else registry.normalize_space(repo) for repo in repos} - {""})
     tx.execute("DELETE FROM member_repos WHERE login = ?", (login,))
     tx.executemany("INSERT INTO member_repos(login, repo) VALUES (?, ?)", [(login, repo) for repo in wanted])
+    for watcher in _on_access_lost:
+        watcher(tx, login)
     append(tx, space=SPACE, type="network.access", actor=actor, data={"login": login, "repos": wanted})
     return {"login": login, "repos": wanted}
 
 
-def on_removed(watcher: Removed) -> None:
-    _on_removed.append(watcher)
+def on_access_lost(watcher: AccessLost) -> None:
+    _on_access_lost.append(watcher)
 
 
 def listing(tx) -> List[dict]:
@@ -159,13 +184,6 @@ def listing(tx) -> List[dict]:
     return [{"login": row["login"], "state": row["state"], "agents": agents.get(row["login"], []),
              "repos": repos.get(row["login"], [])}
             for row in tx.execute("SELECT login, state FROM members ORDER BY login")]
-
-
-def _check_register(tx, card: dict) -> None:
-    reason = refusal(tx, [card["owner"]], card["space"])
-    if reason:
-        raise PastorError("forbidden", f"cannot register {card['agent']}: {reason}",
-                          "Register agents only in repositories you can read on GitHub.")
 
 
 def _invite_route(ctx, body: dict) -> dict:
@@ -194,16 +212,14 @@ def _network_route(ctx, _body) -> List[dict]:
 
 
 ROUTES = [
-    {"method": "POST", "path": "/v1/network/invite", "roles": ("owner",), "schema": "network_login@1",
+    {"method": "POST", "path": "/v1/network/invite", "scope": SPACE, "roles": ("owner",), "schema": "network_login@1",
      "handler": _invite_route},
-    {"method": "POST", "path": "/v1/network/remove", "roles": ("owner",), "schema": "network_login@1",
+    {"method": "POST", "path": "/v1/network/remove", "scope": SPACE, "roles": ("owner",), "schema": "network_login@1",
      "handler": _remove_route},
-    {"method": "POST", "path": "/v1/network/join", "roles": ("frontend",), "schema": "network_login@1",
+    {"method": "POST", "path": "/v1/network/join", "scope": SPACE, "roles": ("frontend",), "schema": "network_login@1",
      "handler": _join_route},
-    {"method": "POST", "path": "/v1/network/access", "roles": ("frontend",), "schema": "network_access@1",
-     "handler": _access_route},
-    {"method": "GET", "path": "/v1/network", "roles": ("owner", "frontend", "agent", "hosted"),
+    {"method": "POST", "path": "/v1/network/access", "scope": SPACE,
+     "roles": ("frontend",), "schema": "network_access@1", "handler": _access_route},
+    {"method": "GET", "path": "/v1/network", "scope": SPACE, "roles": ("owner", "frontend", "agent", "hosted"),
      "handler": _network_route},
 ]
-
-registry.register_rule(_check_register)

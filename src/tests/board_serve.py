@@ -16,7 +16,6 @@ from typing import Dict, Iterable, Iterator, List, Optional, Union
 from tests.fake_board import FakeBoard
 
 REPO = Path(__file__).resolve().parents[2]
-PORTS = range(8810, 8815)
 SKIP_MESSAGE = ("the Board CLI was not found, so the real-board contract cases are skipped. Install it with "
                 "`npm install @vercel/board@0.54.0 --ignore-scripts` in a folder of your choice, then set "
                 "PASTOR_BOARD_CLI to its node_modules/.bin/board")
@@ -43,6 +42,12 @@ def _free(port: int) -> bool:
     return True
 
 
+def _unused_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 class RealBoard:
     def __init__(self, port: Optional[int] = None, cli: Optional[str] = None, start_timeout_s: float = 30.0):
         self.cli = cli or board_cli()
@@ -57,9 +62,7 @@ class RealBoard:
         self._process = None
 
     def __enter__(self) -> "RealBoard":
-        self.port = self.port or next((p for p in PORTS if _free(p)), None)
-        if self.port is None:
-            raise RuntimeError("no free port in 8810-8814 for board serve")
+        self.port = self.port or _unused_port()
         self._folder = tempfile.mkdtemp(prefix="pastor-board-")
         config = os.path.join(self._folder, "cfg")
         os.makedirs(config)

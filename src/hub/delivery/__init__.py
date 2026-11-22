@@ -7,7 +7,7 @@ from hub.db import transaction
 from hub.delivery import receipts as chart
 from hub.delivery import threads
 from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, index_thread, join, open_thread,
-                                  open_with, participants, thread_view)
+                                  open_with, opening_space, participants, thread_view)
 from hub.events import append
 from contract.platform import PastorError, log_event, new_id, now_ms
 
@@ -176,8 +176,10 @@ def _drop(tx, held: Held, reason: str, actor: str) -> None:
 def _drop_to(tx, login: str) -> None:
     rows = tx.execute(HELD.format(extra="") + "WHERE r.state = ? AND (r.recipient = ? OR r.recipient IN "
                       "(SELECT id FROM agents WHERE owner = ?))", (SENT, login, login)).fetchall()
-    for row in rows:
-        _drop(tx, _held(row), f"{login} was removed from the network", HUB)
+    for held in map(_held, rows):
+        reason = _refusal(tx, held.sender, held.recipient, held.space)
+        if reason:
+            _drop(tx, held, reason, HUB)
 
 
 def may_stream(tx, caller, event: dict) -> bool:
@@ -619,13 +621,14 @@ def _receipts_route(ctx, body: dict) -> dict:
 
 
 ROUTES = THREAD_ROUTES + [
-    {"method": "POST", "path": "/v1/send", "roles": ("agent", "hosted"), "schema": "envelope@1", "handler": _send_route},
-    {"method": "POST", "path": "/v1/inbox", "roles": ("agent", "hosted"), "schema": "inbox_request@1",
+    {"method": "POST", "path": "/v1/send", "scope": "own",
+     "roles": ("agent", "hosted"), "schema": "envelope@1", "handler": _send_route},
+    {"method": "POST", "path": "/v1/inbox", "scope": "own", "roles": ("agent", "hosted"), "schema": "inbox_request@1",
      "handler": _inbox_route},
-    {"method": "POST", "path": "/v1/receipts", "roles": ("agent", "hosted"), "schema": "receipt_update@1",
-     "handler": _receipts_route},
+    {"method": "POST", "path": "/v1/receipts", "scope": "own",
+     "roles": ("agent", "hosted"), "schema": "receipt_update@1", "handler": _receipts_route},
 ]
 
 
 registry.on_presence(_restate)
-network.on_removed(_drop_to)
+network.on_access_lost(_drop_to)

@@ -219,6 +219,8 @@ def _hold_route(ctx, body: dict) -> dict:
 
 
 ROUTES = [
-    {"method": "POST", "path": "/v1/touches", "roles": ("agent",), "schema": "touch@1", "handler": _touch_route},
-    {"method": "POST", "path": "/v1/hold", "roles": ("agent",), "schema": "hold_request@1", "handler": _hold_route},
+    {"method": "POST", "path": "/v1/touches", "scope": "own",
+     "roles": ("agent",), "schema": "touch@1", "handler": _touch_route},
+    {"method": "POST", "path": "/v1/hold", "scope": "own",
+     "roles": ("agent",), "schema": "hold_request@1", "handler": _hold_route},
 ]

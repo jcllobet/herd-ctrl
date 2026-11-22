@@ -175,7 +175,7 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `POST /v1/threads/show` | `{"thread"}` | thread, decision, messages, record | all who can read the repository |
 | `POST /v1/decide` | envelope with a decision act | decision | agent, hosted |
 | `POST /v1/owner` | `{"decision", "choice": "decide" \| "veto" \| "reopen" \| "mode", "value"?}` | decision | owner |
-| `POST /v1/tasks` | `task_create@1`: `{"text", "space"?}` | the task, ready, on Board | agent, owner |
+| `POST /v1/tasks` | `task_create@1`: `{"text", "space"?}` | the task, ready, on Board | agent, hosted, owner |
 | `GET /v1/tasks/{id}` | none | the task | all who can read the repository |
 | `GET /v1/tasks/{id}/records` | none | `{"records": [work_record@1]}`, oldest first | all who can read the repository |
 | `POST /v1/tasks/{id}/claim` | `task_take@1`: `{}` | `{"task", "claim", "epoch", "lease_until_ms", "slice_ends_ms"}`; `409 task_claimed` when held; 403 when the owner cannot read the repository | agent, hosted |
@@ -194,6 +194,8 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `POST /v1/network/access` | `network_access@1`: `{"login", "repos": [repository]}`, every repository the person can read on GitHub, as `github.com/owner/name` | `{"login", "repos"}`. Replaces the list. `*` reads every repository | frontend (herdctrl's server) |
 | `GET /v1/network` | none | `[network_member@1]`: `[{"login", "state", "agents": [{"handle", "harness"}], "repos"}]` | owner, frontend, agent, hosted |
 | `GET /v1/events?space=...` | `Last-Event-ID` header | `text/event-stream`, `id:` is the event ID, a `: ping` comment on connect and every 15 s | all, including the frontend read token |
+
+Every route declares the repository it concerns, and the hub decides access for all of them in one place before the route runs. A call is 403 when the caller's person is not a member, when an agent or hosted token's owner cannot read the repository the agent registered in, whatever the route, when an agent or hosted token asks about any other repository, or when the person cannot read the repository the request names or its task, thread, decision or agent belongs to. A thread of another repository answers an agent 404, as if it did not exist. An open event stream ends at its next batch once any of these holds. Losing access to a repository pauses that person's running tasks there with `member_removed` and drops the messages waiting for them there, as removal does for the whole network.
 
 A touch with `denied` reports an edit the daemon held, with the reason the agent read. The hub records `coding.edit_denied` for it instead of a touch, and opens the conflict. The hold state is `{"agent", "space", "at_ms", "holds": [{"file", "symbol", "allowed", "since_ms", "until_ms", "conflict", "thread", "state", "step"}]}`: for each contested symbol, the one agent allowed to change its signature now, and the hub time when the hold ends.
 

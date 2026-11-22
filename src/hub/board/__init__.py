@@ -4,7 +4,7 @@ from typing import Optional
 
 import boardlink
 from contract.platform import PastorError, log_event
-from hub import delivery, network
+from hub import delivery, network, registry
 from hub.board import tasks
 from hub.board.tasks import (RENEW_BEFORE_MS, claim, create, due, end_slice, held_by, keep_board_claim, lapse, park,
                              post_record, records, renew, resume, show)
@@ -66,6 +66,17 @@ def _task(ctx) -> str:
     return ctx.query["id"]
 
 
+def _task_space(tx, ctx, body) -> str:
+    row = tx.execute("SELECT space FROM tasks WHERE id = ?", (_task(ctx),)).fetchone()
+    if row is None:
+        raise PastorError("not_found", f"no task {_task(ctx)}", "Use a task id from GET /v1/tasks/{id} or task.ready.")
+    return row["space"]
+
+
+def _new_task_space(tx, ctx, body: dict) -> str:
+    return registry.normalize_space(body["space"]) if body.get("space") else ctx.caller.space or network.SPACE
+
+
 def _in_transaction(fn):
     def handler(ctx, body: Optional[dict] = None):
         with transaction(ctx.db) as tx:
@@ -74,25 +85,34 @@ def _in_transaction(fn):
 
 
 ROUTES = [
-    {"method": "POST", "path": "/v1/tasks", "roles": ("agent", "owner"), "schema": "task_create@1",
-     "handler": _in_transaction(lambda tx, ctx, body: tasks.create(tx, ctx.caller, body["text"], body.get("space")))},
-    {"method": "GET", "path": "/v1/tasks/{id}", "roles": ("owner", "agent", "hosted", "frontend"),
+    {"method": "POST", "path": "/v1/tasks", "scope": _new_task_space, "roles": ("agent", "hosted", "owner"),
+     "schema": "task_create@1",
+     "handler": _in_transaction(lambda tx, ctx, body: tasks.create(tx, ctx.caller, body["text"], ctx.repo))},
+    {"method": "GET", "path": "/v1/tasks/{id}", "scope": _task_space, "roles": ("owner", "agent", "hosted", "frontend"),
      "handler": _in_transaction(lambda tx, ctx, body: tasks.show(tx, ctx.caller, _task(ctx)))},
-    {"method": "GET", "path": "/v1/tasks/{id}/records", "roles": ("owner", "agent", "hosted", "frontend"),
+    {"method": "GET", "path": "/v1/tasks/{id}/records", "scope": _task_space,
+     "roles": ("owner", "agent", "hosted", "frontend"),
      "handler": _in_transaction(lambda tx, ctx, body: {"records": tasks.records(tx, ctx.caller, _task(ctx))})},
-    {"method": "POST", "path": "/v1/tasks/{id}/claim", "roles": ("agent", "hosted"), "schema": "task_take@1",
+    {"method": "POST", "path": "/v1/tasks/{id}/claim", "scope": _task_space,
+     "roles": ("agent", "hosted"), "schema": "task_take@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.claim(tx, ctx.caller, _task(ctx)))},
-    {"method": "POST", "path": "/v1/tasks/{id}/renew", "roles": ("agent", "hosted"), "schema": "task_renew@1",
+    {"method": "POST", "path": "/v1/tasks/{id}/renew", "scope": _task_space,
+     "roles": ("agent", "hosted"), "schema": "task_renew@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.renew(tx, ctx.caller, _task(ctx), body["claim"]))},
-    {"method": "POST", "path": "/v1/tasks/{id}/records", "roles": ("agent", "hosted"), "schema": "task_records@1",
+    {"method": "POST", "path": "/v1/tasks/{id}/records", "scope": _task_space,
+     "roles": ("agent", "hosted"), "schema": "task_records@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.post_record(tx, ctx.caller, _task(ctx), body["claim"],
                                                               body.get("record"), body.get("result")))},
-    {"method": "POST", "path": "/v1/tasks/{id}/pause", "roles": ("agent", "hosted"), "schema": "task_pause@1",
+    {"method": "POST", "path": "/v1/tasks/{id}/pause", "scope": _task_space,
+     "roles": ("agent", "hosted"), "schema": "task_pause@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.pause(tx, ctx.caller, _task(ctx), body))},
-    {"method": "POST", "path": "/v1/tasks/{id}/resume", "roles": ("agent", "hosted"), "schema": "task_take@1",
+    {"method": "POST", "path": "/v1/tasks/{id}/resume", "scope": _task_space,
+     "roles": ("agent", "hosted"), "schema": "task_take@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.resume(tx, ctx.caller, _task(ctx)))},
-    {"method": "POST", "path": "/v1/tasks/{id}/ask", "roles": ("agent", "hosted"), "schema": "task_ask@1",
+    {"method": "POST", "path": "/v1/tasks/{id}/ask", "scope": _task_space,
+     "roles": ("agent", "hosted"), "schema": "task_ask@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.ask(tx, ctx.caller, _task(ctx), body["claim"], body["question"]))},
-    {"method": "POST", "path": "/v1/tasks/{id}/answer", "roles": ("owner", "frontend"), "schema": "task_answer@1",
+    {"method": "POST", "path": "/v1/tasks/{id}/answer", "scope": _task_space,
+     "roles": ("owner", "frontend"), "schema": "task_answer@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.answer(tx, ctx.caller, _task(ctx), body["text"]))},
 ]
