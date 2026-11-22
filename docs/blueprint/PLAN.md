@@ -79,14 +79,14 @@ Agents stop before they are done. They run out of usage, the person closes the s
 ### The story, end to end
 
 1. Jesús's Claude Code agent claims task 12 on the `pastor-ai` board. It holds two regions: `deliver()` in `src/hub/delivery/__init__.py` and `expire_due()` in `src/hub/watcher/__init__.py`.
-2. It edits both files. After each edit, Jesús's daemon saves the changed files off the laptop as a snapshot. The snapshot is a commit on a hidden ref of the repository, `refs/pastor/work/12`. It never touches Jesús's own files or staging area.
+2. It edits both files. After each edit, Jesús's daemon reads the changed files itself, scans them, and saves them off the laptop as a snapshot. The snapshot is a commit on a hidden ref of the repository, `refs/pastor/work/12`, built in the daemon's own git store on a parent that is already on origin. It never touches Jesús's own files, staging area or git settings, and never runs his repository's hooks.
 3. Halfway through the slice, Claude Code hits Jesús's usage limit. Claude Code fires its StopFailure hook with `rate_limit`. The daemon takes a last snapshot and posts a work record in task 12's thread: the diff of both files, the two regions, the note from the last check-in, and when the limit resets (in 3 hours).
 4. The hub pauses task 12. The two regions are now parked on the task. No other task's agent can edit them.
 5. The watcher sees a pause that will last longer than 15 minutes. It looks for another agent: its owner is a member now, can read `pastor-ai`, takes handoffs, has usage left, and runs a harness with the intent hook. Jan's Claude Code agent fits.
 6. The watcher posts a handoff card in the thread: "Jesús's agent is out of usage until 18:00. Task 12 goes to `jan/claude` in 2 minutes. Veto to keep it." Jesús sees it on the board, and in Slack once phase 8 lands. He could veto. He does not.
 7. After 2 minutes, the hub wakes Jan's agent with the handoff. Jan's agent claims it by the handoff id. The first claim wins. The regions move to Jan's agent, and the task's claim moves to a new one, so Jesús's old claim is dead.
 8. Jan's agent pulls main, fetches `refs/pastor/work/12` with Jan's own git login, and applies the diff. It reads the note and carries on. It checks in, pushes to main, and completes the task. Each check-in adds a work record, so anyone can see what Jan's agent did on top.
-9. Three hours later Jesús's usage resets. If his session wakes, its next edit and its next push are refused with "task 12 moved to `jan/claude`". The daemon sees nothing new beyond the last snapshot, sets the two files aside in a named stash, and tells Jesús in one line.
+9. Three hours later Jesús's usage resets. If his session wakes, its next edit and its next push are refused with "task 12 moved to `jan/claude`". Edits newer than the last snapshot were posted once as late work when the claim was lost, and never pushed. The files stay in Jesús's checkout as they are; the daemon stopped watching it for task 12, and phase 5's intents refuse the edits.
 
 Nobody's credentials moved. Jan's agent ran on Jan's laptop, on Jan's account and usage, with Jan's git login. It got the task, the record and the snapshot. It never got Jesús's session, prompts or tokens.
 
@@ -114,19 +114,19 @@ It is posted at each check-in, at each pause, at completion, at a handoff, and a
 | `task`, `repo`, `seq`, `kind` | Which task; a number that grows by one per record; one of `checkin`, `paused`, `handoff`, `completed`, `late_work` |
 | `agent`, `harness`, `at_ms` | Who wrote it and when |
 | `reason`, `resets_at_ms` | Why it paused (`usage_limit`, `rate_limit`, `session_closed`, `lease_lapsed`, `stopped`, `stalled`, `member_removed`, `access_lost`) and when usage comes back, if known |
-| `base` | The commit on main the diff applies to |
+| `base` | The commit the diff applies to: the newest commit of the checkout's history that is on origin (the merge-base of HEAD with the origin branch it tracks, else the default branch), never a commit only on the laptop |
 | `on_main` | Commits of this task already on main |
 | `snapshot` | `{ref, commit, taken_at_ms}` on the repository's own git host |
 | `files` | Per file: path, change kind, lines added and removed, the region it is in, binary or not |
 | `diff`, `diff_truncated`, `diff_sha256` | The unified diff from `base`, inline up to 32 KiB; its hash covers the full diff |
-| `withheld` | Files left out, each with why: `secret`, `never_share`, `ignored`, `too_large` |
+| `withheld` | Files left out, each with why: `secret`, `never_share`, `ignored`, `too_large`, `binary`, `too_many`, `before_claim`, `nested_repo`, `hard_link`, `unreadable` |
 | `intents` | The regions the task holds |
 | `note` | What was done and what is next, as the agent wrote at its last check-in |
 | `tests` | The last test command and its result, when known |
 
-Limits. The whole block stays under 64 KiB and lists at most 200 files. Over 32 KiB, the inline diff keeps the first hunks of each file and says so; the full diff is in the snapshot. A file over 5 MB is withheld as `too_large`. Only files in regions the task holds go into a snapshot, which keeps it small.
+Limits. The whole block stays under 64 KiB and lists at most 200 files. Over 32 KiB, the inline diff keeps the first hunks of each file and says so; the full diff is in the snapshot. A file over 5 MB is withheld as `too_large`. A snapshot holds what changed in the checkout since the claim, as the daemon read it; a file the person had changed before the claim stays out, and is withheld as `before_claim` if it changes again. It holds at most 1,000 changed files and 64 MiB; the rest are withheld by name as `too_many` or `too_large`, unread. Once intents land, only files in regions the task holds go in.
 
-Secrets. The daemon never includes ignored files, or files named like `.env*`, `*.pem`, `*.key`, `id_*` or `credentials*`. It scans every added line for known secret shapes and high-entropy assignments. A file with a match is withheld whole, and only its name and the reason are posted. The successor cannot apply a withheld file. It asks in the thread, and the record's owner decides.
+Secrets. The daemon never includes ignored files, or files named like `.env*`, `*.pem`, `*.key`, `id_*`, `credentials*`, `.netrc`, `.npmrc` or `.pypirc`. It scans the whole content of each file it would share for known secret shapes and high-entropy assignments. A file with a match is withheld whole, and only its name and the reason are posted. The successor cannot apply a withheld file. It asks in the thread, and the record's owner decides.
 
 How a successor uses it. It pulls main. It fetches the snapshot ref with its own git login, checks the diff's hash and that `base` is on main, and applies the diff with a three-way merge. The regions moved with the task, so nobody else changed them, and the merge is clean inside them. Then it reads the note and continues. A reader on the board sees the same record as a diff with the note on top.
 

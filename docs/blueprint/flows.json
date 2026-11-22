@@ -4694,6 +4694,154 @@
    "by": "phase 4 fix 1",
    "source": "DECISIONS.md, Phase 4 fix round 1",
    "reconsider_when": "Forks often start just after a limit"
+  },
+  {
+   "id": "D118",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Where is a snapshot built, and which git runs where?",
+   "decision": "In the daemon's own bare repository, PASTOR_HOME/snapshots/<id>.git, one per checkout, which reads the checkout's objects through an alternates file. The daemon writes the scanned bytes as blobs there, builds the tree from a temporary index there, commits there and pushes from there. Commands that read the work tree (diff-index, ls-files) run with that repository as git-dir and the checkout's index, so the checkout's config, attributes, filters and hooks are never read by them. In the checkout it runs only rev-parse, symbolic-ref, for-each-ref, rev-list and config --get, 8 s each. Every git command has hooks and fsmonitor off, attributes from the empty tree, no system or global config, -z and --; fetch and push alone honour the person's global and system config, for the credential helper, proxy and ssh settings, with hooks off and --no-verify, and push to pushurl when set",
+   "why": "running git in the person's checkout ran its tracked hooks on every snapshot and push and pushed whatever local commits HEAD carried; blanking filter drivers by name was beaten by a name holding = and by a driver added later",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "supersedes": "D85",
+   "reconsider_when": "A harness gives the daemon a sandbox for git"
+  },
+  {
+   "id": "D119",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What does a snapshot hold, and what is the person's?",
+   "decision": "Its parent is the merge-base of HEAD with the origin branch the checkout tracks, else the default branch, fetched into the daemon's repository before every snapshot, so the origin has it now. It holds every path whose content changed since the claim, as the daemon read it, by anyone, including the agent's own commits. The person's: at the claim every path that differed from that base, local commits included, is fingerprinted by its blob id, the ignored files are listed, and the blobs of every commit, stash and reflog entry the origin lacks are noted. Those paths stay out while unchanged (a touch changes nothing) and are withheld before_claim when they change; an uncovered ignored file is withheld ignored; a file byte-identical to any of the person's pre-claim content is withheld before_claim at any path. When the origin's branch moved, content unchanged since the claim is not task work. Submodules and new nested repositories are withheld nested_repo, a file with more than one link hard_link, a read error or a name the record or git cannot carry unreadable. At most 5,000 reads, 1,000 changed files and 64 MiB per snapshot; the rest are withheld by name, unread, as too_many or too_large",
+   "why": "an mtime fingerprint pushed touched files of the person, a HEAD parent uploaded unpushed local commits with a .env unscanned, and a rename, a stash apply, a branch checkout, an emptied .gitignore and a rewound origin each carried the person's or dropped content past a path-only rule",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "supersedes": "D101",
+   "reconsider_when": "Intents land: files in held regions"
+  },
+  {
+   "id": "D120",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "How does the daemon read a path?",
+   "decision": "From a descriptor walked from the work tree root one folder at a time with O_DIRECTORY and O_NOFOLLOW, then the last part with O_NOFOLLOW and O_NONBLOCK; fstat that descriptor (a regular file, one link, the size cap) and read from it. A symlink is stored as its target text. A path under something that is not a folder is absent. Any error withholds that path and never stops the snapshot",
+   "why": "checking each folder and then opening the full path let a folder swapped for a link carry an outside file to origin in seconds",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D121",
+   "date": "2026-11-22",
+   "about": [
+    "protocol"
+   ],
+   "question": "How are numbers from a payload, transcript or header read?",
+   "decision": "By one parser, contract.platform.bounded: finite, an integer in the range the caller names, scaled without overflow; a reset at most 8 days ahead. Anything else is unknown, never an exception. The hub still refuses a body number outside plus or minus 2^53 - 1",
+   "why": "resetsAt 1e308 overflowed int() and lost the pause",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "supersedes": "D105",
+   "reconsider_when": "A usage window longer than a week"
+  },
+  {
+   "id": "D122",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What happens when a snapshot cannot be built?",
+   "decision": "The record still posts: its files and diff are those of the last snapshot that reached the origin, read back from the daemon's repository, its note says why in one line naming only the git command, and a pause still pauses. A record cuts its diff, then its withheld and files lists, until it fits 64 KiB. The push is retried as a failed push is",
+   "why": "one hostile file or setting made every snapshot raise, so a check-in answered 500 and a usage-limit pause was lost",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D123",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Who may call the daemon, and how does a refused hook show?",
+   "decision": "Every route needs X-Pastor-Key; Claude Code's PreToolUse and PostToolUse run pre.sh and post.sh as command hooks that send it, like Codex. A hook the daemon refuses prints one line naming the key file and exits 1, which the harness shows; a daemon that is down stays silent. The daemon logs each refused call as daemon.refused",
+   "why": "the two keyless http hook routes let any local process read a session's queued messages, claim its wakes and rewrite its cwd, and a missing key failed silently on both sides",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "supersedes": "D107",
+   "reconsider_when": "Claude Code http hooks can send a header from a file"
+  },
+  {
+   "id": "D124",
+   "date": "2026-11-22",
+   "about": [
+    "adapters"
+   ],
+   "question": "Which adapter verbs does the daemon call?",
+   "decision": "All eight, always through adapters.verb(harness, name): identify, presence, inject and wake from the hooks; resume, which returns Turn(pid, events) and owns the process, ending the turn when claude exits even if a child holds its output, and killing it after 2 hours; fork_ask; board_verbs for pastor_status. intent stays a phase 5 stub",
+   "why": "stream was called but was not a contract verb, board_verbs was never called, wake was called two ways, and a resumed claude whose child kept its pipe left the resume thread waiting forever",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "supersedes": "D110",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D125",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What does a caller get when the work thread does not answer in time?",
+   "decision": "After 180 s the call is cancelled if it has not started, so it never runs later, and the caller gets 503 daemon_busy saying whether it started",
+   "why": "a 500 while the job still ran later",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "reconsider_when": "Pushes need longer than 60 s"
+  },
+  {
+   "id": "D126",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Is an agent whose task resumes still limited?",
+   "decision": "No. When the daemon resumes a task for a live session, by a reset wake or because the agent wrote to its task, it posts usage ok and clears limited: an agent that can call a tool has usage",
+   "why": "presence showed limited while the agent worked on its resumed task",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D127",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What does the daemon watch after it drops a lost claim?",
+   "decision": "Nothing of that task: it posts edits newer than the last snapshot once as late work, never pushed, and stops scanning. Phase 5's intents refuse later edits and pushes",
+   "why": "a watcher per lost task, which would need a second state for each",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "reconsider_when": "Phase 5 lands without refusing those edits"
+  },
+  {
+   "id": "D128",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Which secret shapes and never-share names do snapshots and answers use?",
+   "decision": "One list each, in local/daemon/model.py: SECRETS (now with Slack webhooks, and linear patterns with possessive quantifiers) and NEVER_SHARE (.env*, *.pem, *.key, id_*, credentials*, .netrc, .npmrc, .pypirc). The fork's deny rules are NEVER_SHARE plus .git/config. Files with an image, font or PDF signature are scanned as Latin-1 text too",
+   "why": "a never-share list in the snapshot and a longer one in the ask",
+   "by": "phase 3 fix round 2",
+   "source": "DECISIONS.md, Phase 3 fix round 2",
+   "reconsider_when": "Never"
   }
  ],
  "build_first": [
