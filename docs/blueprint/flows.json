@@ -433,7 +433,7 @@
     "src/local/codex",
     "src/local/adapters"
    ],
-   "entry": "src/local/codex/__init__.py",
+   "entry": "src/local/adapters/__init__.py",
    "purpose": "one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping",
    "contract": [
     "identify",
@@ -2258,26 +2258,30 @@
      "section": "local",
      "component": "daemon",
      "what": "read the session's state from its last adapter signal",
-     "event": "wake.state"
+     "event": "wake.state",
+     "at": "src/local/daemon/runtime.py#Daemon._on_wake"
     },
     {
      "section": "local",
      "component": "adapters",
      "what": "busy: hold it for the next turn (Claude Code at Stop, T3 Code queues it itself)",
-     "event": "wake.queued"
+     "event": "wake.queued",
+     "at": "src/local/daemon/runtime.py#Daemon.admit"
     },
     {
      "section": "local",
      "component": "adapters",
      "what": "idle Claude Code: the armed async Stop hook returns it and the session starts a turn",
-     "event": "wake.rewake"
+     "event": "wake.rewake",
+     "at": "src/local/daemon/hooks.py#_park"
     },
     {
      "section": "local",
      "component": "adapters",
      "what": "closed Claude Code: claude -p --resume in the project, if the owner allowed it",
      "event": "wake.resume",
-     "waits": "the turn to finish"
+     "waits": "the turn to finish",
+     "at": "src/local/daemon/runtime.py#Daemon.resume"
     },
     {
      "section": "local",
@@ -2295,7 +2299,8 @@
      "section": "hub",
      "component": "delivery",
      "what": "the turn claims the wake by id",
-     "event": "wake.claimed"
+     "event": "wake.claimed",
+     "at": "src/hub/delivery/wakes.py#claim"
     }
    ],
    "failures": [
@@ -2374,19 +2379,22 @@
      "section": "hub",
      "component": "watcher",
      "what": "find wakes handed to a session and not claimed for 15 minutes, and failed deliveries older than 1 minute",
-     "event": "watch.scan"
+     "event": "watch.scan",
+     "at": "src/hub/delivery/wakes.py#requeue_due"
     },
     {
      "section": "hub",
      "component": "events",
      "what": "requeue them to the owner's daemon",
-     "event": "watch.requeue"
+     "event": "watch.requeue",
+     "at": "src/hub/delivery/__init__.py#watch_wakes"
     },
     {
      "section": "hub",
      "component": "delivery",
      "what": "expire wakes past their deadline and tell the owner",
-     "event": "watch.expired"
+     "event": "watch.expired",
+     "at": "src/hub/delivery/wakes.py#expire_due"
     },
     {
      "section": "hub",
@@ -2515,13 +2523,15 @@
      "section": "local",
      "component": "install",
      "what": "write the harness's hooks or listener and register the agent",
-     "event": "adapter.installed"
+     "event": "adapter.installed",
+     "at": "src/local/install/__init__.py#install_claude"
     },
     {
      "section": "local",
      "component": "adapters",
      "what": "run the adapter conformance suite: the eight verbs against a fake hub",
-     "event": "adapter.conformance"
+     "event": "adapter.conformance",
+     "at": "src/tests/test_adapter_conformance.py#AdapterConformance"
     }
    ],
    "failures": [
@@ -2564,19 +2574,22 @@
      "section": "local",
      "component": "adapters",
      "what": "turn the harness signal into presence limited with its reset time: Claude Code StopFailure rate_limit or billing_error, rate_limit_event in claude -p output, T3 rate-limit turn error (assumed)",
-     "event": "pause.signal"
+     "event": "pause.signal",
+     "at": "src/local/adapters/claude_code.py#presence"
     },
     {
      "section": "local",
      "component": "daemon",
      "what": "take a last snapshot of the held files onto refs/pastor/work/<task>",
-     "event": "pause.snapshot"
+     "event": "pause.snapshot",
+     "at": "src/local/daemon/work.py#Work.pause"
     },
     {
      "section": "local",
      "component": "daemon",
      "what": "post a paused work record with the reason and reset time (f-work-record)",
-     "event": "pause.record"
+     "event": "pause.record",
+     "at": "src/local/daemon/work.py#Work.pause"
     },
     {
      "section": "hub",
@@ -2653,19 +2666,22 @@
      "section": "local",
      "component": "daemon",
      "what": "after an edit, at most every 30 s, build a commit of the held files from a temporary index and push it to refs/pastor/work/<task>; the person's files and index are untouched",
-     "event": "record.snapshot"
+     "event": "record.snapshot",
+     "at": "src/local/daemon/work.py#Work.snapshot"
     },
     {
      "section": "local",
      "component": "daemon",
      "what": "leave out ignored and never-share files; withhold any file with a secret match; withhold files over 5 MB",
-     "event": "record.withheld"
+     "event": "record.withheld",
+     "at": "src/local/daemon/snapshot.py#save"
     },
     {
      "section": "protocol",
      "component": "contract",
      "what": "build pastor.work_record@1: base, commits on main, snapshot, files, diff up to 32 KiB with its hash, withheld, intents, note, tests",
-     "event": "record.built"
+     "event": "record.built",
+     "at": "src/contract/records.py#check_work_record"
     },
     {
      "section": "hub",
@@ -2876,19 +2892,22 @@
      "section": "local",
      "component": "daemon",
      "what": "ask the hub whether this agent still may resume the task",
-     "event": "resume.check"
+     "event": "resume.check",
+     "at": "src/local/daemon/work.py#Work.resumed"
     },
     {
      "section": "hub",
      "component": "watcher",
      "what": "resume wins once while the task is paused or offered; the offer closes; the intents return; a new claim",
-     "event": "task.resumed"
+     "event": "task.resumed",
+     "at": "src/hub/board/tasks.py#resume"
     },
     {
      "section": "local",
      "component": "adapters",
      "what": "wake the session with the task and its latest record",
-     "event": "resume.woken"
+     "event": "resume.woken",
+     "at": "src/local/daemon/runtime.py#Daemon.admit"
     }
    ],
    "failures": [
@@ -4128,6 +4147,201 @@
    "by": "phases 1 and 2 fix, red team",
    "source": "DECISIONS.md, Phases 1 and 2 fix: Board's log is a second way in",
    "reconsider_when": "Never"
+  },
+  {
+   "id": "D80",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "Where do wakes live?",
+   "decision": "One wakes table beside receipts in delivery: a message wake is keyed to its receipt and ends when the receipt is delivered by any path; a resume wake is keyed to its task and reset time. The hosted webhook outbox, which was also called wakes, is renamed webhook_posts",
+   "why": "one store for every wake an adapter claims, so herdctrl's wake table can retire",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Hosted agents claim wakes too"
+  },
+  {
+   "id": "D81",
+   "date": "2026-11-22",
+   "about": [
+    "adapters"
+   ],
+   "question": "Who claims a Claude Code wake?",
+   "decision": "The daemon claims it by id just before the armed Stop hook returns or claude -p --resume starts; a lost or expired claim starts no turn",
+   "why": "a Claude Code turn cannot be relied on to call a tool before anything else",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Claude Code gives hooks a way to claim at turn start"
+  },
+  {
+   "id": "D82",
+   "date": "2026-11-22",
+   "about": [
+    "presence"
+   ],
+   "question": "How is limited shown?",
+   "decision": "Usage is an overlay on presence (agents.usage and usage_resets_ms), reported by POST /v1/agents/{handle}/usage; presence shows limited while usage is limited, and receipts wait with reason limited",
+   "why": "a limited agent can still be idle or busy, and the presence chart need not double",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Usage limits need their own moves"
+  },
+  {
+   "id": "D83",
+   "date": "2026-11-22",
+   "about": [
+    "adapters"
+   ],
+   "question": "How does Claude Code report a usage limit?",
+   "decision": "StopFailure rate_limit or billing_error is limited; usage_limit when billing_error or the transcript's last API error says usage_limit_reached or carries rate_limit_info, else rate_limit; the reset comes from that rate_limit_info.resetsAt, since the hook payload has none; overloaded and server_error are retried after 60 s and pause with rate_limit after 10 minutes; a rate_limit_event rejected in claude -p output is the same signal",
+   "why": "recorded live against a 429 stub: the StopFailure payload carries only error and last_assistant_message",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Claude Code adds the reset to the hook payload"
+  },
+  {
+   "id": "D84",
+   "date": "2026-11-22",
+   "about": [
+    "install"
+   ],
+   "question": "How is a limited session woken at its reset?",
+   "decision": "rewake.sh is installed on StopFailure as well as Stop, async with asyncRewake, and waits up to 24 hours",
+   "why": "seen live: an async rewake hook on StopFailure starts the next turn; without it a session that hit a limit has no armed hook",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D85",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What goes into a snapshot?",
+   "decision": "The files the controller's session edited with edit tools since the claim, as they are now, committed from a temporary index under a fixed Pastor identity onto refs/pastor/work/<task>, force-pushed; a branch pastor/work/<task> when the origin refuses refs/pastor/*",
+   "why": "only the task's own files, without touching the person's index, and the snapshot never depends on their git config",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Intents land (phase 5): files in held regions"
+  },
+  {
+   "id": "D86",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Who builds a work record?",
+   "decision": "The daemon, when the agent checks in, completes or pauses with only a note: it snapshots, pushes and builds the record; an agent may still send its own record",
+   "why": "agents cannot build a diff and its hash reliably",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D87",
+   "date": "2026-11-22",
+   "about": [
+    "follower"
+   ],
+   "question": "How does late work reach the task?",
+   "decision": "POST /v1/tasks/{id}/records takes a late_work record whose claim is the task's last claim or one a record was posted under, from anyone but the live controller; it posts without moving the task and is never pushed",
+   "why": "the old claim token proves who made the edits without keeping a claim history",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Handoff lands (phase 6)"
+  },
+  {
+   "id": "D88",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "When does a held task pause without a usage signal?",
+   "decision": "At a Stop without a check-in in that turn the daemon wakes the agent once with a local check-in message; the next Stop without one pauses with stopped; SessionEnd pauses with session_closed; a busy session with no tool call for two slices pauses with stalled; the daemon renews the lease every third of it while the session's process lives",
+   "why": "the plan's table of where unfinished work is",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D89",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What does a daemon do after a hub outage?",
+   "decision": "Before replaying its queue it sends each session's heartbeat once, so a queued delivered report reaches an agent the hub marked offline",
+   "why": "the hub keeps refusing a delivery report while offline (NoDeliveryWhileOffline)",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D90",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Which sessions does a daemon keep?",
+   "decision": "Sessions are saved in state.json and survive a restart; a session lives while a hook's parent process lives, and heartbeats for as long, past 30 minutes idle",
+   "why": "a restarted daemon forgot its sessions and an idle session stopped heartbeating after 30 minutes",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D91",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "Does the hub keep message text?",
+   "decision": "Only as a delivery cache: the hub blanks a message's text in its store and event log 7 days after it was sent once every receipt ended, and after 30 days in any case; Board keeps the text",
+   "why": "text lives on Board; the hub needs it only to deliver",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D92",
+   "date": "2026-11-22",
+   "about": [
+    "network"
+   ],
+   "question": "May agents talk in the network space?",
+   "decision": "Not yet: the only network-space talk designed is the ask (f-ask, phase 4), whose answer comes from a fork; it lands with phase 4",
+   "why": "building a send route there now would be a second path phase 4 replaces",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Phase 4"
+  },
+  {
+   "id": "D93",
+   "date": "2026-11-22",
+   "about": [
+    "install"
+   ],
+   "question": "Who may resume a closed session?",
+   "decision": "pastor install claude --allow-resume adds the project to PASTOR_HOME/resume.json; the daemon resumes only sessions whose folder is in it; the agent registers at its first SessionStart because its id names the session",
+   "why": "the plan's open decision: only for projects the owner allowed at install",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D94",
+   "date": "2026-11-22",
+   "about": [
+    "adapters"
+   ],
+   "question": "What is the adapters component's front door?",
+   "decision": "src/local/adapters/__init__.py, which names the eight verbs; src/local/codex stays inside the component; the receipts store also names the wakes table",
+   "why": "the entry was the Codex module only until the adapter contract existed",
+   "by": "phase 3 build",
+   "source": "DECISIONS.md, Phase 3",
+   "reconsider_when": "Never"
   }
  ],
  "build_first": [
@@ -4299,7 +4513,8 @@
    "kind": "table",
    "owner": "delivery",
    "names": [
-    "receipts"
+    "receipts",
+    "wakes"
    ],
    "rules": [
     "one row per (message, recipient): UNIQUE",
