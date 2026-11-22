@@ -13,6 +13,7 @@ from contract.platform import PastorError, log_event, now_ms
 TICK_S = 2.0
 ASK_S = 3 * snapshot.PUSH_SECONDS
 SNAPSHOT_MS = 30 * 1000
+RESCAN_MS = 5 * 1000
 FIRST_RETRY_MS = 5 * 1000
 TROUBLE_MS = 10 * 60 * 1000
 RETRY_MS = 60 * 1000
@@ -109,7 +110,8 @@ class Work:
         if held["retry_ms"]:
             return now >= held["retry_ms"]
         pushed = (held.get("snap") or {}).get("taken_at_ms", 0)
-        return now - held["scan_ms"] >= SNAPSHOT_MS or (s.tool_ms > held["scan_ms"] and now - pushed >= SNAPSHOT_MS)
+        quiet = now - held["scan_ms"]
+        return quiet >= SNAPSHOT_MS or (s.tool_ms > held["scan_ms"] and quiet >= RESCAN_MS and now - pushed >= SNAPSHOT_MS)
 
     def _later(self, s: Session, task: str, held: dict, why: str) -> None:
         held["backoff_ms"] = min(max(2 * held["backoff_ms"], FIRST_RETRY_MS), SNAPSHOT_MS)

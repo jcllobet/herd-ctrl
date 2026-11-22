@@ -110,7 +110,7 @@ cases = [
   "        try:\n            status, body = self._call(s, f\"/v1/tasks/{task}/snapshot\", {\"claim\": held[\"claim\"]})",
   "        try:\n            status, body = 200, {}", LATE),
  ("edits the hooks never saw are never looked for", "local/daemon/work.py",
-  "        return now - held[\"scan_ms\"] >= SNAPSHOT_MS or (", "        return (", LATE),
+  "        return quiet >= SNAPSHOT_MS or (", "        return (", LATE),
  ("a failed push is never retried", "local/daemon/work.py",
   "        held[\"retry_ms\"] = now_ms() + held[\"backoff_ms\"]", "        held[\"retry_ms\"] = now_ms() + 10 ** 9", RETRY),
  ("a record names only a snapshot pushed for it", "local/daemon/work.py",
