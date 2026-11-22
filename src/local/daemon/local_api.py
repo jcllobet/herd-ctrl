@@ -7,7 +7,8 @@ from contract.platform import PastorError, log_event, new_id, now_ms
 
 Result = Tuple[int, Any]
 STATUS = {"invalid_input": 400, "unauthorized": 401, "forbidden": 403, "not_found": 404, "claim_lost": 409,
-          "task_claimed": 409, "record_required": 409, "act_not_allowed": 409, "invalid_state": 409}
+          "task_claimed": 409, "record_required": 409, "act_not_allowed": 409, "invalid_state": 409,
+          "daemon_busy": 503}
 OFFLINE = {"error": "hub_unreachable", "message": "the Pastor hub cannot be reached right now",
            "hint": "Check the network and the hub URL the daemon was started with, then try again."}
 

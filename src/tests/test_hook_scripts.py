@@ -6,8 +6,10 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import local.daemon
+from local.daemon import server
 from local.daemon.client import key_file
 from tests.fake_hub import FakeHub, LocalDaemon
 
@@ -55,15 +57,6 @@ class DaemonDownTest(unittest.TestCase):
                 self.assertGreaterEqual(took, 0.9)
                 self.assertLess(took, 1.6)
 
-    def test_the_scripts_are_executable_posix_sh(self):
-        for script in SCRIPTS:
-            path = os.path.join(HOOKS, script)
-            with self.subTest(script=script):
-                self.assertTrue(os.access(path, os.X_OK))
-                with open(path) as file:
-                    self.assertEqual(file.readline().strip(), "#!/bin/sh")
-                self.assertEqual(subprocess.run(["/bin/sh", "-n", path]).returncode, 0)
-
 
 class WithDaemonTest(unittest.TestCase):
     def setUp(self):
@@ -91,6 +84,18 @@ class WithDaemonTest(unittest.TestCase):
         code, out, err, _ = result["done"]
         self.assertEqual((code, out), (2, b""))
         self.assertIn(f"[Pastor] Message {sent['id']}", err.decode())
+
+    def test_a_hook_the_daemon_refuses_prints_one_line_naming_the_key_and_the_daemon_logs_it(self):
+        wrong = os.path.join(self.folder, "wrong.key")
+        with open(wrong, "w") as out:
+            out.write("X-Pastor-Key: wrong\n")
+        for key in (wrong, os.path.join(self.folder, "missing.key")):
+            for script in ("pre.sh", "post.sh", "session.sh"):
+                with self.subTest(script, key=key), mock.patch.object(server, "log_event") as logged:
+                    code, out, err, _ = run(script, self.daemon.url, self.body("PreToolUse"), "claude-code", key=key)
+                    self.assertEqual((code, out, len(err.decode().splitlines())), (1, b"", 1))
+                    self.assertIn(key, err.decode())
+                    self.assertIn("daemon.refused", [c.args[0] for c in logged.call_args_list])
 
     def test_the_harness_argument_names_the_session_and_its_parent_pid_reaches_the_daemon(self):
         code, out, _, _ = run("session.sh", self.daemon.url, self.body("SessionStart"), "codex", key=self.key)

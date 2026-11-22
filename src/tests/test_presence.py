@@ -8,6 +8,7 @@ from contract.platform import fake_clock
 from hub.db import transaction
 from hub.registry import record_signal
 from tests.support import LiveHub
+from tests.task_support import record
 
 SPACE = "github.com/jcllobet/pastor-ai"
 JESUS, JAN, GROK = "jesus/claude-code#1", "jan/claude-code#1", "jan/grok"
@@ -156,6 +157,12 @@ class WaitingReasonTest(PresenceCase):
                                        self.tokens[JESUS])
                 self.assertEqual(answer[0], status, answer)
                 self.assertEqual(self.presence()[JESUS].get("resets_at_ms"), None)
+        task = self.hub.post("/v1/tasks", {"text": "refunds"}, self.tokens[JESUS])[1]["id"]
+        claim = self.hub.post(f"/v1/tasks/{task}/claim", {}, self.tokens[JESUS])[1]["claim"]
+        far = record(task, 1, JESUS, kind="paused", reason="usage_limit", repo=SPACE,
+                     resets_at_ms=self.clock.ms + 30 * 24 * 3600 * 1000)
+        status, answer = self.hub.post(f"/v1/tasks/{task}/records", {"claim": claim, "record": far}, self.tokens[JESUS])
+        self.assertEqual((status, answer["task"]["paused"]["resets_at_ms"]), (200, None), answer)
 
 
 if __name__ == "__main__":

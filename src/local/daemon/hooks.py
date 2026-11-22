@@ -4,8 +4,9 @@ from typing import Callable, List, NamedTuple, Optional, Tuple, Union
 from local import adapters
 from local.daemon.model import HARNESSES, Entry, Session
 from local.daemon.seams import denied
-from contract.platform import log_event, now_ms
+from contract.platform import bounded, log_event, now_ms
 
+PID_MAX = 2 ** 31 - 1
 BOUNDARY, REWAKE, LINGER = "tool_boundary_hook", "rewake_waiter", "linger_hook"
 NOW = ("interrupt",)
 SESSION_EVENTS = {"SessionStart": "start", "UserPromptSubmit": "prompt", "Stop": "stop", "SessionEnd": "end"}
@@ -25,8 +26,7 @@ class Request(NamedTuple):
 
     @property
     def ppid(self) -> Optional[int]:
-        text = self.query.get("ppid", "")
-        return int(text) if text.isdigit() else None
+        return bounded(self.query.get("ppid", ""), 2, PID_MAX)
 
 
 class Reply(NamedTuple):

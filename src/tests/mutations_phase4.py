@@ -72,7 +72,7 @@ cases = [
  ("the fork may ask for or skip permissions", ADAPTER, "\"--permission-mode\", \"dontAsk\", ", "", CONFINED),
  ("no deny rules", ADAPTER, "\"--disallowedTools\", *[f\"Read(**/{name})\" for name in never.names],",
   "\"--disallowedTools\",", CONFINED),
- ("the deny rules miss .netrc", ASKED, "(\".netrc\", ", "(", CONFINED),
+ ("the deny rules miss .netrc", "local/daemon/model.py", "\"credentials*\", \".netrc\", ", "\"credentials*\", ", CONFINED),
  ("the deny rules miss the daemon's home", ADAPTER, "*[f\"Read(/{folder}/**)\" for folder in never.folders],", "",
   CONFINED),
  ("the fork keeps a transcript", ADAPTER, "\"--no-session-persistence\",", "", CONFINED),

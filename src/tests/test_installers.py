@@ -100,11 +100,12 @@ class ClaudeInstallTest(Sandbox):
         for event in ("SessionStart", "UserPromptSubmit", "SessionEnd"):
             [handler] = pastor_handlers(hooks[event])
             self.assertEqual(command_parts(handler), [str(HOOKS / "session.sh"), url, "claude-code", self.key()])
-        for event, route in (("PreToolUse", "pre-tool"), ("PostToolUse", "post-tool")):
+        for event, script in (("PreToolUse", "pre.sh"), ("PostToolUse", "post.sh")):
             [group] = hooks[event]
             self.assertEqual(group["matcher"], "*")
-            self.assertEqual(group["hooks"], [{"type": "http", "url": f"{url}/hook/{route}?harness=claude-code",
-                                               "timeout": 1}])
+            [handler] = group["hooks"]
+            self.assertEqual((command_parts(handler), handler["timeout"]),
+                             ([str(HOOKS / script), url, "claude-code", self.key()], 2))
         [stop] = pastor_handlers(hooks["Stop"])
         self.assertEqual(command_parts(stop), [str(HOOKS / "rewake.sh"), url, "claude-code", self.key()])
         self.assertEqual((stop["async"], stop["asyncRewake"], stop["timeout"]), (True, True, 86400))
@@ -127,14 +128,14 @@ class ClaudeInstallTest(Sandbox):
             self.assertEqual(self.json("home/.pastor/answers-off.json"), [self.project])
 
     def test_the_default_port_is_the_daemons_and_PASTOR_DAEMON_PORT_or_the_flag_override_it(self):
-        def pre_tool_url(*argv):
+        def daemon_url(*argv):
             self.run_install(install_claude, *argv)
-            return self.json("proj/.claude/settings.json")["hooks"]["PreToolUse"][0]["hooks"][0]["url"]
+            return command_parts(self.json("proj/.claude/settings.json")["hooks"]["PreToolUse"][0]["hooks"][0])[1]
 
-        self.assertTrue(pre_tool_url().startswith(f"http://127.0.0.1:{DAEMON_DEFAULT_PORT}/"))
+        self.assertEqual(daemon_url(), f"http://127.0.0.1:{DAEMON_DEFAULT_PORT}")
         os.environ["PASTOR_DAEMON_PORT"] = "9555"
-        self.assertTrue(pre_tool_url().startswith("http://127.0.0.1:9555/"))
-        self.assertTrue(pre_tool_url("--daemon-port", "9666").startswith("http://127.0.0.1:9666/"))
+        self.assertEqual(daemon_url(), "http://127.0.0.1:9555")
+        self.assertEqual(daemon_url("--daemon-port", "9666"), "http://127.0.0.1:9666")
 
     def test_the_owners_hooks_settings_and_servers_stay(self):
         self.put("proj/.claude/settings.json", OWNER_SETTINGS)

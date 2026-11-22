@@ -3,6 +3,8 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -159,6 +161,7 @@ class SnapshotTest(unittest.TestCase):
     def setUp(self):
         top = tempfile.mkdtemp(prefix="pastor-snapshot-")
         self.addCleanup(shutil.rmtree, top)
+        self.top = top
         self.origin, self.root = os.path.join(top, "origin.git"), os.path.join(top, "work")
         _git(top, "init", "-q", "--bare", "-b", "main", self.origin)
         _git(top, "init", "-q", "-b", "main", self.root)
@@ -171,6 +174,7 @@ class SnapshotTest(unittest.TestCase):
         _git(self.root, "remote", "add", "origin", self.origin)
         _git(self.root, "push", "-q", "origin", "main")
         self.base = _git(self.root, "rev-parse", "HEAD").strip()
+        self.snaps = snapshot.Snapshots(os.path.join(top, "home"))
 
     def write(self, files: dict) -> None:
         for path, text in files.items():
@@ -181,78 +185,212 @@ class SnapshotTest(unittest.TestCase):
         names = sorted(n for n in os.listdir(self.root) if n != ".git")
         content = {}
         for name in names:
-            with open(os.path.join(self.root, name), "rb") as source:
-                content[name] = source.read()
-        return (_git(self.root, "status", "--porcelain"), _git(self.root, "ls-files", "-s"),
+            if os.path.isfile(os.path.join(self.root, name)):
+                with open(os.path.join(self.root, name), "rb") as source:
+                    content[name] = source.read()
+        return (_git(self.root, "ls-files", "--others"), _git(self.root, "ls-files", "-s"),
                 _git(self.root, "diff", "--cached"), _git(self.root, "rev-parse", "HEAD"), content)
 
+    def stored(self) -> str:
+        own = os.path.join(tempfile.mkdtemp(dir=self.top), "own.git")
+        _git(self.top, "init", "-q", "--bare", own)
+        shutil.rmtree(os.path.join(own, "objects"))
+        shutil.copytree(os.path.join(self.snaps.project(self.root).store.dir, "objects"), os.path.join(own, "objects"))
+        os.remove(os.path.join(own, "objects", "info", "alternates"))
+        return "".join(subprocess.run(["git", "cat-file", "--batch-all-objects", "--batch"], cwd=where,
+                                      capture_output=True, check=True).stdout.decode("utf-8", "replace")
+                       for where in (self.origin, own))
+
     def test_a_snapshot_holds_the_tasks_changes_leaves_the_persons_work_alone_and_reaches_the_origin(self):
-        self.write({"staged.py": "c = 30\n", "unstaged.py": "d = 40\n", "untracked.py": "e = 5\n"})
+        self.write({".env": "API=hidden-env-value\n", "private.txt": "PRIVATE-LOCAL-COMMIT-NOTE\n"})
+        _git(self.root, "add", ".env", "private.txt")
+        _git(self.root, "commit", "-q", "-m", "local, never pushed")
+        _git(self.root, "checkout", "-q", "-b", "wip")
+        self.write({"wip.py": "w = 'PERSON-UNPUSHED-BRANCH'\n"})
+        _git(self.root, "add", "wip.py")
+        _git(self.root, "commit", "-q", "-m", "a branch never pushed")
+        _git(self.root, "checkout", "-q", "main")
+        self.write({"stashed.py": "s = 'PERSON-STASH'\n"})
+        _git(self.root, "stash", "push", "-q", "-u")
+        self.write({"staged.py": "c = 30\n", "unstaged.py": "d = 40\n", "untracked.py": "e = PERSON-UNTRACKED\n",
+                    "README.md": "PERSON-EDIT-BEFORE-CLAIM\n", "debug.log": "PERSON-IGNORED-LOG\n"})
         _git(self.root, "add", "staged.py")
-        baseline = snapshot.fingerprints(self.root)
-        self.write({"app.py": "a = 10\n", "new.py": "n = 1\n"})
-        os.remove(os.path.join(self.root, "lib.py"))
-        before = self.person()
-        saved = snapshot.save(self.root, "t_1", baseline)
-        landed = snapshot.push(self.root, "t_1", saved.commit)
+        index = os.path.join(self.root, ".git", "index")
+        os.utime(index, ns=(os.stat(os.path.join(self.root, "staged.py")).st_mtime_ns,) * 2)
+        marker = os.path.join(self.top, "hook-ran")
+        with open(os.path.join(self.root, ".git", "config"), "a") as out:
+            out.write(f'[filter "x=y"]\n\tclean = "echo filter >> {marker}; cat"\n\tprocess = "echo filter >> {marker}"\n')
+        with open(os.path.join(self.root, ".git", "info", "attributes"), "w") as out:
+            out.write("* filter=x=y\n")
+        os.makedirs(os.path.join(self.root, ".husky"))
+        for hook in ("pre-push", "post-index-change", "reference-transaction", "pre-commit"):
+            self.write({f".husky/{hook}": f"#!/bin/sh\necho {hook} >> {marker}\nexit 1\n"})
+            os.chmod(os.path.join(self.root, ".husky", hook), 0o755)
+        _git(self.root, "config", "core.hooksPath", ".husky")
+        _git(self.origin, "config", "core.hooksPath", os.devnull)
+        with open(os.path.join(self.top, "gitconfig"), "w") as out:
+            out.write(f"[core]\n\thooksPath = {os.path.join(self.root, '.husky')}\n")
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.path.join(self.top, "gitconfig")}):
+            since, baseline = self.snaps.baseline(self.root)
+            for name in ("untracked.py", "README.md", ".env", "private.txt", "staged.py"):
+                os.utime(os.path.join(self.root, name), (1, 1))
+            self.write({"app.py": "a = 10\n", "new.py": "n = 1\n", "unstaged.py": "d = 41\n", ".gitignore": "",
+                        "copied.py": "e = PERSON-UNTRACKED\n"})
+            os.remove(os.path.join(self.root, "lib.py"))
+            attributes = os.path.join(self.root, ".git", "info", "attributes")
+            os.rename(attributes, attributes + ".away")
+            _git(self.root, "-c", "core.hooksPath=/dev/null", "stash", "apply", "-q")
+            _git(self.root, "-c", "core.hooksPath=/dev/null", "checkout", "-q", "wip", "--", "wip.py")
+            os.rename(attributes + ".away", attributes)
+            before = self.person()
+            saved = self.snaps.save(self.root, "t_1", baseline, since)
+            landed = self.snaps.push(self.root, "t_1", saved.commit)
         self.assertEqual(self.person(), before)
+        self.assertFalse(os.path.exists(marker), open(marker).read() if os.path.exists(marker) else "")
         self.assertEqual((saved.base, landed), (self.base, "refs/pastor/work/t_1"))
         self.assertEqual(sorted((f["path"], f["change"]) for f in saved.files),
-                         [("app.py", "modified"), ("lib.py", "deleted"), ("new.py", "added")])
-        self.assertEqual((_git(self.root, "show", f"{saved.commit}:app.py"), _git(self.root, "show", f"{saved.commit}:new.py"),
-                          _git(self.root, "show", f"{saved.commit}:staged.py")), ("a = 10\n", "n = 1\n", "c = 3\n"))
+                         [(".gitignore", "modified"), ("app.py", "modified"), ("lib.py", "deleted"), ("new.py", "added")])
+        self.assertEqual(sorted((w["path"], w["why"]) for w in saved.withheld),
+                         [("copied.py", "before_claim"), ("debug.log", "ignored"), ("stashed.py", "before_claim"),
+                          ("unstaged.py", "before_claim"), ("wip.py", "before_claim")])
+        self.assertEqual((_git(self.origin, "show", f"{saved.commit}:app.py"),
+                          _git(self.origin, "show", f"{saved.commit}:staged.py")), ("a = 10\n", "c = 3\n"))
         self.assertEqual(_git(self.origin, "rev-parse", "refs/pastor/work/t_1").strip(), saved.commit)
+        for private in ("hidden-env-value", "PRIVATE-LOCAL-COMMIT-NOTE", "PERSON-UNTRACKED", "PERSON-EDIT-BEFORE-CLAIM",
+                        "d = 41", "PERSON-UNPUSHED-BRANCH", "PERSON-STASH", "PERSON-IGNORED-LOG"):
+            self.assertNotIn(private, self.stored())
 
     def test_each_hostile_path_is_included_withheld_or_skipped_before_a_byte_leaves(self):
         outside = os.path.join(os.path.dirname(self.root), "outside")
         os.makedirs(outside)
         planted = {"aws": "AKIA" + "IOSFODNN7EXAMPLE", "token": "q8ZtL2vX9mPf4RkW7sYbN3cHd6JgE1uA",
-                   "key": "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2", "outside": "TEXT-FROM-OUTSIDE-THE-REPO"}
+                   "key": "sk-" + "A1b2C3d4E5f6G7h8I9j0K1l2", "outside": "TEXT-FROM-OUTSIDE-THE-REPO",
+                   "late": "ghp_" + "Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0FeDcBa", "netrc": "netrc-pass-Q7w",
+                   "url": "url-pass-R4t", "glpat": "glpat-" + "Ab12Cd34Ef56Gh78Ij90", "slack": "T0001/B0002/XyZ123abc",
+                   "pem": "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "npm": "npm_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"}
         with open(os.path.join(outside, "notes.txt"), "w") as out:
             out.write(planted["outside"])
         self.write({".gitattributes": "*.cfg -diff\n"})
         _git(self.root, "add", ".gitattributes")
         _git(self.root, "commit", "-q", "-m", "attributes")
+        since, baseline = self.snaps.baseline(self.root)
         os.symlink(os.path.join(outside, "notes.txt"), os.path.join(self.root, "beta.py"))
         os.symlink(outside, os.path.join(self.root, "linkdir"))
+        os.link(os.path.join(outside, "notes.txt"), os.path.join(self.root, "linked.txt"))
         os.mkfifo(os.path.join(self.root, "pipe"))
+        os.makedirs(os.path.join(self.root, "nested", "inner"))
+        os.makedirs(os.path.join(self.root, "d", ".git "))
+        _git(os.path.join(self.root, "nested"), "init", "-q")
         self.write({"app.cfg": f'api_key = "{planted["key"]}"\n', "nul.py": b"x = 1\0\npassword = 'Zq8LmN2pR7vX4kT9'\n",
                     "latin.txt": b"caf\xe9\n", "logo.png": b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", "blob.bin": b"\0\1\2\3",
                     "cloud.py": f"aws = '{planted['aws']}'\n", "settings.py": f'session_token = "{planted["token"]}"\n',
                     ".env": "API=" + planted["token"] + "\n", "id_rsa": "key material\n",
-                    "big.txt": "x" * (5 * 1024 * 1024 + 1), "debug.log": planted["token"], "ok.py": "ok = 1\n"})
+                    ".netrc": f"machine example.com\nlogin me\npassword {planted['netrc']}\n",
+                    "deploy.sh": f"git clone https://me:{planted['url']}@example.com/r.git\n",
+                    "gitlab.txt": planted["glpat"] + "\n", "slack.txt": f"https://hooks.slack.com/services/{planted['slack']}\n",
+                    "key.txt": f"-----BEGIN PRIVATE KEY-----\n{planted['pem']}\n", "npm.txt": planted["npm"] + "\n",
+                    "late.py": "".join(f"line_{i} = {i}\n" for i in range(400)) + f"token = '{planted['late']}'\n",
+                    "big.txt": "x" * (5 * 1024 * 1024 + 1), "debug.log": planted["token"], "ok.py": "ok = 1\n",
+                    '"x': "quote = 1\n", '"app.py"': "quoted = 1\n", "new\nline.py": "newline = 1\n",
+                    "~notes.txt": "tilde = 1\n", "nested/inner/edit.py": "inside = 1\n",
+                    "report.pdf": b"%PDF-1.4\n%\xe2\xe3\n" + planted["aws"].encode() + b"\n",
+                    "slow.txt": "key" * 100_000 + " " + "a." * 100_000, "d/.git /x.txt": "dotgit = 1\n"})
         table = {"ok.py": ("include", None), "beta.py": ("include", None), "linkdir": ("include", None),
-                 "logo.png": ("include", None), "linkdir/notes.txt": ("skip", "beyond_link"),
+                 "logo.png": ("include", None), '"x': ("include", None), '"app.py"': ("include", None),
+                 "new\nline.py": ("include", None), "linkdir/notes.txt": ("include", None),
                  "../outside/notes.txt": ("skip", "outside"), ".git/config": ("skip", "outside"),
-                 "pipe": ("skip", "not_a_file"), "app.cfg": ("withhold", "secret"), "cloud.py": ("withhold", "secret"),
-                 "settings.py": ("withhold", "secret"), "nul.py": ("withhold", "binary"),
-                 "latin.txt": ("withhold", "binary"), "blob.bin": ("withhold", "binary"),
+                 "pipe": ("withhold", "unreadable"), "linked.txt": ("withhold", "hard_link"),
+                 "~notes.txt": ("withhold", "unreadable"), "app.cfg": ("withhold", "secret"),
+                 "cloud.py": ("withhold", "secret"), "settings.py": ("withhold", "secret"),
+                 "late.py": ("withhold", "secret"), "deploy.sh": ("withhold", "secret"),
+                 "gitlab.txt": ("withhold", "secret"), "slack.txt": ("withhold", "secret"),
+                 "key.txt": ("withhold", "secret"), "npm.txt": ("withhold", "secret"),
+                 "nul.py": ("withhold", "binary"), "latin.txt": ("withhold", "binary"), "blob.bin": ("withhold", "binary"),
                  ".env": ("withhold", "never_share"), "id_rsa": ("withhold", "never_share"),
-                 "big.txt": ("withhold", "too_large")}
+                 ".netrc": ("withhold", "never_share"), "big.txt": ("withhold", "too_large"),
+                 "report.pdf": ("withhold", "secret"), "slow.txt": ("include", None)}
         for path, verdict in table.items():
             with self.subTest(path):
-                self.assertEqual(snapshot.decide(self.root, path)[1:3], verdict)
-        saved = snapshot.save(self.root, "t_2", {})
-        self.assertEqual(snapshot.push(self.root, "t_2", saved.commit), "refs/pastor/work/t_2")
-        self.assertEqual(sorted(f["path"] for f in saved.files), ["beta.py", "linkdir", "logo.png", "ok.py"])
+                began = time.monotonic()
+                decided = snapshot.decide(self.root, path)
+                self.assertLess(time.monotonic() - began, 5)
+                self.assertEqual(decided[1:3], verdict)
+                self.assertNotIn(planted["outside"].encode(), decided.data or b"")
+        with self.subTest("a folder swapped for a link while it is read"):
+            os.makedirs(os.path.join(self.root, "swap"))
+            self.write({"swap/f.txt": "swap = 1\n"})
+            stop = threading.Event()
+
+            def flip():
+                while not stop.is_set():
+                    os.rename(os.path.join(self.root, "swap"), os.path.join(self.root, "swap.real"))
+                    os.symlink(outside, os.path.join(self.root, "swap"))
+                    os.remove(os.path.join(self.root, "swap"))
+                    os.rename(os.path.join(self.root, "swap.real"), os.path.join(self.root, "swap"))
+            flipper = threading.Thread(target=flip)
+            flipper.start()
+            try:
+                seen = {(v.verdict, v.data) for v in (snapshot.decide(self.root, "swap/f.txt") for _ in range(3000))}
+            finally:
+                stop.set()
+                flipper.join()
+            self.assertEqual(seen - {("include", b"swap = 1\n"), ("include", None)}, set())
+        saved = self.snaps.save(self.root, "t_2", baseline, since)
+        self.assertEqual(self.snaps.push(self.root, "t_2", saved.commit), "refs/pastor/work/t_2")
+        self.assertEqual(sorted(f["path"] for f in saved.files),
+                         sorted(['"app.py"', '"x', "beta.py", "linkdir", "logo.png", "new\nline.py", "ok.py",
+                                 "slow.txt", "swap/f.txt"]))
+        self.assertEqual((_git(self.origin, "show", f"{saved.commit}:app.py"),
+                          _git(self.origin, "show", f'{saved.commit}:"app.py"')), ("a = 1\n", "quoted = 1\n"))
+        expected = [(snapshot.decide(self.root, p).path, why) for p, (verdict, why) in table.items()
+                    if verdict == "withhold" and p != "pipe"]
         self.assertEqual(sorted((w["path"], w["why"]) for w in saved.withheld),
-                         sorted((p, why) for p, (verdict, why) in table.items() if verdict == "withhold"))
-        stored = "".join(subprocess.run(["git", "cat-file", "--batch-all-objects", "--batch"], cwd=where,
-                                        capture_output=True, check=True).stdout.decode("utf-8", "replace")
-                         for where in (self.origin, self.root))
+                         sorted(expected + [("nested", "nested_repo"), ("d/.git /x.txt", "unreadable")]))
         made = snapshot.work_record(saved, task="t_2", repo="github.com/x/y", seq=1, kind="paused", agent="jesus",
                                     harness="claude-code", note="half done", snap=None, reason="usage_limit")
-        for value in (*planted.values(), "Zq8LmN2pR7vX4kT9", "key material"):
-            self.assertNotIn(value, stored + saved.diff + json.dumps(made))
+        for value in (*planted.values(), "Zq8LmN2pR7vX4kT9", "key material", "inside = 1"):
+            self.assertNotIn(value, self.stored() + saved.diff + json.dumps(made))
+        crowded = saved._replace(files=[{**saved.files[0], "path": f"{'d' * 900}/{i}.py"} for i in range(200)],
+                                 withheld=[{"path": f"{'w' * 900}/{i}.py", "why": "secret"} for i in range(200)])
+        made = snapshot.work_record(crowded, task="t_2", repo="github.com/x/y", seq=1, kind="paused", agent="jesus",
+                                    harness="claude-code", note="n" * 4000, snap=None, reason="usage_limit")
+        self.assertLessEqual(record_bytes(made), 65536)
+
+    def test_a_snapshot_is_built_on_what_the_origin_has_now(self):
+        self.write({"data.txt": "PURGED-FROM-ORIGIN\n"})
+        _git(self.root, "add", "data.txt")
+        _git(self.root, "commit", "-q", "-m", "a commit the origin later drops")
+        _git(self.root, "push", "-q", "origin", "main")
+        since, baseline = self.snaps.baseline(self.root)
+        _git(self.origin, "update-ref", "refs/heads/main", self.base)
+        _git(self.origin, "reflog", "expire", "--expire=now", "--all")
+        _git(self.origin, "gc", "-q", "--prune=now")
+        self.write({"app.py": "a = 13\n"})
+        saved = self.snaps.save(self.root, "t_5", baseline, since)
+        self.assertEqual(self.snaps.push(self.root, "t_5", saved.commit), "refs/pastor/work/t_5")
+        self.assertEqual((saved.base, [f["path"] for f in saved.files]), (self.base, ["app.py"]))
+        self.assertNotIn("PURGED-FROM-ORIGIN", self.stored())
+
+    def test_more_changed_files_than_a_snapshot_holds_are_withheld_by_name_without_being_read(self):
+        self.write({f"mine_{i}.txt": f"PERSON-UNREAD-{i}\n" for i in range(4)})
+        with mock.patch.object(snapshot, "MAX_READS", 2):
+            since, baseline = self.snaps.baseline(self.root)
+        self.write({f"gen_{i}.py": f"generated = {i}\n" for i in range(5)})
+        with mock.patch.object(snapshot, "MAX_PATHS", 3):
+            saved = self.snaps.save(self.root, "t_4", baseline, since)
+        self.assertEqual([f["path"] for f in saved.files], ["gen_0.py", "gen_1.py", "gen_2.py"])
+        self.assertEqual(saved.withheld, [{"path": "gen_3.py", "why": "too_many"}, {"path": "gen_4.py", "why": "too_many"}])
+        self.assertNotIn("generated = 4", self.stored())
 
     def test_a_push_the_origin_refuses_under_refs_pastor_lands_on_a_branch(self):
         hook = os.path.join(self.origin, "hooks", "pre-receive")
         with open(hook, "w") as out:
             out.write("#!/bin/sh\nif grep -q ' refs/pastor/'; then exit 1; fi\n")
         os.chmod(hook, 0o755)
+        since, baseline = self.snaps.baseline(self.root)
         self.write({"app.py": "a = 12\n"})
-        saved = snapshot.save(self.root, "t_3", {})
-        self.assertEqual(snapshot.push(self.root, "t_3", saved.commit), "refs/heads/pastor/work/t_3")
+        saved = self.snaps.save(self.root, "t_3", baseline, since)
+        self.assertEqual(self.snaps.push(self.root, "t_3", saved.commit), "refs/heads/pastor/work/t_3")
         self.assertEqual(_git(self.origin, "rev-parse", "refs/heads/pastor/work/t_3").strip(), saved.commit)
         self.assertEqual(_git(self.origin, "for-each-ref", "refs/pastor"), "")
 
@@ -269,7 +407,7 @@ class LateWorkTest(HeldCase):
                 life = subprocess.Popen(["sleep", "60"])
                 self.addCleanup(lambda: (life.kill(), life.wait()))
                 task = self.hold(session, ppid=life.pid)
-                self.edit(session, path, "def refund(amount):\n    return amount\n")
+                self.edit(session, path, f"def refund(amount):\n    return amount\n\n\n{path[:-3]} = True\n")
                 pushed = self.wait_for(lambda: self.ref(task))
                 if restart:
                     self.daemon.close()
@@ -277,7 +415,7 @@ class LateWorkTest(HeldCase):
                 self.hub.db.board._call("POST", f"/tasks/{self.task(task)['board_task']}/cancel", {"reason": "elsewhere"})
                 follow_step(self.hub.db)
                 self.assertEqual(self.task(task)["state"], "canceled")
-                late_text = "def refund(amount):\n    assert amount > 0\n    return amount\n"
+                late_text = f"def refund(amount):\n    assert amount > 0\n    return amount\n\n\n{path[:-3]} = True\n"
                 if restart:
                     with open(os.path.join(self.repo, path), "w") as out:
                         out.write(late_text)

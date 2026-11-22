@@ -15,7 +15,7 @@ from hub.registry import set_usage
 from hub.watcher import watch_tick
 from local import adapters
 from local.daemon.model import agent_id
-from local.daemon.snapshot import holds_secret
+from local.daemon.model import holds_secret
 from tests.support import LiveHub
 from tests.task_support import HeldCase
 

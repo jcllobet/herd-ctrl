@@ -1,9 +1,9 @@
 import queue
-import subprocess
 import threading
 import time
-from concurrent.futures import Future
+from concurrent.futures import Future, TimeoutError as Late
 from typing import Any, Callable, Optional, Tuple
+from urllib.parse import quote
 
 from local.daemon import snapshot
 from local.daemon.hub import HubUnreachable, Refused
@@ -25,15 +25,10 @@ CHECK_IN = ("You ended your turn while you hold task {task}, without checking in
             "it. If you stop again without checking in, Pastor pauses the task with your saved work.")
 RETRY = ("Your last turn on task {task} ended on a passing API error ({error}). Carry on where you stopped; "
          "Pastor pauses the task if this lasts 10 minutes.")
+BEFORE = ("Pastor keeps {paths} on this laptop for task {task}: they held your owner's changes from before the claim, "
+          "so none of their changes are shared. Say in your check-in note what you changed in them.")
 RESUMED = ("Your usage is back, and task {task} is yours again with a new claim. Read its records with "
            "pastor_task(action=\"records\", task=\"{task}\") and carry on where you stopped.")
-
-
-def head(root: str) -> Optional[str]:
-    done = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=root, capture_output=True, text=True)
-    if done.returncode != 0:
-        return None
-    return done.stdout.strip() or None
 
 
 class Work:
@@ -41,6 +36,7 @@ class Work:
         self.d = d
         self.jobs: "queue.Queue[Tuple[Callable[..., Any], tuple, Optional[Future]]]" = queue.Queue()
         self.thread: Optional[threading.Thread] = None
+        self.snaps = snapshot.Snapshots(d.home)
 
     def submit(self, job: Callable[..., Any], *args) -> None:
         self.jobs.put((job, args, None))
@@ -50,7 +46,14 @@ class Work:
             return job(*args)
         done: Future = Future()
         self.jobs.put((job, args, done))
-        return done.result(timeout=ASK_S)
+        try:
+            return done.result(timeout=ASK_S)
+        except Late:
+            started = not done.cancel()
+            log_event("daemon.work_late", job=getattr(job, "__name__", "job"), started=started)
+            raise PastorError("daemon_busy", f"the daemon's work thread did not answer within {ASK_S} s",
+                              "It finishes that call on its own; read the task before trying again."
+                              if started else "The call was dropped without running; try again shortly.")
 
     def run(self, stop: threading.Event) -> None:
         self.thread = threading.current_thread()
@@ -67,6 +70,8 @@ class Work:
             self._run(job, args, done)
 
     def _run(self, job: Callable[..., Any], args: tuple, done: Optional[Future]) -> None:
+        if done is not None and not done.set_running_or_notify_cancel():
+            return
         try:
             result = job(*args)
         except Exception as exc:
@@ -93,15 +98,20 @@ class Work:
     def _claimed(self, s: Session, task: str, body: dict) -> None:
         now = now_ms()
         root = self.d.guard.root(s.cwd) if s.cwd else ""
-        since = head(root) if root else None
         held = dict(s.claims.get(task) or {})
-        held.update({"claim": body["claim"], "epoch": body.get("epoch", 0), "root": root if since else "",
+        if root and "baseline" not in held:
+            try:
+                held["since"], held["baseline"] = self.snaps.baseline(root)
+            except (snapshot.Failed, OSError) as exc:
+                log_event("record.baseline_failed", agent=s.agent, task=task, error=str(exc))
+                root = "" if not snapshot.toplevel(root) else root
+        held.update({"claim": body["claim"], "epoch": body.get("epoch", 0), "root": root,
                      "paused": None, "claimed_ms": now,
                      "renew_ms": now + max(1, (body.get("lease_until_ms") or now) - now) // 3,
                      "slice_ms": max(1000, (body.get("slice_ends_ms") or now + 900_000) - now),
                      "checked": False, "asked": False, "scan_ms": 0, "retry_ms": 0, "backoff_ms": 0})
-        held.setdefault("since", since)
-        held.setdefault("baseline", snapshot.fingerprints(root) if since else {})
+        held.setdefault("since", None)
+        held.setdefault("baseline", None)
         held.setdefault("snap", None)
         self.d.state.keep_claim(s, task, held)
         log_event("daemon.task_held", agent=s.agent, task=task)
@@ -119,9 +129,22 @@ class Work:
         self.d.state.keep_claim(s, task, held)
         log_event("record.push_later", agent=s.agent, task=task, why=why, retry_in_ms=held["backoff_ms"])
 
+    def save(self, s: Session, task: str, held: dict, shared: Optional[dict] = None) -> snapshot.Saved:
+        try:
+            if held.get("baseline") is None:
+                raise snapshot.Failed("the checkout was not read when the task was claimed")
+            return self.snaps.save(held["root"], task, held["baseline"], since=held.get("since"), shared=shared)
+        except (snapshot.Failed, OSError) as exc:
+            log_event("record.snapshot_failed", agent=s.agent, task=task, error=str(exc))
+            return self.snaps.last(held["root"], held.get("snap"), str(exc))
+
     def share(self, s: Session, task: str, held: dict) -> Optional[snapshot.Saved]:
         held["scan_ms"] = now_ms()
-        saved = snapshot.save(held["root"], task, held["baseline"], since=held.get("since"))
+        saved = self.save(s, task, held)
+        self.tell_before(s, task, held, saved)
+        if saved.failed:
+            self._later(s, task, held, saved.failed)
+            return saved
         if not saved.commit or saved.tree == (held.get("snap") or {}).get("tree"):
             held["retry_ms"] = 0
             self.d.state.keep_claim(s, task, held)
@@ -137,12 +160,12 @@ class Work:
                 return None
             self._later(s, task, held, f"the claim check answered {status}")
             return saved
-        landed = snapshot.push(held["root"], task, saved.commit)
+        landed = self.snaps.push(held["root"], task, saved.commit)
         if not landed:
             self._later(s, task, held, "the origin refused or cannot be reached")
             return saved
         snap = {"ref": landed, "commit": saved.commit, "taken_at_ms": saved.taken_at_ms}
-        held.update({"snap": {**snap, "tree": saved.tree}, "retry_ms": 0, "backoff_ms": 0})
+        held.update({"snap": {**snap, "tree": saved.tree}, "shared": saved.prints, "retry_ms": 0, "backoff_ms": 0})
         self.d.state.keep_claim(s, task, held)
         log_event("record.snapshot", agent=s.agent, task=task, commit=saved.commit, landed=landed,
                   files=len(saved.files), withheld=len(saved.withheld))
@@ -150,6 +173,14 @@ class Work:
         if status != 200:
             log_event("record.snapshot_unreported", agent=s.agent, task=task, status=status)
         return saved
+
+    def tell_before(self, s: Session, task: str, held: dict, saved: snapshot.Saved) -> None:
+        told = held.setdefault("told", [])
+        fresh = [w["path"] for w in saved.withheld if w["why"] == "before_claim" and w["path"] not in told]
+        if fresh:
+            told.extend(fresh)
+            self.d.state.tell(s, f"bc_{task}_{now_ms()}", task, BEFORE.format(task=task, paths=", ".join(fresh[:5])))
+            log_event("record.before_claim", agent=s.agent, task=task, files=fresh)
 
     def record(self, s: Session, task: str, held: dict, kind: str, note: str, reason: Optional[str] = None,
                resets_at_ms: Optional[int] = None) -> dict:
@@ -160,8 +191,9 @@ class Work:
         if status != 200:
             raise PastorError("not_found", f"task {task} cannot be read now ({status})", "Try again shortly.")
         if kind == "late_work":
-            taken = (held.get("snap") or {}).get("taken_at_ms") or held["claimed_ms"]
-            saved = snapshot.save(held["root"], task, held["baseline"], since=held.get("since"), after_ms=taken)
+            saved = self.save(s, task, held, shared=held.get("shared") or {})
+            if saved.failed:
+                saved = saved._replace(files=[], diff="", withheld=[])
         else:
             saved = self.share(s, task, held)
             if saved is None:
@@ -233,6 +265,9 @@ class Work:
         status, body = self._call(s, f"/v1/tasks/{task}/resume", {})
         if status == 200 and isinstance(body, dict) and body.get("claim"):
             self._claimed(s, task, body)
+            if s.limited:
+                s.limited = False
+                self.d.hub.later(s, f"/v1/agents/{quote(s.agent, safe='')}/usage", {"state": "ok", "source": "resumed"})
             return True
         log_event("daemon.resume_refused", agent=s.agent, task=task, status=status)
         return False

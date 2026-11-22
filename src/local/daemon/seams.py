@@ -1,6 +1,5 @@
 import os
 import queue
-import subprocess
 import threading
 from typing import Dict, List, Optional
 
@@ -8,6 +7,7 @@ from contract import parse
 from local import guard, negotiator
 from local.daemon.hub import Hub, HubUnreachable, Refused
 from local.daemon.model import Session, redact
+from local.daemon.snapshot import toplevel
 from local.daemon.state import OPEN_PHASES, State
 from contract.platform import PastorError, log_event, new_id, now_ms
 
@@ -15,13 +15,8 @@ REFRESH_S = 2.0
 
 
 def project_root(cwd: str) -> str:
-    try:
-        done = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                              timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        return cwd
-    top = done.stdout.strip()
-    if done.returncode != 0 or not top:
+    top = toplevel(cwd) if os.path.isdir(cwd) else None
+    if not top:
         return cwd
     inside = os.path.relpath(os.path.realpath(cwd), top)
     depth = 0 if inside == os.curdir else len(inside.split(os.sep))

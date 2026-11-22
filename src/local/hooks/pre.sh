@@ -1,6 +1,5 @@
 #!/bin/sh
-url=${1:-${PASTOR_DAEMON_URL:-http://127.0.0.1:8788}}
-key=${3:-${PASTOR_HOME:-$HOME/.pastor}/daemon.key}
-curl -sf -m 1 -X POST -H 'Content-Type: application/json' -H "@$key" --data-binary @- \
-  "$url/hook/pre-tool?harness=${2:-${PASTOR_HARNESS:-codex}}&ppid=$PPID" 2>/dev/null
+. "${0%/*}/lib.sh"
+call 1 "$url/hook/pre-tool?harness=${2:-${PASTOR_HARNESS:-codex}}&ppid=$PPID"
+[ $? = 1 ] && exit 1
 exit 0

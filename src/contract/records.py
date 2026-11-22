@@ -24,7 +24,7 @@ def record_bytes(record: dict) -> int:
     return len(json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode())
 
 
-def _outside(path: str) -> bool:
+def outside(path: str) -> bool:
     return path.startswith(("/", "\\", "~")) or bool(DRIVE.match(path)) or ".." in re.split(r"[/\\]", path)
 
 
@@ -33,7 +33,7 @@ def _check_paths(record: dict) -> None:
     named += [(f"$.withheld[{i}].path", w["path"]) for i, w in enumerate(record["withheld"])]
     named += [(f"$.intents[{i}].file", n["file"]) for i, n in enumerate(record.get("intents") or [])]
     for where, path in named:
-        if _outside(path):
+        if outside(path):
             raise PastorError("invalid_input", f"{where}: {path!r} is outside the repository",
                               "Name each file relative to the repository root, with no '..' and no leading '/'.")
 

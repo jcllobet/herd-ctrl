@@ -53,7 +53,7 @@
         "type": "object",
         "properties": {
           "path": {"type": "string", "minLength": 1, "maxLength": 1000},
-          "why": {"type": "string", "enum": ["secret", "never_share", "ignored", "too_large", "binary"]}
+          "why": {"type": "string", "enum": ["secret", "never_share", "ignored", "too_large", "binary", "too_many", "before_claim", "nested_repo", "hard_link", "unreadable"]}
         },
         "required": ["path", "why"],
         "additionalProperties": false

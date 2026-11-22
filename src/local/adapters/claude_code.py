@@ -1,15 +1,17 @@
 import json
 import math
 import os
+import select
 import shutil
 import signal
 import subprocess
 import sys
+import time
 from typing import Iterator, List, Optional
 
 from contract.platform import log_event, read_regular, reset_at
 from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, ForkFailed, Identity, NeverRead, Signal,
-                            identify, inject, wake)
+                            Turn, identify, inject, wake)
 
 HARNESS = "claude-code"
 VERBS = {"identify": BUILT, "presence": BUILT, "intent": "phase 5", "inject": BUILT, "wake": BUILT, "resume": BUILT,
@@ -19,6 +21,7 @@ LIMITS = ("rate_limit", "billing_error")
 PASSING = ("overloaded", "server_error")
 USAGE_ERRORS = ("usage_limit_reached", "model_requires_usage_credits")
 TRANSCRIPT_TAIL = 256 * 1024
+RESUME_S = 2 * 60 * 60
 FORK_TOOLS = "Read,Grep,Glob"
 FORK_TURNS = 8
 FORK_SETTINGS = json.dumps({"disableAllHooks": True})
@@ -35,10 +38,7 @@ BOARD_VERBS = {"spawn": "Agent -> board tasks create", "send": "SendMessage -> b
 def _rejected(info: dict) -> Optional[int]:
     if info.get("status") != "rejected":
         return None
-    resets = info.get("resetsAt")
-    if type(resets) not in (int, float) or not math.isfinite(resets):
-        return 0
-    return reset_at(int(resets * 1000)) or 0
+    return reset_at(info.get("resetsAt"), 1000) or 0
 
 
 def _last_error(transcript: str) -> dict:
@@ -83,22 +83,43 @@ def resume_argv(session_id: str) -> List[str]:
             "--allowedTools", "mcp__pastor"]
 
 
-def resume(identity: Identity, text: str) -> subprocess.Popen:
+def resume(identity: Identity, text: str) -> Turn:
     proc = subprocess.Popen(resume_argv(identity.session_id), cwd=identity.cwd, stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
-    proc.stdin.write(text)
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    proc.stdin.write(text.encode())
     proc.stdin.close()
-    return proc
+    return Turn(proc.pid, _events(proc, time.monotonic() + RESUME_S))
 
 
-def stream(proc: subprocess.Popen) -> Iterator[dict]:
-    for line in proc.stdout:
+def _events(proc: subprocess.Popen, deadline: float) -> Iterator[dict]:
+    try:
+        for line in _lines(proc, deadline):
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                yield event
+    finally:
         try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict):
-            yield event
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+        proc.stdout.close()
+
+
+def _lines(proc: subprocess.Popen, deadline: float) -> Iterator[bytes]:
+    fd, pending = proc.stdout.fileno(), b""
+    while time.monotonic() < deadline:
+        if select.select([fd], [], [], 1.0)[0]:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            *lines, pending = (pending + chunk).split(b"\n")
+            yield from lines
+        elif proc.poll() is not None:
+            break
 
 
 def intent(*_args, **_kwargs):

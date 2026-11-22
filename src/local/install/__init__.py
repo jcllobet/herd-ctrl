@@ -102,8 +102,8 @@ def claude_hooks(url: str) -> List[Hook]:
               "timeout": WAIT_S}
     return [Hook("SessionStart", session), Hook("UserPromptSubmit", session), Hook("SessionEnd", session),
             Hook("StopFailure", session), Hook("StopFailure", rewake),
-            Hook("PreToolUse", {"type": "http", "url": f"{url}/hook/pre-tool?harness={CLAUDE}", "timeout": 1}, "*"),
-            Hook("PostToolUse", {"type": "http", "url": f"{url}/hook/post-tool?harness={CLAUDE}", "timeout": 1}, "*"),
+            Hook("PreToolUse", {"type": "command", "command": _command("pre.sh", url, CLAUDE), "timeout": 2}, "*"),
+            Hook("PostToolUse", {"type": "command", "command": _command("post.sh", url, CLAUDE), "timeout": 2}, "*"),
             Hook("Stop", rewake)]
 
 

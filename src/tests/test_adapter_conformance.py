@@ -14,10 +14,12 @@ from tests.fake_hub import FakeHub, LocalDaemon
 
 ADAPTER = os.environ.get("PASTOR_ADAPTER", "claude-code")
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
-FAKE_CLAUDE = """import json, os, sys
+FAKE_CLAUDE = """import json, os, subprocess, sys
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "claude.log")
 with open(LOG, "a") as out:
     out.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": sys.stdin.read()}) + "\\n")
+if "--fork-session" not in sys.argv:
+    subprocess.Popen(["sleep", "60"])
 print(json.dumps({"type": "result", "result": "ok"}))
 """
 
@@ -40,14 +42,24 @@ class ClaudeCodeDriver:
         pipe = os.path.join(folder, "pipe.jsonl")
         os.mkfifo(pipe)
         usage = ("limited", None, "stop_failure")
+        bad = [("stop_failure_usage_limit", {"transcript_path": self.resets_at(i, value)}, "usage", usage)
+               for i, value in enumerate((1e308, float("inf"), float("nan"), -1, True, 10 ** 30, 10 ** 400))]
         self.presence = [("session_start", {}, "signal", "session_start"),
                          ("user_prompt_submit", {}, "signal", "prompt"),
                          ("stop_failure_usage_limit", {}, "usage", ("limited", 1795356818000, "stop_failure")),
                          ("stop_failure_rate_limit", {}, "usage", usage),
                          ("stop_failure_rate_limit", {"transcript_path": pipe}, "usage", usage),
                          ("stop_failure_billing_error", {}, "usage", usage),
-                         ("session_end", {}, "signal", "session_end")]
+                         *bad, ("session_end", {}, "signal", "session_end")]
         self.passing = ("stop_failure_overloaded", "stop_failure_server_error")
+
+    def resets_at(self, row: int, value) -> str:
+        path = os.path.join(self.folder, f"resets-{row}.jsonl")
+        [entry] = self.fixtures["transcripts"]["stop_failure_usage_limit"]
+        info = {**entry["apiErrorParams"]["rate_limit_info"], "resetsAt": value}
+        with open(path, "w") as out:
+            out.write(json.dumps({**entry, "apiErrorParams": {**entry["apiErrorParams"], "rate_limit_info": info}}) + "\n")
+        return path
 
     def payload(self, name: str) -> dict:
         body = {k: v for k, v in self.fixtures["payloads"][name].items() if k != "recorded"}
@@ -204,6 +216,7 @@ class AdapterConformance(unittest.TestCase):
         self.assertIn("which test database?", runs[0]["stdin"])
         self.assertEqual(self.hub.claimed.get(wake["wake"]), self.harness.agent)
         self.hub.wait_for(lambda: self.hub.receipts(message=sent["id"], state="delivered", via="resume"))
+        self.hub.wait_for(lambda: not self.daemon.daemon._resuming, timeout=10)
 
     def test_intent(self):
         self.built("intent")

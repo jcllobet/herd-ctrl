@@ -5,11 +5,10 @@ from typing import Optional
 from contract.platform import log_event
 from local import adapters
 from local.daemon.hub import HubUnreachable, Refused
-from local.daemon.model import Session
-from local.daemon.snapshot import NEVER_SHARE, holds_secret
+from local.daemon.model import NEVER_SHARE, Session, holds_secret
 
 ANSWERS_OFF = "answers-off.json"
-NEVER_READ = NEVER_SHARE + (".netrc", ".npmrc", ".pypirc", ".git/config")
+NEVER_READ = NEVER_SHARE + (".git/config",)
 FORKS_AT_ONCE = 2
 MAX_ANSWER = 3800
 

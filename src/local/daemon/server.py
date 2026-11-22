@@ -16,7 +16,6 @@ from contract.platform import log_event
 
 MAX_BODY = 32 * 1024 * 1024
 STALL_S = 2.0
-KEYLESS = ("/hook/pre-tool", "/hook/post-tool")
 
 
 class DaemonServer(ThreadingHTTPServer):
@@ -67,8 +66,9 @@ class _Handler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         began = time.monotonic()
         url = urlsplit(self.path)
-        refused = self._refused(url.path)
+        refused = self._refused()
         if refused:
+            log_event("daemon.refused", route=url.path, status=refused[0], error=refused[1]["error"])
             self.close_connection = True
             self._send(*refused)
             return
@@ -90,7 +90,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not_found", "message": f"no route {self.command} {url.path}",
                              "hint": "See Daemon local API in contract/CONTRACT.md."})
 
-    def _refused(self, path: str):
+    def _refused(self):
         if self.headers.get("Origin") is not None or self.headers.get("Host") not in self.server.hosts:
             return 403, {"error": "forbidden", "message": "the daemon answers only local programs, not web pages",
                          "hint": "Call it from this laptop at 127.0.0.1, without an Origin header."}
@@ -99,7 +99,7 @@ class _Handler(BaseHTTPRequestHandler):
             return 415, {"error": "invalid_input", "message": "the daemon takes only application/json",
                          "hint": "Send Content-Type: application/json."}
         given = self.headers.get(KEY_HEADER, "").encode()
-        if path not in KEYLESS and not hmac.compare_digest(given, self.server.key.encode()):
+        if not hmac.compare_digest(given, self.server.key.encode()):
             return 401, {"error": "unauthorized", "message": "the daemon key is missing or wrong",
                          "hint": f"Send the {KEY_HEADER} header from PASTOR_HOME/daemon.key, as pastor install "
                                  "sets the hooks and the MCP server to do."}

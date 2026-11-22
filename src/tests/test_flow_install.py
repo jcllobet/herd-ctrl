@@ -7,7 +7,6 @@ import sys
 import tempfile
 import threading
 import unittest
-import urllib.request
 
 from tests.fake_hub import FakeHub, LocalDaemon
 
@@ -64,12 +63,6 @@ class InstallFlow(unittest.TestCase):
                               text=True, timeout=handler["timeout"] + 5, cwd=self.jan, env={"PATH": os.environ["PATH"]})
         return done.returncode, done.stdout, done.stderr
 
-    def post(self, handler, body):
-        request = urllib.request.Request(handler["url"], data=json.dumps(body).encode(), method="POST",
-                                         headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=handler["timeout"]) as response:
-            return json.loads(response.read())
-
     def peer_message(self, agent, text):
         sent = self.hub.message("jesus/codex#01a1", [{"kind": "agent", "id": agent}], text)
         self.hub.wait_for(lambda: any(e.id == sent["id"] for e in self.daemon.daemon.state.inbox.values()))
@@ -91,10 +84,10 @@ class InstallFlow(unittest.TestCase):
                          (0, "", ""))
         agent = self.hub.wait_for(lambda: next((a for a in self.hub.cards if a.startswith("jan/claude-code#")), None))
         bash = {"tool_name": "Bash", "tool_input": {"command": "sleep 5"}}
-        self.post(the_handler(hooks["PreToolUse"]), self.hook_input("PreToolUse", **bash))
+        self.assertEqual(self.run_command(the_handler(hooks["PreToolUse"]), self.hook_input("PreToolUse", **bash))[0], 0)
         self.peer_message(agent, "FLOW-BUSY-1: which database do the refund tests use?")
-        boundary = self.post(the_handler(hooks["PostToolUse"]), self.hook_input("PostToolUse", **bash))
-        self.assertIn("FLOW-BUSY-1", boundary["hookSpecificOutput"]["additionalContext"])
+        code, out, _ = self.run_command(the_handler(hooks["PostToolUse"]), self.hook_input("PostToolUse", **bash))
+        self.assertIn("FLOW-BUSY-1", json.loads(out)["hookSpecificOutput"]["additionalContext"])
 
         stop, result = the_handler(hooks["Stop"]), {}
         self.assertTrue(stop["async"] and stop["asyncRewake"])

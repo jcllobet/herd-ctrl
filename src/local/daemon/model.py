@@ -1,6 +1,8 @@
 import hashlib
+import math
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Set, Tuple, TypeVar
 from urllib.parse import urlsplit
@@ -144,13 +146,14 @@ SECRETS = [
     (re.compile(r"\bpst_[A-Za-z0-9_\-]{20,}"), "[redacted]"),
     (re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}"), "[redacted]"),
     (re.compile(r"\bnpm_[A-Za-z0-9]{30,}"), "[redacted]"),
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^\s/:@]+:)[^\s/@]+@"), r"\1[redacted]@"),
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.\-]{0,31}+://[^\s/:@]++:)[^\s/@]++@"), r"\1[redacted]@"),
     (re.compile(r"(?i)(\b(?:machine\s+\S+|default)(?:\s+login\s+\S+)?\s+password\s+)\S+"), r"\1[redacted]"),
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{20,}"), "[redacted]"),
     (re.compile(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"), "[redacted]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"), "[redacted]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[redacted]"),
     (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"), "[redacted]"),
+    (re.compile(r"(?i)hooks\.slack\.com/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9]+"), "[redacted]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[redacted]"),
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), "[redacted]"),
     (re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"), "[redacted]"),
@@ -158,6 +161,23 @@ SECRETS = [
     (re.compile(r"(?i)\b(password|passwd|secret|client_secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)"
                 r"(\s*[:=]\s*)['\"]?[^\s'\"]{8,}['\"]?"), r"\1\2[redacted]"),
 ]
+
+
+NEVER_SHARE = (".env*", "*.pem", "*.key", "id_*", "credentials*", ".netrc", ".npmrc", ".pypirc")
+ASSIGNMENT = re.compile(r"\b(\w++)['\"]?\s*+[:=]\s*+['\"]?([A-Za-z0-9+/_.~=-]{20,})")
+SECRET_NAME = re.compile(r"(?i)key|token|secret|passw(?:or)?d|pwd|credential")
+ENTROPY_BITS = 4.0
+
+
+def _entropy(value: str) -> float:
+    counts = Counter(value)
+    return -sum(n / len(value) * math.log2(n / len(value)) for n in counts.values())
+
+
+def holds_secret(text: str) -> bool:
+    if any(pattern.search(text) for pattern, _ in SECRETS):
+        return True
+    return any(SECRET_NAME.search(m.group(1)) and _entropy(m.group(2)) > ENTROPY_BITS for m in ASSIGNMENT.finditer(text))
 
 
 def redact(value: J) -> J:

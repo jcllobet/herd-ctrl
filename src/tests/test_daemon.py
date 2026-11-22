@@ -353,8 +353,9 @@ class SessionTest(DaemonCase):
                  ("/local/pastor_status", b"{}", {**local, "Origin": "https://evil.example"}, 403),
                  ("/local/pastor_status", b"{}", {**local, "Host": "evil.example:80"}, 403),
                  ("/hook/session", b"{}", {"Content-Type": "application/json"}, 401),
-                 ("/hook/post-tool", b"{}", {"Content-Type": "application/json"}, 200),
-                 ("/hook/post-tool", b"{}", {"Content-Type": "application/json", "Origin": "null"}, 403)]
+                 ("/hook/post-tool", b"{}", {"Content-Type": "application/json"}, 401),
+                 ("/hook/pre-tool", b"{}", {"Content-Type": "application/json"}, 401),
+                 ("/hook/post-tool", b"{}", {**local, "Origin": "null"}, 403)]
         for path, data, headers, status in table:
             with self.subTest(path, headers=sorted(headers)):
                 request = urllib.request.Request(self.daemon.url + path, data=data, headers=headers)

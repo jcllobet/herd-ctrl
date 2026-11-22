@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import secrets
@@ -62,10 +63,19 @@ def read_regular(path: str, limit: int, start: int = 0, tail: bool = False) -> b
         os.close(fd)
 
 
-def reset_at(ms) -> Optional[int]:
-    if type(ms) is not int or not 0 < ms <= now_ms() + RESET_HORIZON_MS:
+def bounded(value, low: int, high: int, scale: int = 1) -> Optional[int]:
+    if isinstance(value, str):
+        value = int(value) if re.fullmatch(r"[0-9]{1,30}", value) else None
+    if type(value) not in (int, float) or (type(value) is float and not math.isfinite(value)):
         return None
-    return ms
+    scaled = value * scale
+    if not low <= scaled <= high:
+        return None
+    return int(scaled)
+
+
+def reset_at(value, scale: int = 1) -> Optional[int]:
+    return bounded(value, 1, now_ms() + RESET_HORIZON_MS, scale)
 
 
 @contextmanager

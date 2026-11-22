@@ -8,12 +8,13 @@ from urllib.parse import quote
 from contract import parse
 from local import adapters
 from local.daemon.asked import Asked
+from local.daemon.hooks import PID_MAX
 from local.daemon.hub import Hub, HubUnreachable, Refused
 from local.daemon.model import DELIVERED, READ, Entry, Session, frame, receipt_update
 from local.daemon.seams import Guard, Negotiator
 from local.daemon.state import OPEN_PHASES, State
 from local.daemon.work import RESUMED, Work
-from contract.platform import PastorError, log_event, now_ms
+from contract.platform import PastorError, bounded, log_event, now_ms
 
 REPLAY_MS = 10 * 60 * 1000
 FLUSH_S = 0.2
@@ -217,20 +218,21 @@ class Daemon:
         if not entries:
             return
         text = self.state.take(s, entries)
+        harness = s.harness or ""
         try:
-            proc = adapter.resume(adapters.Identity(s.session_id, s.cwd, s.transcript), adapter.wake(text))
+            turn = adapters.verb(harness, "resume")(adapters.Identity(s.session_id, s.cwd, s.transcript),
+                                                    adapters.verb(harness, "wake")(text))
         except OSError as exc:
             self.state.give_back(entries)
             log_event("wake.resume_failed", agent=s.agent, error=repr(exc), messages=[e.id for e in entries])
             return
-        log_event("wake.resume", agent=s.agent, pid=proc.pid, messages=[e.id for e in entries])
+        log_event("wake.resume", agent=s.agent, pid=turn.pid, messages=[e.id for e in entries])
         self.delivered(s, entries, "resume")
-        for event in adapter.stream(proc):
-            signal = adapter.presence(event)
+        for event in turn.events:
+            signal = adapters.verb(harness, "presence")(event)
             if signal and signal.kind == adapters.LIMITED:
                 self.usage_signal(s, signal)
-        proc.wait()
-        proc.stdout.close()
+        log_event("wake.resume_ended", agent=s.agent, pid=turn.pid)
 
     def usage_signal(self, s: Session, signal: adapters.Signal) -> None:
         if signal.kind == adapters.TROUBLE:
@@ -277,8 +279,8 @@ class Daemon:
             for s in live:
                 if wanted in (s.session_id, s.agent):
                     return s
-        pid = info.get("pid")
-        if isinstance(pid, int) and pid > 1:
+        pid = bounded(info.get("pid"), 2, PID_MAX)
+        if pid:
             parents: Dict[int, Optional[int]] = {}
             mine = _ancestry(pid, parents)[1:]
             scored = []
@@ -320,7 +322,8 @@ class Daemon:
         return {"agent": s.agent, "owner": s.owner, "space": s.space, "presence": s.presence,
                 "hub": "connected" if self.hub.connected else "unreachable", "unread": unread,
                 "threads": [{"thread": t, "role": role} for t, role in threads.items()], "decisions": decisions,
-                "tasks": [{"task": task, "epoch": held.get("epoch")} for task, held in s.claims.items()]}
+                "tasks": [{"task": task, "epoch": held.get("epoch")} for task, held in s.claims.items()],
+                "board_verbs": adapters.verb(s.harness or "", "board_verbs")() if s.harness else {}}
 
 
 def _ancestry(pid: int, parents: Dict[int, Optional[int]], depth: int = 4) -> List[int]:

@@ -1,7 +1,7 @@
 import importlib
 import sys
 from types import ModuleType
-from typing import Callable, Dict, NamedTuple, Optional, Tuple
+from typing import Callable, Dict, Iterator, NamedTuple, Optional, Tuple
 
 VERBS = ("identify", "presence", "intent", "inject", "wake", "resume", "fork_ask", "board_verbs")
 BUILT = "built"
@@ -14,6 +14,11 @@ class Identity(NamedTuple):
     session_id: str
     cwd: str
     transcript: str
+
+
+class Turn(NamedTuple):
+    pid: int
+    events: Iterator[dict]
 
 
 class ForkFailed(Exception):
@@ -61,6 +66,10 @@ def inject(text: str) -> dict:
 
 def wake(text: str) -> str:
     return text
+
+
+def board_verbs() -> dict:
+    return {}
 
 
 def load(harness: str) -> Optional[ModuleType]:
