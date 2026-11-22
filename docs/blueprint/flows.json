@@ -412,7 +412,7 @@
     "src/local/daemon"
    ],
    "entry": "src/local/daemon/__init__.py",
-   "purpose": "one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots held files off the laptop, posts work records and late work, reports usage",
+   "purpose": "one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage",
    "contract": [
     "main"
    ],
@@ -2303,7 +2303,7 @@
     {
      "section": "local",
      "component": "adapters",
-     "what": "closed Claude Code: claude -p --resume in the project, if the owner allowed it",
+     "what": "closed Claude Code: claude -p --resume in the project, if the owner allowed it, on its own thread so lease renewals go on",
      "event": "wake.resume",
      "waits": "the turn to finish",
      "at": "src/local/daemon/runtime.py#Daemon.resume"
@@ -2605,7 +2605,7 @@
     {
      "section": "local",
      "component": "daemon",
-     "what": "take a last snapshot of the held files onto refs/pastor/work/<task>",
+     "what": "take a last snapshot of every path changed since the claim, pushed only while the claim is live",
      "event": "pause.snapshot",
      "at": "src/local/daemon/work.py#Work.pause"
     },
@@ -2690,16 +2690,23 @@
     {
      "section": "local",
      "component": "daemon",
-     "what": "after an edit, at most every 30 s, build a commit of the held files from a temporary index and push it to refs/pastor/work/<task>; the person's files and index are untouched",
+     "what": "every 30 s and after tool activity, commit HEAD plus every path changed since the claim, whoever changed it, from a temporary index; ask the hub that the claim is live (POST /v1/tasks/{id}/snapshot), then push it to refs/pastor/work/<task>; the person's files and index are untouched, and their changes from before the claim stay out",
      "event": "record.snapshot",
-     "at": "src/local/daemon/work.py#Work.snapshot"
+     "at": "src/local/daemon/work.py#Work.share"
     },
     {
      "section": "local",
      "component": "daemon",
-     "what": "leave out ignored and never-share files; withhold any file with a secret match; withhold files over 5 MB",
-     "event": "record.withheld",
+     "what": "rule on each path before a byte is read: skip what is outside the work tree, beyond a symlinked folder or not a file; store a symlink as its target text; withhold never-share names, files over 5 MB, binary content, and any file whose content has a secret shape",
+     "event": "record.left_out",
      "at": "src/local/daemon/snapshot.py#save"
+    },
+    {
+     "section": "hub",
+     "component": "follower",
+     "what": "keep the pushed snapshot as the task's newest, without moving the lease; the hub's own lease_lapsed record names it",
+     "event": "task.snapshot",
+     "at": "src/hub/board/tasks.py#snapshot"
     },
     {
      "section": "protocol",
@@ -2726,10 +2733,14 @@
    "failures": [
     {
      "step": 1,
-     "what": "the push fails: retry; the next record names the last good snapshot"
+     "what": "the claim is no longer live, after a restart too: the edits are posted as a late_work record and never pushed"
     },
     {
-     "step": 4,
+     "step": 1,
+     "what": "the push fails: retried after 5 s, doubling to 30 s, until the origin answers; every record names the last good snapshot"
+    },
+    {
+     "step": 5,
      "what": "the block would pass 64 KiB: the diff is cut to the first hunks per file and marked truncated; the snapshot keeps all of it"
     }
    ],
@@ -3015,7 +3026,7 @@
     {
      "section": "local",
      "component": "daemon",
-     "what": "snapshot the held files to refs/pastor/work/<task>, withholding secrets and never-share files",
+     "what": "snapshot the task's changed files to refs/pastor/work/<task> under a live claim, withholding secrets, binary content and never-share files",
      "event": "record.snapshot"
     },
     {
@@ -4445,6 +4456,137 @@
    "by": "phase 4 build",
    "source": "DECISIONS.md, Phase 4",
    "reconsider_when": "Owners want an audit of answers"
+  },
+  {
+   "id": "D101",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What does a snapshot hold?",
+   "decision": "HEAD plus every path changed since the claim, whoever changed it: tracked changes against HEAD and new files git does not ignore; a path the person had changed before the claim (same type, size and mtime) stays out until it changes again. One function, snapshot.decide, rules on each path before a byte is read: outside the work tree, under .git or beyond a symlinked folder is skipped; a symlink is stored as its target text, never followed; a fifo, socket or device is skipped; never_share names, over 5 MB, binary (not UTF-8 or a NUL byte, unless at most 1 MiB with an image, font or PDF signature) and secret-shaped content anywhere in the file are withheld. Only the scanned bytes are written, without filters",
+   "why": "edits made through Bash were never saved, symlinks were followed out of the repository, and a file git calls binary skipped the secret scan",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "supersedes": "D85",
+   "reconsider_when": "Intents land: files in held regions"
+  },
+  {
+   "id": "D102",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "When may the daemon push a snapshot?",
+   "decision": "Only right after POST /v1/tasks/{id}/snapshot with the claim answers 200; claim_lost makes the edits late work, never pushed. After a push the same route with the snapshot records it as the task's newest; the hub's lease_lapsed record names it",
+   "why": "renewing the lease before a push, which would keep a dead session's lease alive; fencing in git, which the origin cannot check",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "The origin can check a fencing token"
+  },
+  {
+   "id": "D103",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What happens when a push fails?",
+   "decision": "The daemon retries after 5 s, doubling to 30 s, until the origin answers; every record names the newest snapshot that reached the origin, which may be older than its diff",
+   "why": "a record with snapshot null after one failed push",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D104",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Which thread owns a held claim?",
+   "decision": "The work thread owns every held claim: claims, records, renewals, snapshots, pauses and late work run there, and the HTTP threads hand it the call and wait. A resumed turn runs on its own thread per session, a fork answer on its own (two at once); the stream thread only files events",
+   "why": "running claude -p --resume on the work thread, which stopped every lease renewal while one turn ran",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "A git push needs more than its 60 s limit"
+  },
+  {
+   "id": "D105",
+   "date": "2026-11-22",
+   "about": [
+    "protocol"
+   ],
+   "question": "Which numbers does the hub take?",
+   "decision": "Every number in a body is finite and within plus or minus 2^53 - 1, one rule in contract.parse; a resets_at_ms more than 8 days ahead is unknown, in the daemon's parse of Claude Code's resetsAt and again in the hub",
+   "why": "a usage reset of 10^20 that SQLite cannot store answered 500 and jammed the daemon's outbox",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "A usage window longer than a week"
+  },
+  {
+   "id": "D106",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What does the outbox do with a job the hub keeps refusing?",
+   "decision": "A 5xx while the hub answers a read-only GET /v1/network counts against that job; the third time it is parked with a daemon.parked log line and counted in status, and the queue moves on. A 5xx while the hub fails that probe too waits, as an outage",
+   "why": "retrying the head job forever, which held every later presence and receipt report",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "Parked jobs need a way back"
+  },
+  {
+   "id": "D107",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Who may call the daemon?",
+   "decision": "Requests with Host 127.0.0.1 or localhost at its port, no Origin header, and a JSON body; every route but the two Claude Code http hook routes also needs X-Pastor-Key from PASTOR_HOME/daemon.key, made at install or first start, mode 0600, sent by the hook scripts with curl -H @file and by the MCP server with --key-file",
+   "why": "an Origin check alone, which a local program skips; the key in the project's settings.json, which can be committed",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "Claude Code http hooks can send a header read from a file"
+  },
+  {
+   "id": "D108",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "Which files may a hook payload make the daemon read?",
+   "decision": "A transcript only as a regular file, opened non-blocking, at most its last 256 KiB or 1 MiB from an offset; session ids are parsed at the boundary (letters, digits, dot, underscore, dash, at most 128)",
+   "why": "a location rule under ~/.claude/projects, which refuses sessions run with their own CLAUDE_CONFIG_DIR, as the daemon cannot see the session's environment",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "Claude Code tells hooks its config folder"
+  },
+  {
+   "id": "D109",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "Which comes first, a message's wake or its receipt?",
+   "decision": "The hub appends wake.queued before receipt.updated in the same transaction; the daemon holds a wake that arrives before its message (up to 512) and attaches it when the message is filed, so a parked Stop waiter always claims",
+   "why": "the old order let a parked waiter take the message before its wake arrived, so no claim was made",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D110",
+   "date": "2026-11-22",
+   "about": [
+    "adapters"
+   ],
+   "question": "Which adapter verbs does the daemon call?",
+   "decision": "identify on every hook payload, presence on session hooks and on each event a resumed turn streams, inject for a tool boundary, wake for the text of a woken or resumed turn, resume and stream for a closed session, fork_ask for a question; a harness with no module (Codex) gets the shared identify, inject and wake in adapters/__init__.py. The conformance suite reads harness specifics (argv, recorded payloads, usage sources) from the driver",
+   "why": "verbs the daemon never called, so a T3 Code adapter's verbs would not run",
+   "by": "phase 3 fix round 1",
+   "source": "DECISIONS.md, Phase 3 fix round 1",
+   "reconsider_when": "Never"
   }
  ],
  "build_first": [

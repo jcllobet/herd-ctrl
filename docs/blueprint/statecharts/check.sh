@@ -43,6 +43,7 @@ run workrecord WorkRecord-safe.cfg view-workrecord.mjs out-safe pass
 run workrecord WorkRecord-norecord.cfg view-workrecord.mjs out-norecord NoSavedWorkLost
 run workrecord WorkRecord-agentintent.cfg view-workrecord.mjs out-agentintent IntentFollowsTheTask
 run workrecord WorkRecord-lapse.cfg view-workrecord.mjs out-lapse NoEditOverSavedWork
+run workrecord WorkRecord-nocheck.cfg view-workrecord.mjs out-nocheck NoPushWithoutALiveClaim
 
 echo "results in $dest"
 exit $failed

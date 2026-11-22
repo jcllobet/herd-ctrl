@@ -21,24 +21,24 @@ stateDiagram-v2
       s3: Jesus's agent edited, saved in the record
       s4: Jan's agent works from the record
       s5: Paused, newest edits only on the laptop
-      s6: Finished, on main
-      s7: Paused, edits saved in the record
+      s6: Paused, edits saved in the record
+      s7: Finished, on main
       [*] --> s0
       s0 --> s1: the agent edits a file
       s0 --> s2: the agent stops: out of usage, closed or asleep
       s1 --> s3: the daemon saves the edits off the laptop
       s1 --> s5: the agent stops: out of usage, closed or asleep
+      s1 --> s6: the agent stops: out of usage, closed or asleep
       s2 --> s4: Jan's agent takes the task
       s2 --> s0: Jesus's agent resumes
-      s1 --> s6: the agent pushes and finishes
+      s1 --> s7: the agent pushes and finishes
+      s3 --> s6: the agent stops: out of usage, closed or asleep
       s3 --> s1: the agent edits a file
-      s3 --> s7: the agent stops: out of usage, closed or asleep
       s5 --> s4: Jan's agent takes the task
+      s6 --> s3: Jesus's agent resumes
+      s6 --> s4: Jan's agent takes the task
+      s3 --> s7: the agent pushes and finishes
       s5 --> s1: Jesus's agent resumes
-      s5 --> s7: the daemon saves the edits off the laptop
-      s3 --> s6: the agent pushes and finishes
-      s7 --> s4: Jan's agent takes the task
-      s7 --> s3: Jesus's agent resumes
     }
     --
     state "Region" as r1 {
@@ -52,6 +52,7 @@ stateDiagram-v2
   class s0 blue
   class s0 bugPath
   class s1 blue
+  class s1 bugPath
   class s2 blue
   class s2 breaks
   class s2 bugPath
@@ -63,8 +64,9 @@ stateDiagram-v2
   class s5 blue
   class s5 breaks
   class s6 blue
+  class s6 breaks
+  class s6 bugPath
   class s7 blue
-  class s7 breaks
   class s8 blue
   class s8 bugPath
   class s8 repeats

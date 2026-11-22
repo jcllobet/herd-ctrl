@@ -54,7 +54,7 @@ delivery, wake routing, presence, read state, negotiation
 
 the daemon and the harness adapters that wake sessions
 
-- **[Daemon](#c-daemon)** · critical: one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots held files off the laptop, posts work records and late work, reports usage · 8 flows · used by 1
+- **[Daemon](#c-daemon)** · critical: one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage · 8 flows · used by 3
 - **[Harness adapters](#c-adapters)** · critical: one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping · 11 flows · used by 2
 - **[Install](#c-install)** · critical: joins the network and writes each harness's hooks, MCP server and agent instructions (Claude Code and T3 Code first) · 2 flows · used by 1
 - **[Intent hook](#c-guard)** · critical: the pre-edit hook client: asks the hub for a file intent before an edit, and denies the edit with the holder's note while another agent holds the region · 3 flows · used by 1
@@ -86,7 +86,7 @@ the pastor command and the demo app
 | Flow | Kind | Trigger | Critical | Goals | Through |
 |---|---|---|---|---|---|
 | [Agents settle a shared file between themselves](#f-f-coordinate) | event | an intent overlaps another agent's | yes | G-02, G-08 | Edit clashes → Harness adapters → Negotiation |
-| [Attach what the agent did to its task as a work record](#f-f-work-record) | event | an edit (snapshot only), a check-in, a pause, a completion, a handoff, or late work found on a laptop that woke | yes | G-08, G-11 | Daemon → Contract → Board follower |
+| [Attach what the agent did to its task as a work record](#f-f-work-record) | event | an edit (snapshot only), a check-in, a pause, a completion, a handoff, or late work found on a laptop that woke | yes | G-08, G-11 | Daemon → Board follower → Contract |
 | [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) | event | two plans for one region cannot both land | yes | G-03 | Negotiation → Harness adapters |
 | [Detect that two agents will touch the same file](#f-f-file-intent) | event | an agent's harness is about to read or edit a file | yes | G-02, G-07 | Intent hook → File intents → Edit clashes → Harness adapters |
 | [Pause a task whose controller stopped before it was done](#f-f-pause) | event | a usage or rate limit signal, a session end, a stop without a check-in, or a lapsed lease while a task is held | yes | G-11 | Harness adapters → Daemon → Board follower |
@@ -126,7 +126,7 @@ the pastor command and the demo app
 <a id="c-follower"></a>
 ### Board follower
 
-Section: hub. 3 files, 696 lines. follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes
+Section: hub. 3 files, 715 lines. follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes
 
 **Planned contract:** `follow_step`, `follow`, `dispatch`, `follow_task`, `ROUTES`.
 **Entry** (the only files other components may import): `src/hub/board/__init__.py`.
@@ -136,13 +136,13 @@ Section: hub. 3 files, 696 lines. follows the Board event log with a cursor and 
 - `src/hub/board/tasks.py`: `*` (2)
 
 Used by: [Watcher](#c-watcher) (2), [Hub API](#c-hub-api) (1), [Hub MCP](#c-hub-mcp) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Trust network](#c-network), [Board link](#c-boardlink), [Hub database](#c-db), [Hub events](#c-events).
-Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 2, 4, 5, 7), [One thread per task on every surface](#f-f-task-thread) (step 2), [Claim a task and control it](#f-f-task-claim) (step 1, 2, 3, 5, 6), [Redeliver unclaimed wakes](#f-f-watcher) (step 4, 6), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 4, 5), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 4, 5), [The agent that paused takes its task back](#f-f-resume) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Board link](#c-boardlink), [Hub database](#c-db), [Hub events](#c-events).
+Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 2, 4, 5, 7), [One thread per task on every surface](#f-f-task-thread) (step 2), [Claim a task and control it](#f-f-task-claim) (step 1, 2, 3, 5, 6), [Redeliver unclaimed wakes](#f-f-watcher) (step 4, 6), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 4, 5), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 3, 5, 6), [The agent that paused takes its task back](#f-f-resume) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1).
 
 <a id="c-delivery"></a>
 ### Delivery
 
-Section: hub. 6 files, 1109 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
+Section: hub. 6 files, 1110 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
 
 **Planned contract:** `deliver`, `mark`, `inbox_for`, `expire_due`.
 **Entry** (the only files other components may import): `src/hub/delivery/__init__.py`.
@@ -192,7 +192,7 @@ Section: hub. 1 files, 207 lines. wakes hosted agents with a signed webhook carr
 - `src/hub/webhooks/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Trust network](#c-network), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 2).
 
 <a id="c-hub-api"></a>
@@ -206,7 +206,7 @@ Section: hub. 1 files, 237 lines. REST under /v1, SSE, auth, the 1 s tick
 - `src/hub/api/__init__.py`: `create_server` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Hosted wake](#c-webhooks), [Watcher](#c-watcher), [Trust network](#c-network), [Edit clashes](#c-conflicts), [Board follower](#c-follower), [Presence and routes](#c-presence), [Hub MCP](#c-hub-mcp), [Hub events](#c-events), [Negotiation](#c-decisions), [Owner reports](#c-reports).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Board follower](#c-follower), [Negotiation](#c-decisions), [Watcher](#c-watcher), [Hub MCP](#c-hub-mcp), [Edit clashes](#c-conflicts), [Hub events](#c-events), [Hosted wake](#c-webhooks), [Trust network](#c-network), [Owner reports](#c-reports).
 Flows through it: [Identify the caller](#f-m-identity) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 1).
 
 <a id="c-hub-mcp"></a>
@@ -220,13 +220,13 @@ Section: hub. 1 files, 235 lines. the /mcp endpoint hosted agents read and reply
 - `src/hub/mcp/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Trust network](#c-network), [Board follower](#c-follower), [Hub database](#c-db).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Board follower](#c-follower), [Hub database](#c-db).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 3).
 
 <a id="c-db"></a>
 ### Hub database
 
-Section: hub. 15 files, 697 lines. the SQLite connection, transactions and migrations
+Section: hub. 16 files, 699 lines. the SQLite connection, transactions and migrations
 
 **Planned contract:** `connect`, `tx`.
 **Entry** (the only files other components may import): `src/hub/db/__init__.py`.
@@ -264,7 +264,7 @@ Section: hub. 3 files, 734 lines. the conflict ladder: task owner decides, then 
 - `src/hub/decisions/__init__.py`: `*` (3)
 
 Used by: [Hub API](#c-hub-api) (1), [Edit clashes](#c-conflicts) (1), [Owner reports](#c-reports) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Trust network](#c-network), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Owner veto window](#f-m-veto) (step 1, 2), [Pareto judge, an option behind a flag (not built)](#f-f-pareto) (step 1, 5, 6), [Owner report after a decision](#f-f-owner-report) (step 1), [Agents settle a shared file between themselves](#f-f-coordinate) (step 5), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 1, 3, 4, 5), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 3).
 
 <a id="c-reports"></a>
@@ -278,7 +278,7 @@ Section: hub. 1 files, 98 lines. writes each owner's report from a decision reco
 - `src/hub/reports/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Negotiation](#c-decisions), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Hub events](#c-events).
 Flows through it: [Owner report after a decision](#f-f-owner-report) (step 2).
 
 <a id="c-judge"></a>
@@ -335,7 +335,7 @@ Section: hub. 1 files, 43 lines. every 3 s: pauses tasks whose lease lapsed, mov
 - `src/hub/watcher/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Board follower](#c-follower), [Delivery](#c-delivery), [Contract](#c-contract), [Hub database](#c-db).
+Depends on: [Delivery](#c-delivery), [Board follower](#c-follower), [Contract](#c-contract), [Hub database](#c-db).
 Flows through it: [Redeliver unclaimed wakes](#f-f-watcher) (step 5), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 1, 2, 5), [Claim a handoff by its id](#f-m-handoff-claim) (step 2).
 
 <a id="c-github-sync"></a>
@@ -363,38 +363,38 @@ Flows through it: –.
 <a id="c-daemon"></a>
 ### Daemon
 
-Section: local. 13 files, 2136 lines. one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots held files off the laptop, posts work records and late work, reports usage
+Section: local. 13 files, 2371 lines. one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage
 
 **Planned contract:** `main`.
 **Entry** (the only files other components may import): `src/local/daemon/__init__.py`.
 **Tests:** `src/tests/test_daemon.py`.
 **Contract** (what other components use):
-- `src/local/daemon/__init__.py`: `run_daemon` (1)
+- `src/local/daemon/__init__.py`: `KEY_HEADER` (2), `key_file` (2), `read_key` (2), `ensure_key` (1), `run_daemon` (1)
 
-Used by: [pastor command](#c-cli) (1).
+Used by: [Install](#c-install) (1), [Local MCP tools](#c-local-mcp) (1), [pastor command](#c-cli) (1).
 Depends on: [Contract](#c-contract), [Harness adapters](#c-adapters), [Intent hook](#c-guard), [Negotiator](#c-negotiator).
 Flows through it: [Ask another person's agent without interrupting it](#f-f-ask) (step 4), [Wake an idle or closed session through its harness](#f-f-wake) (step 1, 2, 3, 4), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 2, 3), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 1, 2), [The agent that paused takes its task back](#f-f-resume) (step 1, 3), [Mention someone in a thread and get an answer](#f-f-mention) (step 7), [Claim a task and control it](#f-f-task-claim) (step 4), [Save the work off the laptop and post it as a work record](#f-m-work-record) (step 1).
 
 <a id="c-adapters"></a>
 ### Harness adapters
 
-Section: local. 8 files, 185 lines. one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping
+Section: local. 8 files, 194 lines. one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping
 
 **Planned contract:** `identify`, `presence`, `intent`, `inject`, `wake`, `resume`, `fork_ask`, `board_verbs`.
 **Entry** (the only files other components may import): `src/local/adapters/__init__.py`.
 **Tests:** `src/tests/test_wake.py`.
 **Contract** (what other components use):
-- `src/local/adapters/__init__.py`: `*` (1)
+- `src/local/adapters/__init__.py`: `*` (1), `Identity` (1)
 - `src/local/codex/__init__.py`: `launch_codex` (1)
 
-Used by: [Daemon](#c-daemon) (3), [pastor command](#c-cli) (1).
+Used by: [Daemon](#c-daemon) (4), [pastor command](#c-cli) (1).
 Depends on: [Contract](#c-contract).
 Flows through it: [Ask another person's agent without interrupting it](#f-f-ask) (step 5), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 1), [Claim a wake by its id](#f-m-wake-claim) (step 1), [Mention someone in a thread and get an answer](#f-f-mention) (step 8), [Detect that two agents will touch the same file](#f-f-file-intent) (step 5), [Agents settle a shared file between themselves](#f-f-coordinate) (step 2), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 2), [Wake an idle or closed session through its harness](#f-f-wake) (step 5, 6), [Push straight to main without worktrees](#f-f-mainline-push) (step 2, 3), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 6), [Claim a handoff by its id](#f-m-handoff-claim) (step 1).
 
 <a id="c-install"></a>
 ### Install
 
-Section: local. 2 files, 323 lines. joins the network and writes each harness's hooks, MCP server and agent instructions (Claude Code and T3 Code first)
+Section: local. 2 files, 328 lines. joins the network and writes each harness's hooks, MCP server and agent instructions (Claude Code and T3 Code first)
 
 **Planned contract:** `install`.
 **Entry** (the only files other components may import): `src/local/install/__init__.py`.
@@ -402,7 +402,7 @@ Section: local. 2 files, 323 lines. joins the network and writes each harness's 
 - `src/local/install/__init__.py`: `install_claude` (1), `install_codex` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract).
+Depends on: [Contract](#c-contract), [Daemon](#c-daemon).
 Flows through it: [Add a harness through an adapter](#f-f-adapter-join) (step 1), [Join the company's trust network](#f-f-join) (step 3).
 
 <a id="c-guard"></a>
@@ -422,7 +422,7 @@ Flows through it: [Ask for a file intent before an edit](#f-m-intent) (step 1, 3
 <a id="c-local-mcp"></a>
 ### Local MCP tools
 
-Section: local. 1 files, 111 lines. the pastor tools a session calls: post, read, inbox, claim, decide
+Section: local. 1 files, 115 lines. the pastor tools a session calls: post, read, inbox, claim, decide
 
 **Planned contract:** `serve_stdio`.
 **Entry** (the only files other components may import): `src/local/mcp/__init__.py`.
@@ -430,7 +430,7 @@ Section: local. 1 files, 111 lines. the pastor tools a session calls: post, read
 - `src/local/mcp/__init__.py`: `serve_stdio` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract).
+Depends on: [Contract](#c-contract), [Daemon](#c-daemon).
 Flows through it: [Mention someone in a thread and get an answer](#f-f-mention) (step 1).
 
 <a id="c-negotiator"></a>
@@ -465,19 +465,19 @@ Flows through it: [Reach Board through one client](#f-m-board-access) (step 1, 2
 <a id="c-contract"></a>
 ### Contract
 
-Section: protocol. 6 files, 484 lines. the JSON schemas, types and fixtures every side builds against, plus the mock hub
+Section: protocol. 6 files, 515 lines. the JSON schemas, types and fixtures every side builds against, plus the mock hub
 
 **Planned contract:** `validate`, `PastorError`, `check_work_record`, `diff_sha256`, `SCHEMA`, `BLOCK_SCHEMA`, `summary`.
 **Entry** (the only files other components may import): `src/contract/__init__.py`.
 **Tests:** `src/tests/test_contract.py`, `src/tests/test_flow_work_record.py`.
 **Contract** (what other components use):
 - `src/contract/__init__.py`: `parse` (8), `SCHEMAS` (5), `DecisionRecord` (3), `ACTS_BY_MODE` (2), `Decision` (2), `Thread` (2), `AgentCard` (1), `BLOCK_SCHEMA` (1), `Envelope` (1), `PastorEvent` (1), `check_work_record` (1), `diff_sha256` (1), and 1 more
-- `src/contract/platform.py`: `PastorError` (17), `log_event` (16), `now_ms` (14), `new_id` (9), `load_config` (5), `OWNER_NAME` (1)
+- `src/contract/platform.py`: `PastorError` (17), `log_event` (16), `now_ms` (14), `new_id` (9), `load_config` (5), `reset_at` (3), `read_regular` (2), `OWNER_NAME` (1)
 - `src/contract/records.py`: `INLINE_DIFF_BYTES` (1), `MAX_FILES` (1), `RECORD_BYTES` (1), `check_work_record` (1), `diff_sha256` (1), `record_bytes` (1)
 
 Used by: [Daemon](#c-daemon) (16), [Delivery](#c-delivery) (5), [Negotiator](#c-negotiator) (5), [Negotiation](#c-decisions) (4), [Board follower](#c-follower) (3), [Hub API](#c-hub-api) (2), [Hub events](#c-events) (2), [Hub MCP](#c-hub-mcp) (2), [Trust network](#c-network) (2), [Presence and routes](#c-presence) (2), [Owner reports](#c-reports) (2), [Hosted wake](#c-webhooks) (2).
 Depends on: –.
-Flows through it: [Attach what the agent did to its task as a work record](#f-f-work-record) (step 3).
+Flows through it: [Attach what the agent did to its task as a work record](#f-f-work-record) (step 4).
 
 <a id="c-demo"></a>
 ### Demo
@@ -534,7 +534,7 @@ Each store, the one component that may write it, and who writes it in the code.
 | File intents | table | File intents | none found | one live holder per (repository, file, region); the holder pulls main when the intent is granted (statecharts/mainline); an intent is released only when the holder's commit is on origin/main; when its controller stops it is parked on the task, moved to the next controller, or freed at the park deadline (statecharts/mainline, statecharts/workrecord); a read records interest only; it never blocks and never sends a message | Ask for a file intent before an edit, Detect that two agents will touch the same file, Redeliver unclaimed wakes, Push straight to main without worktrees, Pause a task whose controller stopped before it was done, Hand a paused task to another member's agent with usage left, The agent that paused takes its task back, Claim a handoff by its id |
 | Handoff offers | table | Watcher | none found | one open offer per paused task: conditional insert; claimed once by its id, only while open; closed by a veto, a resume or its deadline (statecharts/handoff); at most 3 moves per task; each agent offered once per pause | Redeliver unclaimed wakes, Hand a paused task to another member's agent with usage left, The agent that paused takes its task back, Claim a handoff by its id |
 | Work records and their snapshots | state | Daemon | none found | the record is one Board message in the task thread: a pastor.work_record_summary@1 block and the full record attached; only records the hub posted and indexed are records; one writer per task: its controller's daemon; late work only as a late_work record; no withheld file, secret, transcript or credential in a record or snapshot | Pause a task whose controller stopped before it was done, Attach what the agent did to its task as a work record, Save the work off the laptop and post it as a work record |
-| Hub task index | table | Board follower | Board follower (8), **Delivery (1) outside the owner** | one row per Board task: the hub's t_ id, the Board task id, the Board claim token while held; state moves only along the task chart (src/hub/board/chart.py), by a conditional update on state and epoch; Board decides what Board owns: every task event and labels.changed makes the follower read the task's root and apply the one chart move (BOARD_*) that brings the hub's state to Board's; a held task's controller is told and its claim ends; a write is accepted only from the controller holding the matching claim while working or checkin, and a check-in renews the Board claim first, so a claim Board ended is refused; a Board claim is made with a token derived from the hub secret, the task and its epoch, so a claim the hub made but did not commit is recognized and released; work_records: one row per work record the hub posted (task, seq, Board message, attachment), written in the same transaction as the post; records are read only through it | Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface, Redeliver unclaimed wakes, The agent that paused takes its task back |
+| Hub task index | table | Board follower | Board follower (9), **Delivery (1) outside the owner** | one row per Board task: the hub's t_ id, the Board task id, the Board claim token while held; state moves only along the task chart (src/hub/board/chart.py), by a conditional update on state and epoch; Board decides what Board owns: every task event and labels.changed makes the follower read the task's root and apply the one chart move (BOARD_*) that brings the hub's state to Board's; a held task's controller is told and its claim ends; a write is accepted only from the controller holding the matching claim while working or checkin, and a check-in renews the Board claim first, so a claim Board ended is refused; a Board claim is made with a token derived from the hub secret, the task and its epoch, so a claim the hub made but did not commit is recognized and released; work_records: one row per work record the hub posted (task, seq, Board message, attachment), written in the same transaction as the post; records are read only through it | Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface, Redeliver unclaimed wakes, The agent that paused takes its task back |
 | Claims the hub MCP holds for hosted agents | table | Hub MCP | Hub MCP (2) | one claim per agent and task, never returned to the agent; deleted by a trigger when the task's controller changes, so a lost claim leaves no row |  |
 | Hub thread index and delivery cache | table | Delivery | Delivery (8), **Board follower (1) outside the owner** | one thread row per Board root, looked up by its repository and root; a message is stored once, keyed by its Board id within its repository, so a replay changes nothing; message text is a delivery cache of the Board thread (D38); a Board edit or delete rewrites every copy, the event log's included | Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface, Redeliver unclaimed wakes, The agent that paused takes its task back |
 | Repository to Board channel map | table | Presence and routes | **Board follower (1) outside the owner**, Presence and routes (1) | one channel per repository and one repository per channel: both columns UNIQUE; a repository whose natural channel another holds is refused at registration (409); the follower finds an event's repository only here, never by recomputing a name; backfilled_ms is set once the follower has indexed every Board task the channel had when the repository was bound | Claim a task and control it, Follow the Board event log, Join the company's trust network, One thread per task on every surface, Ask another person's agent without interrupting it, Attach what the agent did to its task as a work record, Pause a task whose controller stopped before it was done, Remove a member |
@@ -814,26 +814,29 @@ Kind: event. Trigger: an edit (snapshot only), a check-in, a pause, a completion
 sequenceDiagram
   autonumber
   participant c_daemon_1f15f as Daemon
-  participant c_contract_800c3 as Contract
   participant c_follower_157f6 as Board follower
-  Note over c_daemon_1f15f: after an edit, at most every 30 s, build a …
-  Note over c_daemon_1f15f: leave out ignored and never-share files#59; …
-  c_daemon_1f15f->>c_contract_800c3: build pastor.work_record@1: base, commits on …
+  participant c_contract_800c3 as Contract
+  Note over c_daemon_1f15f: every 30 s and after tool activity, commit …
+  Note over c_daemon_1f15f: rule on each path before a byte is read: skip …
+  c_daemon_1f15f->>c_follower_157f6: keep the pushed snapshot as the task's …
+  c_follower_157f6->>c_contract_800c3: build pastor.work_record@1: base, commits on …
   c_contract_800c3->>c_follower_157f6: post the record as a pastor.work_record@1 …
   Note over c_follower_157f6: keep only the record number and the snapshot …
 ```
 
-1. **Daemon**: after an edit, at most every 30 s, build a commit of the held files from a temporary index and push it to refs/pastor/work/&lt;task&gt;; the person's files and index are untouched `src/local/daemon/work.py#Work.snapshot` · logs `record.snapshot`
-2. **Daemon**: leave out ignored and never-share files; withhold any file with a secret match; withhold files over 5 MB `src/local/daemon/snapshot.py#save` · logs `record.withheld`
-3. **Contract**: build pastor.work_record@1: base, commits on main, snapshot, files, diff up to 32 KiB with its hash, withheld, intents, note, tests `src/contract/records.py#check_work_record` · logs `record.built`
-4. **Board follower**: post the record as a pastor.work_record@1 block in the task thread through boardlink; a record over Board's 10,000 characters keeps its full diff in an attachment `src/hub/board/tasks.py#_post_record` · logs `record.posted`
-5. **Board follower**: keep only the record number and the snapshot commit `src/hub/board/tasks.py#_post_record` · logs `record.indexed`
+1. **Daemon**: every 30 s and after tool activity, commit HEAD plus every path changed since the claim, whoever changed it, from a temporary index; ask the hub that the claim is live (POST /v1/tasks/{id}/snapshot), then push it to refs/pastor/work/&lt;task&gt;; the person's files and index are untouched, and their changes from before the claim stay out `src/local/daemon/work.py#Work.share` · logs `record.snapshot`
+2. **Daemon**: rule on each path before a byte is read: skip what is outside the work tree, beyond a symlinked folder or not a file; store a symlink as its target text; withhold never-share names, files over 5 MB, binary content, and any file whose content has a secret shape `src/local/daemon/snapshot.py#save` · logs `record.left_out`
+3. **Board follower**: keep the pushed snapshot as the task's newest, without moving the lease; the hub's own lease_lapsed record names it `src/hub/board/tasks.py#snapshot` · logs `task.snapshot`
+4. **Contract**: build pastor.work_record@1: base, commits on main, snapshot, files, diff up to 32 KiB with its hash, withheld, intents, note, tests `src/contract/records.py#check_work_record` · logs `record.built`
+5. **Board follower**: post the record as a pastor.work_record@1 block in the task thread through boardlink; a record over Board's 10,000 characters keeps its full diff in an attachment `src/hub/board/tasks.py#_post_record` · logs `record.posted`
+6. **Board follower**: keep only the record number and the snapshot commit `src/hub/board/tasks.py#_post_record` · logs `record.indexed`
 
 **Required by policy:** work-leaves-the-laptop (m-work-record).
 
 **When it fails:**
-- Step 1: the push fails: retry; the next record names the last good snapshot
-- Step 4: the block would pass 64 KiB: the diff is cut to the first hunks per file and marked truncated; the snapshot keeps all of it
+- Step 1: the claim is no longer live, after a restart too: the edits are posted as a late_work record and never pushed
+- Step 1: the push fails: retried after 5 s, doubling to 30 s, until the origin answers; every record names the last good snapshot
+- Step 5: the block would pass 64 KiB: the diff is cut to the first hunks per file and marked truncated; the snapshot keeps all of it
 
 **Edge cases:**
 - a successor applies a record → it pulls main, fetches the snapshot with its own git login, checks the hash and that base is on main, and applies with a three-way merge; clean inside the moved regions
@@ -943,14 +946,14 @@ sequenceDiagram
   participant c_daemon_1f15f as Daemon
   participant c_follower_157f6 as Board follower
   Note over c_adapters_eabb6: turn the harness signal into presence limited …
-  c_adapters_eabb6->>c_daemon_1f15f: take a last snapshot of the held files onto …
+  c_adapters_eabb6->>c_daemon_1f15f: take a last snapshot of every path changed …
   Note over c_daemon_1f15f: post a paused work record with the reason and …
   c_daemon_1f15f->>c_follower_157f6: pause the task: the claim ends#59; the hub keeps …
   Note over c_follower_157f6: the watcher finds a lapsed lease with no …
 ```
 
 1. **Harness adapters**: turn the harness signal into presence limited with its reset time: Claude Code StopFailure rate_limit or billing_error, rate_limit_event in claude -p output, T3 rate-limit turn error (assumed) `src/local/adapters/claude_code.py#presence` · logs `pause.signal`
-2. **Daemon**: take a last snapshot of the held files onto refs/pastor/work/&lt;task&gt; `src/local/daemon/work.py#Work.pause` · logs `pause.snapshot`
+2. **Daemon**: take a last snapshot of every path changed since the claim, pushed only while the claim is live `src/local/daemon/work.py#Work.pause` · logs `pause.snapshot`
 3. **Daemon**: post a paused work record with the reason and reset time (f-work-record) `src/local/daemon/work.py#Work.pause` · logs `pause.record`
 4. **Board follower**: pause the task: the claim ends; the hub keeps holding the Board claim under the paused controller's profile, labelled pastor.paused=&lt;reason&gt; (parking intents comes with file intents) `src/hub/board/tasks.py#post_record` · logs `task.paused`
 5. **Board follower**: the watcher finds a lapsed lease with no signal; the task pauses the same way, with a hub-written paused record naming the last saved one `src/hub/board/tasks.py#lapse` · logs `task.paused`
@@ -1030,7 +1033,7 @@ sequenceDiagram
 1. **Daemon**: read the session's state from its last adapter signal `src/local/daemon/runtime.py#Daemon._on_wake` · logs `wake.state`
 2. **Daemon**: busy: hold it for the next turn (Claude Code at Stop, T3 Code queues it itself) `src/local/daemon/runtime.py#Daemon.admit` · logs `wake.queued`
 3. **Daemon**: idle Claude Code: the armed async Stop hook returns it and the session starts a turn `src/local/daemon/hooks.py#_park` · logs `wake.rewake`
-4. **Daemon**: closed Claude Code: claude -p --resume in the project, if the owner allowed it `src/local/daemon/runtime.py#Daemon.resume` · logs `wake.resume`
+4. **Daemon**: closed Claude Code: claude -p --resume in the project, if the owner allowed it, on its own thread so lease renewals go on `src/local/daemon/runtime.py#Daemon.resume` · logs `wake.resume`
 5. **Harness adapters**: T3 Code: t3 thread send; an idle thread starts a turn, a busy one queues it (not built yet) · logs `wake.t3_send`
 6. **Harness adapters**: T3 server stopped: start T3 if allowed, then send again (not built yet) · logs `wake.t3_start`
 7. **Delivery**: the turn claims the wake by id `src/hub/delivery/wakes.py#claim` · logs `wake.claimed`
@@ -1623,11 +1626,11 @@ sequenceDiagram
   autonumber
   participant c_daemon_1f15f as Daemon
   participant c_boardlink_89f9e as Board link
-  Note over c_daemon_1f15f: snapshot the held files to …
+  Note over c_daemon_1f15f: snapshot the task's changed files to …
   c_daemon_1f15f->>c_boardlink_89f9e: post the pastor.work_record@1 block in the …
 ```
 
-1. **Daemon**: snapshot the held files to refs/pastor/work/&lt;task&gt;, withholding secrets and never-share files (not built yet) · logs `record.snapshot`
+1. **Daemon**: snapshot the task's changed files to refs/pastor/work/&lt;task&gt; under a live claim, withholding secrets, binary content and never-share files (not built yet) · logs `record.snapshot`
 2. **Board link**: post the pastor.work_record@1 block in the task thread (not built yet) · logs `record.posted`
 
 **When it fails:**
@@ -2114,6 +2117,16 @@ Settled questions. An agent follows these and cites them instead of asking again
 | D98 | 2026-11-22 | delivery | What may a fork reveal? | Only what is about the named repository (or the project when none is named), never secrets or personal details; the answer passes the snapshot's secret scan or the question expires with that reason; the owner turns answers off per project with pastor install claude --no-answers, or for all with * in answers-off.json | an owner-approves mode, left out as not cheap | Owners ask to approve answers |
 | D99 | 2026-11-22 | delivery | Whose usage does a fork spend? | The asked owner's, on their laptop and account; a question to an agent out of usage expires at once | sending the session to the asker, which the Never list forbids | Never |
 | D100 | 2026-11-22 | delivery | What happens to the fork's transcript? | It is never written: --no-session-persistence | keeping it for audit, which copies the person's session | Owners want an audit of answers |
+| D101 | 2026-11-22 | daemon | What does a snapshot hold? | HEAD plus every path changed since the claim, whoever changed it: tracked changes against HEAD and new files git does not ignore; a path the person had changed before the claim (same type, size and mtime) stays out until it changes again. One function, snapshot.decide, rules on each path before a byte is read: outside the work tree, under .git or beyond a symlinked folder is skipped; a symlink is stored as its target text, never followed; a fifo, socket or device is skipped; never_share names, over 5 MB, binary (not UTF-8 or a NUL byte, unless at most 1 MiB with an image, font or PDF signature) and secret-shaped content anywhere in the file are withheld. Only the scanned bytes are written, without filters | edits made through Bash were never saved, symlinks were followed out of the repository, and a file git calls binary skipped the secret scan | Intents land: files in held regions |
+| D102 | 2026-11-22 | daemon | When may the daemon push a snapshot? | Only right after POST /v1/tasks/{id}/snapshot with the claim answers 200; claim_lost makes the edits late work, never pushed. After a push the same route with the snapshot records it as the task's newest; the hub's lease_lapsed record names it | renewing the lease before a push, which would keep a dead session's lease alive; fencing in git, which the origin cannot check | The origin can check a fencing token |
+| D103 | 2026-11-22 | daemon | What happens when a push fails? | The daemon retries after 5 s, doubling to 30 s, until the origin answers; every record names the newest snapshot that reached the origin, which may be older than its diff | a record with snapshot null after one failed push | Never |
+| D104 | 2026-11-22 | daemon | Which thread owns a held claim? | The work thread owns every held claim: claims, records, renewals, snapshots, pauses and late work run there, and the HTTP threads hand it the call and wait. A resumed turn runs on its own thread per session, a fork answer on its own (two at once); the stream thread only files events | running claude -p --resume on the work thread, which stopped every lease renewal while one turn ran | A git push needs more than its 60 s limit |
+| D105 | 2026-11-22 | protocol | Which numbers does the hub take? | Every number in a body is finite and within plus or minus 2^53 - 1, one rule in contract.parse; a resets_at_ms more than 8 days ahead is unknown, in the daemon's parse of Claude Code's resetsAt and again in the hub | a usage reset of 10^20 that SQLite cannot store answered 500 and jammed the daemon's outbox | A usage window longer than a week |
+| D106 | 2026-11-22 | daemon | What does the outbox do with a job the hub keeps refusing? | A 5xx while the hub answers a read-only GET /v1/network counts against that job; the third time it is parked with a daemon.parked log line and counted in status, and the queue moves on. A 5xx while the hub fails that probe too waits, as an outage | retrying the head job forever, which held every later presence and receipt report | Parked jobs need a way back |
+| D107 | 2026-11-22 | daemon | Who may call the daemon? | Requests with Host 127.0.0.1 or localhost at its port, no Origin header, and a JSON body; every route but the two Claude Code http hook routes also needs X-Pastor-Key from PASTOR_HOME/daemon.key, made at install or first start, mode 0600, sent by the hook scripts with curl -H @file and by the MCP server with --key-file | an Origin check alone, which a local program skips; the key in the project's settings.json, which can be committed | Claude Code http hooks can send a header read from a file |
+| D108 | 2026-11-22 | daemon | Which files may a hook payload make the daemon read? | A transcript only as a regular file, opened non-blocking, at most its last 256 KiB or 1 MiB from an offset; session ids are parsed at the boundary (letters, digits, dot, underscore, dash, at most 128) | a location rule under ~/.claude/projects, which refuses sessions run with their own CLAUDE_CONFIG_DIR, as the daemon cannot see the session's environment | Claude Code tells hooks its config folder |
+| D109 | 2026-11-22 | delivery | Which comes first, a message's wake or its receipt? | The hub appends wake.queued before receipt.updated in the same transaction; the daemon holds a wake that arrives before its message (up to 512) and attaches it when the message is filed, so a parked Stop waiter always claims | the old order let a parked waiter take the message before its wake arrived, so no claim was made | Never |
+| D110 | 2026-11-22 | adapters | Which adapter verbs does the daemon call? | identify on every hook payload, presence on session hooks and on each event a resumed turn streams, inject for a tool boundary, wake for the text of a woken or resumed turn, resume and stream for a closed session, fork_ask for a question; a harness with no module (Codex) gets the shared identify, inject and wake in adapters/__init__.py. The conformance suite reads harness specifics (argv, recorded payloads, usage sources) from the driver | verbs the daemon never called, so a T3 Code adapter's verbs would not run | Never |
 
 ## Reached by nothing
 

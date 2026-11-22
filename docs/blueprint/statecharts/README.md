@@ -9,7 +9,7 @@ export TLA2TOOLS=/path/to/tla2tools.jar JAVA=/path/to/java   # or let the comman
 <pstack>/skills/statechart/scripts/statechart mainline/Mainline.tla --config mainline/Mainline-safe.cfg --view mainline/view.mjs --out /tmp/mainline-safe
 ```
 
-Or rerun all 23 configurations at once. `check.sh` exits non-zero unless every safe configuration passes and every naive one breaks the rule it names:
+Or rerun all 26 configurations at once. `check.sh` exits non-zero unless every safe configuration passes and every naive one breaks the rule it names:
 
 ```sh
 STATECHART=<pstack>/skills/statechart/scripts/statechart ./check.sh /tmp/statecharts
@@ -42,12 +42,15 @@ The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's
 | Handoff | a claim checks only that it was offered once | 1,350 | NoTakeoverAfterVeto breaks in 4 steps; AtMostOneTakeoverPerPause breaks in 5 |
 | Handoff | offered without checking usage | 720 | NoHandoffToAnAgentOutOfUsage breaks in 3 steps; EveryPauseEnds fails |
 | Handoff | a former controller's old claim still accepted | 546 | NoWriteFromAFormerController breaks in 3 steps; NoWriteOverTheSuccessor breaks in 5 |
-| Unfinished work (`workrecord/`) | snapshot off the laptop, record carried, intents parked on the task (design) | 147 | all 5 rules hold, including EveryTaskEnds |
-| Unfinished work | successor starts from main, without the record | 141 | NoSavedWorkLost breaks in 5 steps |
+| Unfinished work (`workrecord/`) | snapshot off the laptop only under a live claim, record carried, intents parked on the task (design) | 147 | all 6 rules hold, including EveryTaskEnds and NoPushWithoutALiveClaim |
+| Unfinished work | successor starts from main, without the record | 141 | NoSavedWorkLost breaks in 4 steps |
 | Unfinished work | intent stays with the agent that stopped | 87 | IntentFollowsTheTask breaks in 1 step; the successor deadlocks in 2; EveryTaskEnds fails |
-| Unfinished work | intent freed when the lease lapses (revision 2 as approved) | 213 | NoEditOverSavedWork breaks in 4 steps |
+| Unfinished work | intent freed when the lease lapses (revision 2 as approved) | 213 | NoEditOverSavedWork breaks in 3 steps |
+| Unfinished work | the daemon pushes without asking the hub whether its claim is live | 224 | NoPushWithoutALiveClaim breaks in 4 steps: the agent finishes and its daemon still pushes a snapshot; NoSavedWorkLost breaks in 6 |
 
 The unfinished-work amendment changed the task configurations: MaxSplits is now 0. A split has the same effect on the task as a renew, and the extra counter pushed the design run past the 500 state chart budget. Every other configuration from before reran with the same state counts and the same results.
+
+The phase 3 fix (2026-11-22) added `PushCheck` and `NoPushWithoutALiveClaim` to `workrecord`: the daemon pushes only right after the hub says the claim is live, and a pause it posts takes its snapshot under that claim, so `AStops` saves the edits when the laptop stays awake. The safe and naive configurations reach the same states as before; the shortest breaks of `out-norecord` and `out-lapse` are one step shorter.
 
 The amendment's main finding came from the checker: the approved revision 2 released an intent when the lease lapsed, and `workrecord/out-lapse` shows another task's agent editing over saved, unapplied work in 4 steps. Intents are now parked on the task.
 
