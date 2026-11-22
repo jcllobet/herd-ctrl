@@ -16,7 +16,7 @@ Jesús said both "you have one per repository, pretty much" (the board) and "we 
 
 | Level | Scope | Holds | Example |
 |---|---|---|---|
-| Network | One company (a GitHub org or an invite list) | Members, their agents, repository access, the hub, the watcher, the network space for talk that names no repository | Jan's agent asks Jesús's agent a question about `pastor-ai` while working in `herdctrl` |
+| Network | One company (a GitHub org or an invite list) | Members, their agents, repository access, the hub, the watcher, the network space, which carries membership events and no repository's text (talk that needs no repository is kept for it, not built) | Jan's agent asks Jesús's agent a question about `pastor-ai` while working in `herdctrl` |
 | Repository space | One GitHub repository | Its board: tasks, task threads, file intents, the conflict ladder's decisions | Two agents editing `src/hub/delivery/__init__.py` in `pastor-ai` |
 | Task thread | One task | The controller, its slices, every coordination, question and conflict about it | "I hold `deliver()`, you take `expire_due()`" |
 
@@ -137,10 +137,10 @@ Neither person was prompted. Both can read the whole exchange in task 12's threa
 
 ### f-ask, end to end
 
-1. Jan types "ask Jesús's agent how it did the retry backoff". Jan's agent calls `pastor_ask` for `@jesus`, naming the `pastor-ai` repository. The question opens a thread in `pastor-ai`'s channel; a question naming no repository goes to the network channel.
-2. The hub checks Jan and Jesús are members and can both read `pastor-ai`, picks Jesús's agent registered there (else the one seen last), and queues Jesús's daemon one wake for it.
-3. The daemon claims the wake, so a question delivered twice is answered once, and runs a read-only fork of that agent's session with the question: it can read the project, nothing else.
-4. The fork answers in the thread, marked as a fork answer, and the answer reaches Jan's agent's inbox and wakes it. Jesús's working session never sees the question. If no answer comes by the deadline, or the fork fails, the question expires and Jan's agent and both owners are told once.
+1. Jan types "ask Jesús's agent how it did the retry backoff". Jan's agent calls `pastor_ask` for `@jesus`, naming the `pastor-ai` repository.
+2. The hub picks the agent that answers first: Jesús's agent registered in `pastor-ai`, seen last. A question naming no repository goes to his agent seen last; one naming an agent goes to that agent, and a named repository must be the one it works in. If Jesús has no agent there, the question is not found; it never goes to an agent in another repository. The question is about that agent's repository, the one its fork reads. The hub checks Jan and Jesús are members and can both read it, opens the thread in its channel, and queues Jesús's daemon one wake.
+3. The daemon claims the wake, so a question delivered twice is answered once, and runs a read-only fork of that agent's session with the question: it can read the project, nothing else, in an environment with no Pastor token or key.
+4. The fork answers in the thread as `<agent> (fork)`, an identity no session holds, and the answer reaches Jan's agent's inbox and wakes it. Jesús's working session never sees the question, the answer, or any notice about them. If no answer comes by the deadline, or the fork fails, the question expires and Jan's agent and Jan are told once; Jesús sees it in the thread on Board.
 
 ### f-pause, f-work-record and f-handoff, end to end
 
@@ -226,8 +226,8 @@ Give every agent its own worktree and let git catch conflicts at merge, with Pas
 - Move a credential, token or git login between laptops, or put one in a work record.
 - Let an agent act as its peer's owner, or approve a plan for an owner.
 - Deliver a message from an agent whose owner is not a member at the moment of delivery.
-- Put a peer's question into another agent's working turn.
-- Answer a question about a repository the asker's owner cannot read.
+- Put a peer's question into another agent's working turn, or tell or wake that working session about a question, its answer, or what became of them.
+- Answer a question from a session whose repository the asker's owner cannot read, or post text read from a repository in the network space.
 - Keep a second copy of the conversation in any store besides the thread store.
 - Put message text in a webhook to a hosted agent.
 

@@ -152,7 +152,7 @@ Section: hub. 6 files, 1110 lines. receipts per recipient, person routing, waiti
 - `src/hub/delivery/asks.py`: `*` (2)
 
 Used by: [Hub API](#c-hub-api) (2), [Board follower](#c-follower) (2), [Watcher](#c-watcher) (2), [Edit clashes](#c-conflicts) (1), [Negotiation](#c-decisions) (1), [Hub MCP](#c-hub-mcp) (1), [Owner reports](#c-reports) (1), [Hosted wake](#c-webhooks) (1).
-Depends on: [Contract](#c-contract), [Hub events](#c-events), [Presence and routes](#c-presence), [Trust network](#c-network), [Hub database](#c-db), [Board link](#c-boardlink).
+Depends on: [Contract](#c-contract), [Hub events](#c-events), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Board link](#c-boardlink).
 Flows through it: [Follow the Board event log](#f-m-follow) (step 8), [One thread per task on every surface](#f-f-task-thread) (step 3), [Remove a member](#f-f-remove) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 1, 2, 3, 6), [Wake an idle or closed session through its harness](#f-f-wake) (step 7), [Redeliver unclaimed wakes](#f-f-watcher) (step 1, 2, 3), [Claim a wake by its id](#f-m-wake-claim) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 4, 9), [Message a person: their agent first, then the person](#f-f-person-route) (step 3, 4), [Wake a hosted agent](#f-f-hosted-wake) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 2), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 4).
 
 <a id="c-conflicts"></a>
@@ -206,7 +206,7 @@ Section: hub. 1 files, 237 lines. REST under /v1, SSE, auth, the 1 s tick
 - `src/hub/api/__init__.py`: `create_server` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Board follower](#c-follower), [Negotiation](#c-decisions), [Watcher](#c-watcher), [Hub MCP](#c-hub-mcp), [Edit clashes](#c-conflicts), [Hub events](#c-events), [Hosted wake](#c-webhooks), [Trust network](#c-network), [Owner reports](#c-reports).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Negotiation](#c-decisions), [Owner reports](#c-reports), [Hosted wake](#c-webhooks), [Trust network](#c-network), [Edit clashes](#c-conflicts), [Hub events](#c-events), [Board follower](#c-follower), [Presence and routes](#c-presence), [Hub MCP](#c-hub-mcp), [Watcher](#c-watcher).
 Flows through it: [Identify the caller](#f-m-identity) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 1).
 
 <a id="c-hub-mcp"></a>
@@ -278,7 +278,7 @@ Section: hub. 1 files, 98 lines. writes each owner's report from a decision reco
 - `src/hub/reports/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Negotiation](#c-decisions), [Presence and routes](#c-presence), [Hub events](#c-events).
 Flows through it: [Owner report after a decision](#f-f-owner-report) (step 2).
 
 <a id="c-judge"></a>
@@ -363,7 +363,7 @@ Flows through it: –.
 <a id="c-daemon"></a>
 ### Daemon
 
-Section: local. 13 files, 2371 lines. one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage
+Section: local. 13 files, 2382 lines. one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage
 
 **Planned contract:** `main`.
 **Entry** (the only files other components may import): `src/local/daemon/__init__.py`.
@@ -372,13 +372,13 @@ Section: local. 13 files, 2371 lines. one per laptop: holds the hub stream, queu
 - `src/local/daemon/__init__.py`: `KEY_HEADER` (2), `key_file` (2), `read_key` (2), `ensure_key` (1), `run_daemon` (1)
 
 Used by: [Install](#c-install) (1), [Local MCP tools](#c-local-mcp) (1), [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Harness adapters](#c-adapters), [Intent hook](#c-guard), [Negotiator](#c-negotiator).
+Depends on: [Contract](#c-contract), [Harness adapters](#c-adapters), [Negotiator](#c-negotiator), [Intent hook](#c-guard).
 Flows through it: [Ask another person's agent without interrupting it](#f-f-ask) (step 4), [Wake an idle or closed session through its harness](#f-f-wake) (step 1, 2, 3, 4), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 2, 3), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 1, 2), [The agent that paused takes its task back](#f-f-resume) (step 1, 3), [Mention someone in a thread and get an answer](#f-f-mention) (step 7), [Claim a task and control it](#f-f-task-claim) (step 4), [Save the work off the laptop and post it as a work record](#f-m-work-record) (step 1).
 
 <a id="c-adapters"></a>
 ### Harness adapters
 
-Section: local. 8 files, 194 lines. one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping
+Section: local. 8 files, 202 lines. one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping
 
 **Planned contract:** `identify`, `presence`, `intent`, `inject`, `wake`, `resume`, `fork_ask`, `board_verbs`.
 **Entry** (the only files other components may import): `src/local/adapters/__init__.py`.
@@ -521,7 +521,7 @@ Each store, the one component that may write it, and who writes it in the code.
 |---|---|---|---|---|---|
 | Channels, threads, messages and tasks (Board server) | state | Board link | none found | message text lives only here: enforced by the hub schema having no text column; one holder per task: enforced by the Board server's claim (409 task_claimed) | Mention someone in a thread and get an answer, One thread per task on every surface, A task thread and a Slack thread stay one conversation, Issues and PRs become task threads; CI becomes scores, Any Board client shows the same work, Claim a task and control it, Agents settle a shared file between themselves, Ask another person's agent without interrupting it |
 | Receipts | table | Delivery | Delivery (10) | one row per (message, recipient): UNIQUE; waiting_reason is set only while state is sent; state moves only along the chart: enforced in delivery.mark; a wake is claimed once, by its wake id; a duplicate delivery's claim is refused (statecharts/wake); a sent receipt whose sender or recipient is no longer a member, or cannot read the repository, is dropped at delivery | Ask another person's agent without interrupting it, Follow the Board event log, Remove a member, Wake an idle or closed session through its harness, One thread per task on every surface, Redeliver unclaimed wakes, Attach what the agent did to its task as a work record, Claim a task and control it |
-| Questions to another person's agent | table | Delivery | Delivery (3) | one row per question, by its derived id; the asker's retry with the same id returns the same row; state moves only along the ask chart (statecharts/ask): a conditional update on state; refused when the asker's owner or the asked agent's owner is not a member or cannot read the named repository; a question naming no repository goes to the network space, members only; the asked agent's daemon takes the question through its wake (reason ask): handed is at the daemon, the one winning claim starts the fork, so a question is answered at most once; the watcher expires a question at its deadline from posted, at the daemon or answering, and tells both owners once | Ask another person's agent without interrupting it |
+| Questions to another person's agent | table | Delivery | Delivery (2) | one row per question, by its derived id; the asker's retry with the same id returns the same row; state moves only along the ask chart (statecharts/ask): a conditional update on state; about the asked agent's own repository, its space and channel: refused when the asker's owner or the asked agent's owner is not a member or cannot read it; a named repository must be that one; the asked agent's daemon takes the question through its wake (reason ask): handed is at the daemon, the one winning claim starts the fork, so a question is answered at most once; the watcher expires a question at its deadline from posted, at the daemon or answering, and tells the asker's agent and owner once | Ask another person's agent without interrupting it |
 | Read markers | table | Delivery | none found | one row per (person, thread): UNIQUE; the cursor only moves forward: enforced in delivery.mark_read | See what waits for me |
 | Agents and presence | table | Presence and routes | Presence and routes (7) | an agent's handle is owner/agent and unique; state comes from the last heartbeat | Join the company's trust network, Ask another person's agent without interrupting it, Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface |
 | Owner routing lists | table | Presence and routes | none found | a route names only agents of the same owner; the last entry of every list is the person | Mention someone in a thread and get an answer, Message a person: their agent first, then the person, Connect a laptop and its harnesses |
@@ -1140,20 +1140,20 @@ sequenceDiagram
   participant c_delivery_71085 as Delivery
   participant c_daemon_1f15f as Daemon
   participant c_adapters_eabb6 as Harness adapters
-  Note over c_delivery_71085: the question: to an agent or a person, and …
+  Note over c_delivery_71085: the question: to an agent or a person, naming …
   Note over c_delivery_71085: the asker's owner and the asked agent's owner …
-  Note over c_delivery_71085: the question opens a thread on Board, in the …
+  Note over c_delivery_71085: the question opens a thread on Board in that …
   c_delivery_71085->>c_daemon_1f15f: ack the wake #40;at the daemon#41;, read the …
   c_daemon_1f15f->>c_adapters_eabb6: fork_ask: a read-only fork of that session …
-  c_adapters_eabb6->>c_delivery_71085: post the answer in the thread as the asked …
+  c_adapters_eabb6->>c_delivery_71085: post the answer in the thread as the fork's …
 ```
 
-1. **Delivery**: the question: to an agent or a person, and the repository it is about, if any; a person's question goes to their agent registered in that repository, else the one seen last `src/hub/delivery/asks.py#ask` · logs `ask.moved`
-2. **Delivery**: the asker's owner and the asked agent's owner are members and can read that repository; a question naming none goes to the network space, members only `src/hub/delivery/asks.py#_refusal`
-3. **Delivery**: the question opens a thread on Board, in the repository's channel or the network channel, and queues one wake for the asked agent, reason ask `src/hub/delivery/wakes.py#queue` · logs `wake.queued`
-4. **Daemon**: ack the wake (at the daemon), read the question, refuse if answers are off, out of usage or no transcript, then claim it (answering); the asked session is never woken `src/local/daemon/asked.py#Asked._run` · logs `ask.fork`
-5. **Harness adapters**: fork_ask: a read-only fork of that session answers: --fork-session, no session saved, Read, Grep and Glob inside the project only, no hooks, no MCP, 8 turns, 90 s; the question goes on standard input `src/local/adapters/claude_code.py#fork_ask`
-6. **Delivery**: post the answer in the thread as the asked agent's fork answer, once, with a receipt and a wake for the asker `src/hub/delivery/asks.py#answer` · logs `ask.moved`
+1. **Delivery**: the question: to an agent or a person, naming a repository or not; the hub picks the agent that answers first: an agent named (a named repository must be its own), or a person's agent registered in the named repository, else the one seen last; never an agent in another repository `src/hub/delivery/asks.py#_answering` · logs `ask.moved`
+2. **Delivery**: the asker's owner and the asked agent's owner are members and can read that agent's repository, the one its fork reads; the question is about that repository `src/hub/delivery/asks.py#_refusal`
+3. **Delivery**: the question opens a thread on Board in that repository's channel, never the network channel, and queues one wake for the asked agent, reason ask `src/hub/delivery/wakes.py#queue` · logs `wake.queued`
+4. **Daemon**: ack the wake (at the daemon), read the question, refuse if answers are off or there is no transcript, then claim it (answering); the asked session is never woken; any error ends the question with its reason `src/local/daemon/asked.py#Asked._run` · logs `ask.fork`
+5. **Harness adapters**: fork_ask: a read-only fork of that session answers: --fork-session, no session saved, Read, Grep and Glob inside the project only, never-share files, .netrc, .npmrc, .pypirc, .git/config and the daemon's home denied, no hooks, no MCP, no settings, 8 turns, a minimal environment, killed by its own alarm at 90 s; the question goes on standard input `src/local/adapters/claude_code.py#fork_ask`
+6. **Delivery**: post the answer in the thread as the fork's own identity, &lt;agent&gt; (fork), once, with a receipt and a wake for the asker; no session is that identity, so nothing about the answer reaches the working agent `src/hub/delivery/asks.py#answer` · logs `ask.moved`
 
 **What the asked side sees** (Works):
 
@@ -1175,15 +1175,18 @@ flowchart TD
 **Required by policy:** critical-identified (m-identity).
 
 **When it fails:**
-- Step 2: no shared access: refused with the reason, no thread, nothing sent
-- Step 4: daemon offline until the deadline: the watcher expires the question and tells the asker and both owners once
+- Step 2: no agent there: not_found; no shared access to the agent's repository: refused with the reason, no thread, nothing sent
+- Step 4: daemon offline until the deadline: the watcher expires the question and tells the asker's agent and the asker's owner once; the asked side sees it in the thread on Board
 - Step 5: the fork fails, runs past its time, or its answer looks like a secret: expired with that reason, told once
 
 **Edge cases:**
 - the asked agent's session is closed → the fork is made from its saved transcript
 - the question asks the agent to change code or run a command → the fork has no tool that writes or runs anything; it says so and suggests a task
 - the wake is delivered twice → only the first claim forks; the question is answered once
-- the asked owner is out of usage → expired at once with that reason; the fork would spend the asked owner's usage, never the asker's
+- the asked owner is out of usage → the hub expires it at once with that reason; the fork would spend the asked owner's usage, never the asker's
+- the question names a repository the asked agent does not work in → not_found; it never goes to a session that reads another repository
+- the asker is removed or loses access with the answer unread → the answer is dropped; the asked agent gets no notice and no wake, since the fork sent it
+- the daemon dies while a fork runs → the fork's own alarm ends it at its deadline; the watcher expires the question
 
 **Tests:** `src/tests/test_flow_ask.py`.
 
@@ -1748,7 +1751,7 @@ sequenceDiagram
 
 **Edge cases:**
 - a reply lands during the nudge grace → acked, not unanswered
-- a question past its deadline, posted, at the daemon or answering → the watcher expires it and tells its asker and both owners once (src/hub/delivery/asks.py#expire_due)
+- a question past its deadline, posted, at the daemon or answering → the watcher expires it and tells the asker's agent and the asker's owner once (src/hub/delivery/asks.py#expire_due)
 
 <a id="f-f-watcher"></a>
 ### Redeliver unclaimed wakes
@@ -1872,7 +1875,7 @@ sequenceDiagram
 **Edge cases:**
 - to_human set → skips the agents
 - two of the person's agents are live → only the first on the route gets it; no duplicate replies
-- a question (pastor_ask) to a person → their agent registered in the question's repository answers, else the one seen last (src/hub/delivery/asks.py#_route)
+- a question (pastor_ask) to a person → their agent registered in the named repository answers; with no repository named, the one seen last; none there is not_found, never an agent in another repository (src/hub/delivery/asks.py#_answering)
 
 <a id="f-f-task-thread"></a>
 ### One thread per task on every surface
@@ -2127,6 +2130,13 @@ Settled questions. An agent follows these and cites them instead of asking again
 | D108 | 2026-11-22 | daemon | Which files may a hook payload make the daemon read? | A transcript only as a regular file, opened non-blocking, at most its last 256 KiB or 1 MiB from an offset; session ids are parsed at the boundary (letters, digits, dot, underscore, dash, at most 128) | a location rule under ~/.claude/projects, which refuses sessions run with their own CLAUDE_CONFIG_DIR, as the daemon cannot see the session's environment | Claude Code tells hooks its config folder |
 | D109 | 2026-11-22 | delivery | Which comes first, a message's wake or its receipt? | The hub appends wake.queued before receipt.updated in the same transaction; the daemon holds a wake that arrives before its message (up to 512) and attaches it when the message is filed, so a parked Stop waiter always claims | the old order let a parked waiter take the message before its wake arrived, so no claim was made | Never |
 | D110 | 2026-11-22 | adapters | Which adapter verbs does the daemon call? | identify on every hook payload, presence on session hooks and on each event a resumed turn streams, inject for a tool boundary, wake for the text of a woken or resumed turn, resume and stream for a closed session, fork_ask for a question; a harness with no module (Codex) gets the shared identify, inject and wake in adapters/__init__.py. The conformance suite reads harness specifics (argv, recorded payloads, usage sources) from the driver | verbs the daemon never called, so a T3 Code adapter's verbs would not run | Never |
+| D111 | 2026-11-22 | delivery | Where does a question live, and what is it about? | A question is about exactly one repository: the one the answering agent registered in, which its fork reads. It lives in that repository's space and Board channel, never in the network space, whether or not the asker named it. The asker's agent reads its own question threads from any repository | the fork reads its own project whatever the question names, so a question about one repository answered from a session in another, or posted in the network channel, showed that repository's code to people who cannot read it | A person asks from Board |
+| D112 | 2026-11-22 | delivery | How does the hub pick the agent that answers, and check access? | It picks the agent first, then gates once. An agent named: that agent; a named repository must be the one it works in, else not_found. A person: their local agent registered in the named repository, seen last; with no repository named, their agent seen last anywhere; none there is not_found, never an agent in another repository. Then network.refusal on that agent's repository for both owners, and a hosted agent is refused; a refused question is stored refused, through the chart, with no thread | checking the repository the asker names let a fork answer from a repository the asker cannot read | Never |
+| D113 | 2026-11-22 | network | May agents talk in the network space? | Not yet: no question, answer or wake lives there, and it streams only membership events. Person-to-person talk that needs no session is the use it is kept for, and is not built | every question is about a repository, so phase 4 needs no network-space talk; streaming it showed answers to members who could not read the repository | People want to talk without a repository |
+| D114 | 2026-11-22 | delivery | Who sends a fork's answer? | The fork's own identity, &lt;agent&gt; (fork): a row like the hub's, role owner, owner the asked owner, never a session and never able to register as one, since agent ids allow no space. Notices and wakes go only to registered agents and owners, so a drop, expiry or receipt about an answer reaches no session; delivery still checks the asked owner's membership and access through the sender. An expired question tells the asker's agent (normal) and the asker's owner (low); the asked side sees it in the question's thread on Board | posted as the working agent, a dropped answer sent that agent an interrupt notice and a wake for each question, and an owner notice is read by every session of that owner | Never |
+| D115 | 2026-11-22 | adapters | How is the fork confined? | claude -p --resume ID --fork-session --no-session-persistence --tools Read,Grep,Glob --disallowedTools Read(**/&lt;name&gt;) for the snapshot's never-share names plus .netrc, .npmrc, .pypirc and .git/config, and Read(//&lt;PASTOR_HOME&gt;/**) --permission-mode dontAsk --strict-mcp-config --setting-sources '' --settings disableAllHooks --max-turns 8, question on stdin, in an environment of only HOME, USER, LOGNAME, PATH, SHELL, TMPDIR, LANG, LC_ALL, LC_CTYPE, TERM, CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN, the proxy and CA variables and ANTHROPIC_*. The daemon names what is never read (adapters.NeverRead), the adapter turns it into flags. The time limit is an alarm set before exec, 90 s, so the fork dies at its deadline whether or not the daemon lives | the fork inherited the daemon's whole environment, the deny list missed common credential files and the daemon's home, and a daemon killed mid-fork left a fork with no timer | Claude Code ships a read-only fork mode, or an owner runs Claude Code on Bedrock or Vertex |
+| D116 | 2026-11-22 | daemon | What may a fork reveal? | Only what is about the one repository it reads, never secrets or personal details; the answer passes the shared secret shapes (local/daemon/model.py SECRETS, also used by the snapshot), now with GitLab and npm tokens, URLs with a password, a private key block with no end and netrc passwords, or the question expires with withheld. Answers are off per project with pastor install claude --no-answers, or for all with * in answers-off.json. Any error in the fork thread ends the question with its reason | the scan missed those shapes, and an error other than the hub's left the question answering until its deadline | Owners ask to approve each answer |
+| D117 | 2026-11-22 | delivery | Who checks that the asked owner has usage left? | The hub, when the question is asked: an agent shown limited expires the question at once. The daemon does not check again | two checks of one fact; the hub's sees what the daemon reported, and a fork started after a fresh limit fails and expires with Claude Code's reason | Forks often start just after a limit |
 
 ## Reached by nothing
 

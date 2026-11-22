@@ -1166,7 +1166,7 @@
     },
     {
      "condition": "a question (pastor_ask) to a person",
-     "expected": "their agent registered in the question's repository answers, else the one seen last (src/hub/delivery/asks.py#_route)"
+     "expected": "their agent registered in the named repository answers; with no repository named, the one seen last; none there is not_found, never an agent in another repository (src/hub/delivery/asks.py#_answering)"
     }
    ]
   },
@@ -1511,7 +1511,7 @@
     },
     {
      "condition": "a question past its deadline, posted, at the daemon or answering",
-     "expected": "the watcher expires it and tells its asker and both owners once (src/hub/delivery/asks.py#expire_due)"
+     "expected": "the watcher expires it and tells the asker's agent and the asker's owner once (src/hub/delivery/asks.py#expire_due)"
     }
    ]
   },
@@ -2163,41 +2163,41 @@
     {
      "section": "hub",
      "component": "delivery",
-     "what": "the question: to an agent or a person, and the repository it is about, if any; a person's question goes to their agent registered in that repository, else the one seen last",
+     "what": "the question: to an agent or a person, naming a repository or not; the hub picks the agent that answers first: an agent named (a named repository must be its own), or a person's agent registered in the named repository, else the one seen last; never an agent in another repository",
      "event": "ask.moved",
-     "at": "src/hub/delivery/asks.py#ask"
+     "at": "src/hub/delivery/asks.py#_answering"
     },
     {
      "section": "hub",
      "component": "network",
-     "what": "the asker's owner and the asked agent's owner are members and can read that repository; a question naming none goes to the network space, members only",
+     "what": "the asker's owner and the asked agent's owner are members and can read that agent's repository, the one its fork reads; the question is about that repository",
      "at": "src/hub/delivery/asks.py#_refusal"
     },
     {
      "section": "hub",
      "component": "delivery",
-     "what": "the question opens a thread on Board, in the repository's channel or the network channel, and queues one wake for the asked agent, reason ask",
+     "what": "the question opens a thread on Board in that repository's channel, never the network channel, and queues one wake for the asked agent, reason ask",
      "event": "wake.queued",
      "at": "src/hub/delivery/wakes.py#queue"
     },
     {
      "section": "local",
      "component": "daemon",
-     "what": "ack the wake (at the daemon), read the question, refuse if answers are off, out of usage or no transcript, then claim it (answering); the asked session is never woken",
+     "what": "ack the wake (at the daemon), read the question, refuse if answers are off or there is no transcript, then claim it (answering); the asked session is never woken; any error ends the question with its reason",
      "event": "ask.fork",
      "at": "src/local/daemon/asked.py#Asked._run"
     },
     {
      "section": "local",
      "component": "adapters",
-     "what": "fork_ask: a read-only fork of that session answers: --fork-session, no session saved, Read, Grep and Glob inside the project only, no hooks, no MCP, 8 turns, 90 s; the question goes on standard input",
+     "what": "fork_ask: a read-only fork of that session answers: --fork-session, no session saved, Read, Grep and Glob inside the project only, never-share files, .netrc, .npmrc, .pypirc, .git/config and the daemon's home denied, no hooks, no MCP, no settings, 8 turns, a minimal environment, killed by its own alarm at 90 s; the question goes on standard input",
      "waits": "the fork's answer",
      "at": "src/local/adapters/claude_code.py#fork_ask"
     },
     {
      "section": "hub",
      "component": "delivery",
-     "what": "post the answer in the thread as the asked agent's fork answer, once, with a receipt and a wake for the asker",
+     "what": "post the answer in the thread as the fork's own identity, <agent> (fork), once, with a receipt and a wake for the asker; no session is that identity, so nothing about the answer reaches the working agent",
      "event": "ask.moved",
      "at": "src/hub/delivery/asks.py#answer"
     }
@@ -2205,11 +2205,11 @@
    "failures": [
     {
      "step": 2,
-     "what": "no shared access: refused with the reason, no thread, nothing sent"
+     "what": "no agent there: not_found; no shared access to the agent's repository: refused with the reason, no thread, nothing sent"
     },
     {
      "step": 4,
-     "what": "daemon offline until the deadline: the watcher expires the question and tells the asker and both owners once"
+     "what": "daemon offline until the deadline: the watcher expires the question and tells the asker's agent and the asker's owner once; the asked side sees it in the thread on Board"
     },
     {
      "step": 5,
@@ -2231,7 +2231,19 @@
     },
     {
      "condition": "the asked owner is out of usage",
-     "expected": "expired at once with that reason; the fork would spend the asked owner's usage, never the asker's"
+     "expected": "the hub expires it at once with that reason; the fork would spend the asked owner's usage, never the asker's"
+    },
+    {
+     "condition": "the question names a repository the asked agent does not work in",
+     "expected": "not_found; it never goes to a session that reads another repository"
+    },
+    {
+     "condition": "the asker is removed or loses access with the answer unread",
+     "expected": "the answer is dropped; the asked agent gets no notice and no wake, since the fork sent it"
+    },
+    {
+     "condition": "the daemon dies while a fork runs",
+     "expected": "the fork's own alarm ends it at its deadline; the watcher expires the question"
     }
    ],
    "critical": true,
@@ -4587,6 +4599,101 @@
    "by": "phase 3 fix round 1",
    "source": "DECISIONS.md, Phase 3 fix round 1",
    "reconsider_when": "Never"
+  },
+  {
+   "id": "D111",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "Where does a question live, and what is it about?",
+   "decision": "A question is about exactly one repository: the one the answering agent registered in, which its fork reads. It lives in that repository's space and Board channel, never in the network space, whether or not the asker named it. The asker's agent reads its own question threads from any repository",
+   "why": "the fork reads its own project whatever the question names, so a question about one repository answered from a session in another, or posted in the network channel, showed that repository's code to people who cannot read it",
+   "by": "phase 4 fix 1",
+   "source": "DECISIONS.md, Phase 4 fix round 1",
+   "supersedes": "D95",
+   "reconsider_when": "A person asks from Board"
+  },
+  {
+   "id": "D112",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "How does the hub pick the agent that answers, and check access?",
+   "decision": "It picks the agent first, then gates once. An agent named: that agent; a named repository must be the one it works in, else not_found. A person: their local agent registered in the named repository, seen last; with no repository named, their agent seen last anywhere; none there is not_found, never an agent in another repository. Then network.refusal on that agent's repository for both owners, and a hosted agent is refused; a refused question is stored refused, through the chart, with no thread",
+   "why": "checking the repository the asker names let a fork answer from a repository the asker cannot read",
+   "by": "phase 4 fix 1",
+   "source": "DECISIONS.md, Phase 4 fix round 1",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D113",
+   "date": "2026-11-22",
+   "about": [
+    "network"
+   ],
+   "question": "May agents talk in the network space?",
+   "decision": "Not yet: no question, answer or wake lives there, and it streams only membership events. Person-to-person talk that needs no session is the use it is kept for, and is not built",
+   "why": "every question is about a repository, so phase 4 needs no network-space talk; streaming it showed answers to members who could not read the repository",
+   "by": "phase 4 fix 1",
+   "source": "DECISIONS.md, Phase 4 fix round 1",
+   "supersedes": "D92",
+   "reconsider_when": "People want to talk without a repository"
+  },
+  {
+   "id": "D114",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "Who sends a fork's answer?",
+   "decision": "The fork's own identity, <agent> (fork): a row like the hub's, role owner, owner the asked owner, never a session and never able to register as one, since agent ids allow no space. Notices and wakes go only to registered agents and owners, so a drop, expiry or receipt about an answer reaches no session; delivery still checks the asked owner's membership and access through the sender. An expired question tells the asker's agent (normal) and the asker's owner (low); the asked side sees it in the question's thread on Board",
+   "why": "posted as the working agent, a dropped answer sent that agent an interrupt notice and a wake for each question, and an owner notice is read by every session of that owner",
+   "by": "phase 4 fix 1",
+   "source": "DECISIONS.md, Phase 4 fix round 1",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D115",
+   "date": "2026-11-22",
+   "about": [
+    "adapters"
+   ],
+   "question": "How is the fork confined?",
+   "decision": "claude -p --resume ID --fork-session --no-session-persistence --tools Read,Grep,Glob --disallowedTools Read(**/<name>) for the snapshot's never-share names plus .netrc, .npmrc, .pypirc and .git/config, and Read(//<PASTOR_HOME>/**) --permission-mode dontAsk --strict-mcp-config --setting-sources '' --settings disableAllHooks --max-turns 8, question on stdin, in an environment of only HOME, USER, LOGNAME, PATH, SHELL, TMPDIR, LANG, LC_ALL, LC_CTYPE, TERM, CLAUDE_CONFIG_DIR, CLAUDE_CODE_OAUTH_TOKEN, the proxy and CA variables and ANTHROPIC_*. The daemon names what is never read (adapters.NeverRead), the adapter turns it into flags. The time limit is an alarm set before exec, 90 s, so the fork dies at its deadline whether or not the daemon lives",
+   "why": "the fork inherited the daemon's whole environment, the deny list missed common credential files and the daemon's home, and a daemon killed mid-fork left a fork with no timer",
+   "by": "phase 4 fix 1",
+   "source": "DECISIONS.md, Phase 4 fix round 1",
+   "supersedes": "D97",
+   "reconsider_when": "Claude Code ships a read-only fork mode, or an owner runs Claude Code on Bedrock or Vertex"
+  },
+  {
+   "id": "D116",
+   "date": "2026-11-22",
+   "about": [
+    "daemon"
+   ],
+   "question": "What may a fork reveal?",
+   "decision": "Only what is about the one repository it reads, never secrets or personal details; the answer passes the shared secret shapes (local/daemon/model.py SECRETS, also used by the snapshot), now with GitLab and npm tokens, URLs with a password, a private key block with no end and netrc passwords, or the question expires with withheld. Answers are off per project with pastor install claude --no-answers, or for all with * in answers-off.json. Any error in the fork thread ends the question with its reason",
+   "why": "the scan missed those shapes, and an error other than the hub's left the question answering until its deadline",
+   "by": "phase 4 fix 1",
+   "source": "DECISIONS.md, Phase 4 fix round 1",
+   "supersedes": "D98",
+   "reconsider_when": "Owners ask to approve each answer"
+  },
+  {
+   "id": "D117",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "Who checks that the asked owner has usage left?",
+   "decision": "The hub, when the question is asked: an agent shown limited expires the question at once. The daemon does not check again",
+   "why": "two checks of one fact; the hub's sees what the daemon reported, and a fork started after a fresh limit fails and expires with Claude Code's reason",
+   "by": "phase 4 fix 1",
+   "source": "DECISIONS.md, Phase 4 fix round 1",
+   "reconsider_when": "Forks often start just after a limit"
   }
  ],
  "build_first": [
@@ -4821,9 +4928,9 @@
    "rules": [
     "one row per question, by its derived id; the asker's retry with the same id returns the same row",
     "state moves only along the ask chart (statecharts/ask): a conditional update on state",
-    "refused when the asker's owner or the asked agent's owner is not a member or cannot read the named repository; a question naming no repository goes to the network space, members only",
+    "about the asked agent's own repository, its space and channel: refused when the asker's owner or the asked agent's owner is not a member or cannot read it; a named repository must be that one",
     "the asked agent's daemon takes the question through its wake (reason ask): handed is at the daemon, the one winning claim starts the fork, so a question is answered at most once",
-    "the watcher expires a question at its deadline from posted, at the daemon or answering, and tells both owners once"
+    "the watcher expires a question at its deadline from posted, at the daemon or answering, and tells the asker's agent and owner once"
    ],
    "states": {
     "field": "state",
