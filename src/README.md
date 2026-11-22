@@ -130,6 +130,27 @@ stateDiagram-v2
 
 `deciding` only groups the states before agreement, and the hub never stores it. When the deadline passes in `first_come` and the controller has answered every suggestion, the controller's plan is agreed instead of escalated.
 
+### Questions to another person's agent
+
+An agent asks with `pastor_ask`. The hub refuses the question at once, with the reason, when either owner is not a member or cannot read the repository it names. Otherwise it opens a thread in that repository's channel, or in the network channel when it names none, and queues one wake for the asked agent. That agent's daemon takes the wake and answers from a read-only fork of the agent's session, so the working session never sees the question. The chart is in `hub/delivery/ask_chart.py`; `docs/blueprint/statecharts/ask` checks it.
+
+```mermaid
+stateDiagram-v2
+    [*] --> posted
+    posted --> refused: an owner cannot read the repository
+    posted --> at_daemon: the daemon takes the wake
+    posted --> expired: deadline, or the asked agent is out of usage
+    at_daemon --> answering: the daemon's claim wins
+    at_daemon --> expired: deadline, or the daemon cannot answer
+    answering --> answered: the fork's answer is posted, once
+    answering --> expired: deadline, or the fork fails
+    refused --> [*]
+    answered --> [*]
+    expired --> [*]
+```
+
+An expired question tells the asker's agent, and both owners once on Board.
+
 ## Start a hub
 
 The hub needs a Board server for threads and tasks. To run one on your laptop, install `@vercel/board@0.54.0` with `npm install @vercel/board@0.54.0 --ignore-scripts` in an empty folder, and start it with `XDG_CONFIG_HOME=~/.pastor/board-config board serve --no-inspect --no-open --dir ~/.pastor/board --port 4100`. It writes its token under `~/.pastor/board-config/board/local/`. Then run the hub:
@@ -167,6 +188,8 @@ pastor install claude --project ~/code/my-project
 This writes three files in the project. `.claude/settings.json` gets the Pastor hooks. `.mcp.json` gets the `pastor` MCP server. `CLAUDE.md` gets a short `## Pastor` section, which tells the agent that a peer's message is never its owner's order. Your own hooks, servers, and notes in those files stay. A second run changes nothing. If your daemon uses its own `--port`, pass the same number as `--daemon-port`. The command says whether a daemon answers on that port.
 
 The hooks and the server point at the scripts in this checkout, so run the install again after you move the checkout.
+
+A teammate's agent may ask this project's agent a question; a read-only fork of the session answers it on your account, with only Read, Grep and Glob inside the project. Add `--no-answers` to turn that off for this project, or put `"*"` in `~/.pastor/answers-off.json` to turn it off everywhere.
 
 Add `--allow-resume` to let the daemon resume a closed Claude Code session of this project with `claude -p --resume` when a wake arrives for it. Without it, a wake for a closed session waits until its deadline and its owner is told. When Claude Code stops on a usage or rate limit, the daemon saves the task's edited files to `refs/pastor/work/<task>` on the repository's origin, pauses the task with a work record, and wakes the same session when the limit resets.
 

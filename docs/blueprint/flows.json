@@ -1163,6 +1163,10 @@
     {
      "condition": "two of the person's agents are live",
      "expected": "only the first on the route gets it; no duplicate replies"
+    },
+    {
+     "condition": "a question (pastor_ask) to a person",
+     "expected": "their agent registered in the question's repository answers, else the one seen last (src/hub/delivery/asks.py#_route)"
     }
    ]
   },
@@ -1504,6 +1508,10 @@
     {
      "condition": "a reply lands during the nudge grace",
      "expected": "acked, not unanswered"
+    },
+    {
+     "condition": "a question past its deadline, posted, at the daemon or answering",
+     "expected": "the watcher expires it and tells its asker and both owners once (src/hub/delivery/asks.py#expire_due)"
     }
    ]
   },
@@ -2140,63 +2148,72 @@
    "goals": [
     "G-04"
    ],
-   "trigger": "an agent or a person mentions another person's agent with a question",
+   "trigger": "an agent calls pastor_ask with a question for another person or their agent",
    "mechanisms": [
     "m-identity",
     "m-board-access",
     "m-follow"
    ],
    "data": [
+    "asks",
     "receipts",
     "board-threads"
    ],
    "steps": [
     {
      "section": "hub",
-     "component": "follower",
-     "what": "read the mention and the repository it is about",
-     "event": "ask.posted"
+     "component": "delivery",
+     "what": "the question: to an agent or a person, and the repository it is about, if any; a person's question goes to their agent registered in that repository, else the one seen last",
+     "event": "ask.moved",
+     "at": "src/hub/delivery/asks.py#ask"
     },
     {
      "section": "hub",
      "component": "network",
-     "what": "the asker's owner and the answerer's owner can both read that repository",
-     "event": "ask.access"
+     "what": "the asker's owner and the asked agent's owner are members and can read that repository; a question naming none goes to the network space, members only",
+     "at": "src/hub/delivery/asks.py#_refusal"
     },
     {
      "section": "hub",
      "component": "delivery",
-     "what": "one receipt for the asked agent",
-     "event": "ask.receipt"
+     "what": "the question opens a thread on Board, in the repository's channel or the network channel, and queues one wake for the asked agent, reason ask",
+     "event": "wake.queued",
+     "at": "src/hub/delivery/wakes.py#queue"
     },
     {
      "section": "local",
      "component": "daemon",
-     "what": "pick the asked agent's latest session in that repository",
-     "event": "ask.session"
+     "what": "ack the wake (at the daemon), read the question, refuse if answers are off, out of usage or no transcript, then claim it (answering); the asked session is never woken",
+     "event": "ask.fork",
+     "at": "src/local/daemon/asked.py#Asked._run"
     },
     {
      "section": "local",
      "component": "adapters",
-     "what": "fork_ask: a read-only fork of that session answers; the working session is never touched",
-     "event": "ask.fork",
-     "waits": "the fork's answer"
+     "what": "fork_ask: a read-only fork of that session answers: --fork-session, no session saved, Read, Grep and Glob inside the project only, no hooks, no MCP, 8 turns, 90 s; the question goes on standard input",
+     "waits": "the fork's answer",
+     "at": "src/local/adapters/claude_code.py#fork_ask"
     },
     {
-     "section": "protocol",
-     "component": "boardlink",
-     "what": "post the answer in the thread and ack the receipt",
-     "event": "ask.answered"
+     "section": "hub",
+     "component": "delivery",
+     "what": "post the answer in the thread as the asked agent's fork answer, once, with a receipt and a wake for the asker",
+     "event": "ask.moved",
+     "at": "src/hub/delivery/asks.py#answer"
     }
    ],
    "failures": [
     {
      "step": 2,
-     "what": "no shared access: refused with a reason, nothing read"
+     "what": "no shared access: refused with the reason, no thread, nothing sent"
+    },
+    {
+     "step": 4,
+     "what": "daemon offline until the deadline: the watcher expires the question and tells the asker and both owners once"
     },
     {
      "step": 5,
-     "what": "daemon offline: the receipt waits until the deadline, then the asker is told"
+     "what": "the fork fails, runs past its time, or its answer looks like a secret: expired with that reason, told once"
     }
    ],
    "edge_cases": [
@@ -2205,8 +2222,16 @@
      "expected": "the fork is made from its saved transcript"
     },
     {
-     "condition": "the question asks the agent to change code",
-     "expected": "the fork refuses and suggests a task"
+     "condition": "the question asks the agent to change code or run a command",
+     "expected": "the fork has no tool that writes or runs anything; it says so and suggests a task"
+    },
+    {
+     "condition": "the wake is delivered twice",
+     "expected": "only the first claim forks; the question is answered once"
+    },
+    {
+     "condition": "the asked owner is out of usage",
+     "expected": "expired at once with that reason; the fork would spend the asked owner's usage, never the asker's"
     }
    ],
    "critical": true,
@@ -4342,6 +4367,84 @@
    "by": "phase 3 build",
    "source": "DECISIONS.md, Phase 3",
    "reconsider_when": "Never"
+  },
+  {
+   "id": "D95",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "Where does a question live?",
+   "decision": "In the named repository's space, its Board channel; a question naming no repository in the network space and its network channel, members only. The asker's agent reads its own question threads from any repository",
+   "why": "the network channel is readable by every member, so a question about a repository would show its answer to members who cannot read it",
+   "by": "phase 4 build",
+   "source": "DECISIONS.md, Phase 4",
+   "reconsider_when": "A person asks from Board"
+  },
+  {
+   "id": "D96",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "How does the asked daemon take a question?",
+   "decision": "One wake per question, reason ask, in the wake store: ack is at the daemon, the first claim starts the fork, so a question delivered twice is answered once",
+   "why": "a second claim table",
+   "by": "phase 4 build",
+   "source": "DECISIONS.md, Phase 4",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D97",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "How is the fork confined?",
+   "decision": "claude -p --resume ID --fork-session --no-session-persistence --tools Read,Grep,Glob --disallowedTools Read(**/.env*) and the other never-share files --permission-mode dontAsk --strict-mcp-config --setting-sources '' --settings disableAllHooks --max-turns 8, 90 s, question on stdin",
+   "why": "tools are the guard; the prompt is only advice, and the question is untrusted",
+   "by": "phase 4 build",
+   "source": "DECISIONS.md, Phase 4",
+   "reconsider_when": "Claude Code adds a sandboxed read-only mode"
+  },
+  {
+   "id": "D98",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "What may a fork reveal?",
+   "decision": "Only what is about the named repository (or the project when none is named), never secrets or personal details; the answer passes the snapshot's secret scan or the question expires with that reason; the owner turns answers off per project with pastor install claude --no-answers, or for all with * in answers-off.json",
+   "why": "an owner-approves mode, left out as not cheap",
+   "by": "phase 4 build",
+   "source": "DECISIONS.md, Phase 4",
+   "reconsider_when": "Owners ask to approve answers"
+  },
+  {
+   "id": "D99",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "Whose usage does a fork spend?",
+   "decision": "The asked owner's, on their laptop and account; a question to an agent out of usage expires at once",
+   "why": "sending the session to the asker, which the Never list forbids",
+   "by": "phase 4 build",
+   "source": "DECISIONS.md, Phase 4",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D100",
+   "date": "2026-11-22",
+   "about": [
+    "delivery"
+   ],
+   "question": "What happens to the fork's transcript?",
+   "decision": "It is never written: --no-session-persistence",
+   "why": "keeping it for audit, which copies the person's session",
+   "by": "phase 4 build",
+   "source": "DECISIONS.md, Phase 4",
+   "reconsider_when": "Owners want an audit of answers"
   }
  ],
  "build_first": [
@@ -4563,6 +4666,60 @@
    },
    "tests": [
     "src/tests/test_delivery.py"
+   ]
+  },
+  {
+   "id": "asks",
+   "name": "Questions to another person's agent",
+   "kind": "table",
+   "owner": "delivery",
+   "names": [
+    "asks"
+   ],
+   "rules": [
+    "one row per question, by its derived id; the asker's retry with the same id returns the same row",
+    "state moves only along the ask chart (statecharts/ask): a conditional update on state",
+    "refused when the asker's owner or the asked agent's owner is not a member or cannot read the named repository; a question naming no repository goes to the network space, members only",
+    "the asked agent's daemon takes the question through its wake (reason ask): handed is at the daemon, the one winning claim starts the fork, so a question is answered at most once",
+    "the watcher expires a question at its deadline from posted, at the daemon or answering, and tells both owners once"
+   ],
+   "states": {
+    "field": "state",
+    "initial": "posted",
+    "module": "src/hub/delivery/ask_chart.py",
+    "states": {
+     "posted": {
+      "on": {
+       "REFUSE": "refused",
+       "HAND_OVER": "at_daemon",
+       "EXPIRE": "expired"
+      }
+     },
+     "at_daemon": {
+      "on": {
+       "START_ANSWER": "answering",
+       "EXPIRE": "expired"
+      }
+     },
+     "answering": {
+      "on": {
+       "POST_ANSWER": "answered",
+       "EXPIRE": "expired"
+      }
+     },
+     "refused": {
+      "final": true
+     },
+     "answered": {
+      "final": true
+     },
+     "expired": {
+      "final": true
+     }
+    }
+   },
+   "tests": [
+    "src/tests/test_flow_ask.py"
    ]
   },
   {

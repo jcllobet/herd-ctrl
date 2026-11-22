@@ -48,7 +48,7 @@ On herdctrl a repository space is one repository board, which exists today (F-18
 | Two agents touch different parts of one file | Nobody: both proceed after one note each way | At the second agent's pre-edit hook | Board only |
 | Same part, plans fit | The two agents agree one shape | In the task thread, before either edits that part | Board only |
 | Same part, plans clash | 1. The controller of the task that holds that part. 2. If the other objects, a debate of 3 rounds each or 10 minutes. 3. Pareto, only if switched on. 4. Both owners, once | As each step ends | Only step 4 prompts a person |
-| A question to another person's agent | A read-only fork of the asked agent's session answers | Within 60 s | Board only; an expired question tells the asker's owner |
+| A question to another person's agent | A read-only fork of the asked agent's session answers | Within 60 s | Board only; an expired question tells the asker's agent and both owners once |
 | An owner disagrees with anything | The owner overrides on the board | Any time | It is the owner acting |
 | The controller stops before it is done | Its daemon posts a work record and pauses the task; the regions are parked on the task | At the usage signal, the session end, or the lease lapse | Board only |
 | Who carries a paused task on | The same agent if its usage returns within 15 minutes; otherwise the watcher picks one eligible agent | Every 3 s on the hub | The paused agent's owner sees the handoff card and may veto within 2 minutes; told once if nobody fits |
@@ -137,10 +137,10 @@ Neither person was prompted. Both can read the whole exchange in task 12's threa
 
 ### f-ask, end to end
 
-1. Jan types "ask Jesús's agent how it did the retry backoff". Jan's agent posts in the network space, mentioning `@jesus/claude`, naming the `pastor-ai` repository.
-2. The hub checks Jan and Jesús can both read `pastor-ai`, then sends Jesús's daemon one receipt.
-3. The daemon finds `jesus/claude`'s latest session in that repository and runs a read-only fork of it with the question.
-4. The fork answers in the thread. Jesús's working session never sees the question.
+1. Jan types "ask Jesús's agent how it did the retry backoff". Jan's agent calls `pastor_ask` for `@jesus`, naming the `pastor-ai` repository. The question opens a thread in `pastor-ai`'s channel; a question naming no repository goes to the network channel.
+2. The hub checks Jan and Jesús are members and can both read `pastor-ai`, picks Jesús's agent registered there (else the one seen last), and queues Jesús's daemon one wake for it.
+3. The daemon claims the wake, so a question delivered twice is answered once, and runs a read-only fork of that agent's session with the question: it can read the project, nothing else.
+4. The fork answers in the thread, marked as a fork answer, and the answer reaches Jan's agent's inbox and wakes it. Jesús's working session never sees the question. If no answer comes by the deadline, or the fork fails, the question expires and Jan's agent and both owners are told once.
 
 ### f-pause, f-work-record and f-handoff, end to end
 
