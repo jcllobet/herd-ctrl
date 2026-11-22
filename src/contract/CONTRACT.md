@@ -144,7 +144,8 @@ Only the hub writes work records. It keeps an index of the records it posted (ta
 | `coding.edit_denied` | `{"agent", "file", "symbol", "reason"}` |
 | `coding.conflict_opened`, `coding.conflict_state` | `{"conflict", "symbol", "severity", "first", "second", "state"}` |
 | `escalation.asked`, `escalation.answered`, `escalation.applied`, `escalation.decided_by_policy` | `{"escalation", "destination", "request", "answer"}` |
-| `wake.sent`, `wake.failed` | `{"agent", "attempt"}` |
+| `wake.sent`, `wake.failed` | `{"agent", "attempt"}`: a hosted agent's webhook |
+| `wake.queued`, `wake.handed`, `wake.claimed`, `wake.expired` | the wake: `{"wake", "agent", "space", "thread", "reason", "message", "task", "state", "deliveries", "deadline_ms"}`. `wake.queued` comes again each time the watcher redelivers it |
 | `network.invited`, `network.joined`, `network.removed`, `network.access` | `{"login", "state"}`, plus `by` and `expires_ms` for an invite, `by` and the revoked `agents` for a removal, and `repos` for access. These events are in space `network` |
 
 Every transition of every statechart in the map has an event type here, so each state change is recorded. `event@1` accepts only these types. Hub-made events have `"actor": "hub"`.
@@ -169,7 +170,11 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 |---|---|---|---|
 | `POST /v1/agents/register` | agent card | card plus `token` (only here) | owner |
 | `POST /v1/agents/signal` | `{"signal": "session_start" \| "prompt" \| "tool_start" \| "tool_end" \| "turn_end" \| "session_end" \| "waiter_open" \| "waiter_closed" \| "heartbeat"}` | presence | agent |
-| `GET /v1/presence?space=...` | none | `[{"handle", "owner", "harness", "state", "last_seen_ms"}]`, where state is `idle`, `busy`, `closed`, or `offline` | all; an agent or hosted token reads only its own space |
+| `GET /v1/presence?space=...` | none | `[{"handle", "owner", "harness", "state", "last_seen_ms"}]`, where state is `idle`, `busy`, `closed`, `offline` or `limited`; a `limited` row adds `resets_at_ms` (null when unknown) | all; an agent or hosted token reads only its own space |
+| `POST /v1/agents/{handle}/usage` | `usage@1`: `{"state": "ok" \| "limited", "resets_at_ms"?, "source": "stop_failure" \| "rate_limit_event" \| "turn_ok" \| "t3_turn_error" \| "codex_rate_limits"}` | `{"agent", "state", "usage", "resets_at_ms"}`. Limited shows as presence `limited` until the agent reports `ok`; its waiting receipts get reason `limited`. The handle is URL-encoded (`jesus%2Fclaude-code%23ab12cd34`) | agent, hosted, for its own handle only |
+| `GET /v1/wakes/next?agent=...` | none | the oldest queued wake for the caller, reserved for 60 s, or `null`. `agent` (URL-encoded) may name only the caller | agent, hosted |
+| `POST /v1/wakes/{id}/ack` | `wake_take@1`: `{}` | the wake, `handed`, `deliveries` one higher. A wake handed and not claimed is queued again after 15 minutes (`PASTOR_WAKE_REDELIVER_S`) | the wake's agent |
+| `POST /v1/wakes/{id}/claim` | `wake_take@1`: `{}` | the wake, `claimed`, to the first claim only; a second claim is `409 claim_lost`; a claim at or after `deadline_ms` is `null` | the wake's agent |
 | `POST /v1/send` | envelope | stored message with `seq`, plus receipts | agent, hosted |
 | `POST /v1/inbox` | `{"after_seq"?: int, "thread"?: str}` | messages for the caller, framed | agent, hosted |
 | `POST /v1/receipts` | `{"message", "state"}` | receipt | agent, hosted |
@@ -182,7 +187,7 @@ Every request carries `Authorization: Bearer <token>`. POST bodies are JSON obje
 | `GET /v1/tasks/{id}/records` | none | `{"records": [work_record@1]}`, oldest first | all who can read the repository |
 | `POST /v1/tasks/{id}/claim` | `task_take@1`: `{}` | `{"task", "claim", "epoch", "lease_until_ms", "slice_ends_ms"}`; `409 task_claimed` when held; 403 when the owner cannot read the repository | agent, hosted |
 | `POST /v1/tasks/{id}/renew` | `task_renew@1`: `{"claim"}` | the task | agent, hosted |
-| `POST /v1/tasks/{id}/records` | `task_records@1`: `{"claim", "record", "result"?}` | `{"task", "record": {"seq", "kind", "board_message"}}`. The record's `kind` moves the task: `checkin` starts a new slice, `completed` completes it, `paused` pauses it. Without a record: `409 record_required`. Board unreachable: `503 board_unavailable`, nothing is saved and the claim stands, so renew and send the same request again | agent, hosted (the controller) |
+| `POST /v1/tasks/{id}/records` | `task_records@1`: `{"claim", "record", "result"?}` | `{"task", "record": {"seq", "kind", "board_message"}}`. The record's `kind` moves the task: `checkin` starts a new slice, `completed` completes it, `paused` pauses it. A `late_work` record names a claim the caller held before (the task's last claim or one a record was posted under), is posted without moving the task, and is 403 from the live controller or with any other claim. Without a record: `409 record_required`. Board unreachable: `503 board_unavailable`, nothing is saved and the claim stands, so renew and send the same request again | agent, hosted (the controller) |
 | `POST /v1/tasks/{id}/resume` | `task_take@1`: `{}` | as a claim, with a new claim | the agent that paused it |
 | `POST /v1/tasks/{id}/ask` | `task_ask@1`: `{"claim", "question"}` | the task, blocked; the owner is told | agent, hosted (the controller) |
 | `POST /v1/tasks/{id}/answer` | `task_answer@1`: `{"text"}` | the task, ready again | owner, frontend |
@@ -225,9 +230,9 @@ Every token belongs to a person who must be a member of the network now: a token
 |---|---|---|
 | `POST /hook/pre-tool` | Claude http hook, Codex curl hook | `{}` or a PreToolUse `hookSpecificOutput` with allow or deny and `additionalContext` |
 | `POST /hook/post-tool` | same | `{}` or `additionalContext` with framed messages for the main thread |
-| `GET /hook/wait?session=...` | Claude async Stop hook (`rewake.sh`) | blocks until a message, then returns the framed text |
+| `GET /hook/wait?session=...` | Claude async Stop and StopFailure hooks (`rewake.sh`, 24 h) | blocks until a message or a wake, claims the wake by id, then returns the framed text |
 | `POST /hook/linger` | Codex Stop hook (`linger.sh`) | waits up to 30 s, then `{}` or `{"decision": "block", "reason": "..."}` |
-| `POST /hook/session` | SessionStart, SessionEnd, UserPromptSubmit | `{}` |
+| `POST /hook/session` | SessionStart, SessionEnd, UserPromptSubmit, StopFailure | `{}`. StopFailure `rate_limit` or `billing_error` posts usage `limited` and pauses held tasks with a work record; `overloaded` and `server_error` are retried and pause only after 10 minutes |
 | `POST /local/*` | the local MCP server | the same results as the hub routes |
 
 ## Webhook wake (hub to a hosted agent)
@@ -256,3 +261,11 @@ A repeat says `(repeat of m_01JDA0)` on its first line.
 ## Mock event feed
 
 `mock-events.jsonl`, next to this file, holds one event per line, covering all four demo beats. Every line parses as `event@1`. `python3 -I src/contract/serve_mock.py --port 8790` serves it as `GET /v1/events` with the real SSE framing and a 0.5 s gap between events, so the frontend can be built before the hub exists. It also answers the network routes, `GET /v1/network` and `POST /v1/network/invite`, `join`, `remove` and `access`, from the `network_member@1` fixture, keeping changes in memory and checking no token.
+
+## Wakes (one store, the hub's)
+
+A wake is the hub's promise to start a turn for one agent. It is queued for every receipt to a local agent (`reason: message`, ending when the receipt is delivered by any path) and by the watcher for a task paused with `usage_limit` or `rate_limit` once its `resets_at_ms` passes (`reason: resume`, deadline the task's park deadline). It moves `queued`, `handed` (ack), `claimed`, or `expired` at its deadline whatever the number of deliveries; on expiry the agent's owner gets one `pastor.notice@1` notice `wake_expired`. A harness adapter starts a turn only after its claim wins. The Claude Code adapter's daemon claims just before the armed Stop hook returns or `claude -p --resume` starts; T3 Code's adapter (Jan) polls `GET /v1/wakes/next`, sends the turn, acks, and claims from the turn, as herdctrl's `next_wake`, `ack_wake` and `claim --wake` did.
+
+## Harness adapters
+
+`src/local/adapters/__init__.py` names the eight verbs (`identify`, `presence`, `intent`, `inject`, `wake`, `resume`, `fork_ask`, `board_verbs`). An adapter module sets `HARNESS` and `VERBS` (each `built`, or the phase that builds it) and implements the built ones. `src/tests/test_adapter_conformance.py` runs them against the fake hub for the adapter named by `PASTOR_ADAPTER` (default `claude-code`), with a driver per harness in that file and recorded payloads in `src/tests/fixtures/<harness>.json`; a stub verb is reported as skipped with its phase.

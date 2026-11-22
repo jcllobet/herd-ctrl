@@ -3,6 +3,7 @@ from typing import Any, Callable, Dict, List, Tuple
 from contract import parse
 from local.daemon.hub import HubUnreachable, Refused
 from local.daemon.model import READ, Session, parse_recipients, receipt_update, redact
+from local.daemon.work import KINDS
 from contract.platform import PastorError, log_event, new_id, now_ms
 
 Result = Tuple[int, Any]
@@ -101,7 +102,7 @@ def task(d, s: Session, args: dict) -> Result:
     if action in ("claim", "resume"):
         status, body = _hub(d, s, f"/v1/tasks/{name}/{action}", {})
         if status == 200 and isinstance(body, dict) and body.get("claim"):
-            d.state.keep_claim(s, name, {"claim": body["claim"], "epoch": body.get("epoch", 0)})
+            d.work.claimed(s, name, body)
             body = {k: v for k, v in body.items() if k != "claim"}
         return status, body
     held = s.claims.get(name)
@@ -111,12 +112,23 @@ def task(d, s: Session, args: dict) -> Result:
     body = {"claim": held["claim"]}
     if action != "renew" and "record" in args:
         body["record"] = _shareable(args["record"])
+    elif action in KINDS:
+        try:
+            body["record"] = d.work.record(s, name, held, KINDS[action], args.get("text") or "",
+                                           "stopped" if action == "pause" else None)
+        except HubUnreachable:
+            return 503, OFFLINE
     if action == "complete" and args.get("text"):
         body["result"] = args["text"]
     status, answer = _hub(d, s, f"/v1/tasks/{name}/{TASK_WRITES[action]}", body)
-    finished = status == 200 and isinstance(answer, dict) and (answer.get("task") or {}).get("state") == "completed"
-    if finished or (isinstance(answer, dict) and answer.get("error") == "claim_lost"):
+    state = (answer.get("task") or {}).get("state") if status == 200 and isinstance(answer, dict) else None
+    if state == "completed" or (isinstance(answer, dict) and answer.get("error") == "claim_lost"):
         d.state.keep_claim(s, name, None)
+    elif state == "paused":
+        held["paused"] = "stopped"
+        d.state.keep_claim(s, name, held)
+    elif state == "working" and action == "checkin":
+        d.work.checked_in(s, name)
     return status, answer
 
 

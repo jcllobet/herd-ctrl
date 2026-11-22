@@ -54,6 +54,14 @@ class State:
         self.threads: Dict[str, Dict[str, str]] = saved.get("threads", {})
         self.decisions: Dict[str, dict] = saved.get("decisions", {})
         self.claims: Dict[str, Dict[str, dict]] = saved.get("claims", {})
+        for item in saved.get("sessions", []):
+            if item.get("harness"):
+                self.sessions[item["key"]] = Session(
+                    key=item["key"], agent=item["agent"], owner=owner, harness=item["harness"],
+                    session_id=item.get("session_id", ""), cwd=item.get("cwd", ""), transcript=item.get("transcript", ""),
+                    offset=_size(item.get("transcript", "")), activity=item.get("activity", "offline"),
+                    seen_ms=item.get("seen_ms", 0), ppids=set(item.get("ppids", [])), space=item.get("space"),
+                    claims=self.claims.setdefault(item["agent"], {}))
         self.inbox: Dict[str, Entry] = {}
         for item in self.store.load("inbox.json", []):
             entry = Entry(item["message"], item.get("recipient"), item.get("deliveries", 0), item.get("last_ms", 0))
@@ -70,6 +78,7 @@ class State:
                 agent = agent_id(self.owner, harness, sid)
                 s = self.sessions[key] = Session(key=key, agent=agent, owner=self.owner, harness=harness,
                                                  session_id=sid, claims=self.claims.setdefault(agent, {}))
+                self._dirty.set()
             if hook.get("cwd"):
                 s.cwd = hook["cwd"]
             path = hook.get("transcript_path")
@@ -92,6 +101,7 @@ class State:
     def step(self, s: Session, event: str) -> List[str]:
         with self.lock:
             s.activity, s.tools, signals = presence_step(s.activity, s.tools, event)
+            self._dirty.set()
             if event == "end":
                 self._release(s.key)
             self.changed.notify_all()
@@ -103,10 +113,44 @@ class State:
             return [s for s in self.sessions.values() if s.harness and s.activity != "offline" and s.seen_ms >= cutoff
                     and (harness is None or s.harness == harness)]
 
+    def alive(self, s: Session) -> bool:
+        if s.activity == "offline":
+            return False
+        if s.ppids:
+            return any(_running(pid) for pid in list(s.ppids))
+        return s.seen_ms >= now_ms() - LIVE_MS
+
     def beating(self) -> List[Session]:
         with self.lock:
-            waiting = [s for key, s in self.sessions.items() if key in self.waiters and s.activity != "offline"]
-        return list({s.key: s for s in self.live() + waiting}.values())
+            sessions = [s for s in self.sessions.values() if s.harness]
+        return [s for s in sessions if self.alive(s)]
+
+    def with_claims(self) -> List[Session]:
+        with self.lock:
+            return [s for s in self.sessions.values() if s.harness and s.claims]
+
+    def tell(self, s: Session, id: str, task: str, text: str, not_before_ms: int = 0, wake: Optional[str] = None) -> None:
+        message = {"id": id, "from": "hub", "thread": task, "act": "system", "urgency": "interrupt", "text": text,
+                   "local": True, "task": task, "not_before_ms": not_before_ms}
+        if wake:
+            message["wake"] = wake
+        with self.lock:
+            self.inbox[_key(id, s.agent)] = Entry(message, s.agent)
+            self._dirty.set()
+            self.changed.notify_all()
+
+    def note_wake(self, message_id: str, agent: str, wake: str) -> bool:
+        with self.lock:
+            entry = self.inbox.get(_key(message_id, agent))
+            if entry is None:
+                return False
+            entry.message["wake"] = wake
+            self._dirty.set()
+            return True
+
+    def drop(self, entries: List[Entry]) -> None:
+        with self.lock:
+            self._drop(entries)
 
     def accept(self, message: dict, recipient: str) -> bool:
         if recipient == self.owner:
@@ -129,6 +173,7 @@ class State:
         with self.lock:
             return [e for e in self.inbox.values()
                     if e.message.get("urgency", "normal") in urgencies and self._fits(s, e)
+                    and e.message.get("not_before_ms", 0) <= now
                     and (e.deliveries == 0 or (s.offset >= _size(s.transcript) and e.due(now)))]
 
     def _fits(self, s: Session, e: Entry) -> bool:
@@ -220,15 +265,15 @@ class State:
             old.released = True
             self.changed.notify_all()
 
-    def wait(self, waiter: Waiter, s: Session, deadline: float) -> Tuple[List[Entry], str]:
+    def wait(self, waiter: Waiter, s: Session, deadline: float) -> List[Entry]:
         with self.changed:
             while not waiter.released and time.monotonic() < deadline and waiter.alive():
                 if s.activity == "idle":
                     entries = self.due(s, ("interrupt", "normal"))
                     if entries:
-                        return entries, self.take(s, entries)
+                        return entries
                 self.changed.wait(min(0.25, max(0.0, deadline - time.monotonic())))
-        return [], ""
+        return []
 
     def note_thread(self, thread: str, agent: str, role: Optional[str]) -> None:
         with self.lock:
@@ -267,7 +312,8 @@ class State:
             self._dirty.clear()
             inbox = [{"key": key, **e.as_json()} for key, e in self.inbox.items()]
             saved = {"cursor": self.cursor, "threads": self.threads, "decisions": self.decisions,
-                     "claims": {agent: held for agent, held in self.claims.items() if held}}
+                     "claims": {agent: held for agent, held in self.claims.items() if held},
+                     "sessions": [s.saved() for s in self.sessions.values() if s.harness]}
             saved = json.loads(json.dumps(saved))
         self.store.save("inbox.json", inbox)
         self.store.save("state.json", saved)
@@ -275,6 +321,16 @@ class State:
 
 def _key(message_id: str, recipient: Optional[str]) -> str:
     return f"{message_id}|{recipient or ''}"
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return pid > 1
 
 
 def _size(path: str) -> int:

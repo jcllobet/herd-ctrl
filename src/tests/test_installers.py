@@ -41,7 +41,7 @@ class Sandbox(unittest.TestCase):
         self.project = os.path.join(self.root, "proj")
         os.makedirs(self.home)
         os.makedirs(self.project)
-        environ = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "PASTOR_DAEMON_PORT")}
+        environ = {k: v for k, v in os.environ.items() if k not in ("CODEX_HOME", "PASTOR_DAEMON_PORT", "PASTOR_HOME")}
         patcher = mock.patch.dict(os.environ, {**environ, "HOME": self.home}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -101,7 +101,8 @@ class ClaudeInstallTest(Sandbox):
                                                "timeout": 1}])
         [stop] = pastor_handlers(hooks["Stop"])
         self.assertEqual(command_parts(stop), [str(HOOKS / "rewake.sh"), url, "claude-code"])
-        self.assertEqual((stop["async"], stop["asyncRewake"], stop["timeout"]), (True, True, 3000))
+        self.assertEqual((stop["async"], stop["asyncRewake"], stop["timeout"]), (True, True, 86400))
+        self.assertEqual(pastor_handlers(hooks["StopFailure"]), [pastor_handlers(hooks["SessionStart"])[0], stop])
         for handler in pastor_handlers([g for groups in hooks.values() for g in groups]):
             if handler["type"] == "command":
                 self.assertTrue(os.access(command_parts(handler)[0], os.X_OK))
@@ -113,6 +114,9 @@ class ClaudeInstallTest(Sandbox):
         for promise in ("another person's agent", "pastor_send(in_reply_to=", "secrets", "signature"):
             self.assertIn(promise, section)
         self.assertEqual(self.files("home"), {})
+        for _ in range(2):
+            self.run_install(install_claude, "--daemon-port", "9123", "--allow-resume")
+            self.assertEqual(self.json("home/.pastor/resume.json"), [self.project])
 
     def test_the_default_port_is_the_daemons_and_PASTOR_DAEMON_PORT_or_the_flag_override_it(self):
         def pre_tool_url(*argv):

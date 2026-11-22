@@ -39,7 +39,7 @@ def _request(url: str, token: str, body: Optional[dict] = None, headers: Optiona
     return request
 
 
-def call(url: str, path: str, body: dict, token: str, timeout: float = TIMEOUT_S) -> Tuple[int, Any]:
+def call(url: str, path: str, body: Optional[dict], token: str, timeout: float = TIMEOUT_S) -> Tuple[int, Any]:
     try:
         with urllib.request.urlopen(_request(url + path, token, body), timeout=timeout) as response:
             raw = response.read()
@@ -83,6 +83,7 @@ class Hub:
         self._jobs: deque = deque(state.store.load("outbox.json", []))
         self._wake = threading.Condition()
         self._paused: Dict[str, int] = {}
+        self._revived: Optional[set] = None
         self.stop = threading.Event()
 
     def space_for(self, s: Session) -> str:
@@ -115,6 +116,13 @@ class Hub:
             status, payload = call(self.url, path, body, self.token_for(s), timeout)
         return status, payload
 
+    def get_as(self, s: Session, path: str, timeout: float = TIMEOUT_S) -> Tuple[int, Any]:
+        status, payload = call(self.url, path, None, self.token_for(s), timeout)
+        if status == 401:
+            s.token = None
+            status, payload = call(self.url, path, None, self.token_for(s), timeout)
+        return status, payload
+
     def later(self, s: Session, path: str, body: dict, keep: bool = False) -> None:
         if not keep and self._paused.get(path, 0) > now_ms():
             return
@@ -145,6 +153,7 @@ class Hub:
         while not self.stop.is_set():
             with self._wake:
                 while not self._jobs and not self.stop.is_set():
+                    self._revived = None
                     self._wake.wait(1.0)
                 if self.stop.is_set():
                     return
@@ -164,8 +173,12 @@ class Hub:
     def _send(self, job: dict) -> bool:
         s = self._session(job)
         try:
+            if self._revived is not None and s.key not in self._revived:
+                self.call_as(s, "/v1/agents/signal", {"signal": "heartbeat"})
+                self._revived.add(s.key)
             status, payload = self.call_as(s, job["path"], job["body"])
         except HubUnreachable:
+            self._revived = set()
             return False
         except Refused as refused:
             log_event("daemon.dropped", path="/v1/agents/register", status=refused.status, agent=s.agent,
@@ -177,6 +190,7 @@ class Hub:
         if status < 300:
             return True
         if status >= 500 and status != 501:
+            self._revived = set()
             return False
         if status == 501:
             self._paused[job["path"]] = now_ms() + NOT_BUILT_PAUSE_MS

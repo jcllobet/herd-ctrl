@@ -168,6 +168,8 @@ This writes three files in the project. `.claude/settings.json` gets the Pastor 
 
 The hooks and the server point at the scripts in this checkout, so run the install again after you move the checkout.
 
+Add `--allow-resume` to let the daemon resume a closed Claude Code session of this project with `claude -p --resume` when a wake arrives for it. Without it, a wake for a closed session waits until its deadline and its owner is told. When Claude Code stops on a usage or rate limit, the daemon saves the task's edited files to `refs/pastor/work/<task>` on the repository's origin, pauses the task with a work record, and wakes the same session when the limit resets.
+
 The same files work in the Claude Code CLI and in the Code tab of Claude.app. In Claude.app, open the project once and approve the `pastor` MCP server if it asks.
 
 ## Install into Codex

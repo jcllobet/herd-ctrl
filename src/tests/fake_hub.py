@@ -33,6 +33,7 @@ class FakeHub:
         self.fail: Dict[str, int] = {}
         self.threads: Dict[str, dict] = {}
         self.stream_headers: List[dict] = []
+        self.claimed: Dict[str, str] = {}
         self.generation = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
         self.server.daemon_threads = True
@@ -77,6 +78,12 @@ class FakeHub:
                 self.push("receipt.updated", {"message": stored["id"], "recipient": recipient, "state": "sent",
                                               "attempts": 0, "updated_ms": now_ms(), "via": None}, thread=thread)
         return stored
+
+    def wake(self, agent: str, message: str, wake: Optional[str] = None) -> dict:
+        data = {"wake": wake or new_id("w_"), "agent": agent, "space": "demo", "thread": "t_demo", "reason": "message",
+                "message": message, "task": None, "state": "queued", "deliveries": 0, "deadline_ms": now_ms() + 60000}
+        self.push("wake.queued", data, thread="t_demo")
+        return data
 
     def drop_streams(self) -> None:
         with self.cond:
@@ -131,6 +138,15 @@ class FakeHub:
                                  if any(r.get("id") == agent for r in m["to"])]}
         if path == "/v1/threads/show" and body.get("thread") in self.threads:
             return self.threads[body["thread"]]
+        if path.startswith("/v1/wakes/"):
+            wake = path.split("/")[3]
+            if path.endswith("/ack"):
+                return {"wake": wake, "state": "handed"}
+            with self.cond:
+                if wake in self.claimed:
+                    return 409, {"error": "claim_lost", "message": f"wake {wake} is already claimed", "hint": None}
+                self.claimed[wake] = agent
+            return {"wake": wake, "state": "claimed"}
         if path.startswith("/v1/tasks/") and path.endswith("/claim"):
             return {"task": {"id": path.split("/")[3], "state": "working"}, "claim": "clm-secret", "epoch": 1}
         return {"ok": True}
@@ -222,7 +238,8 @@ class _Handler(BaseHTTPRequestHandler):
         if failing:
             return self._json(failing, {"error": "not_built" if failing == 501 else "database_error",
                                         "message": "failing on purpose", "hint": None})
-        self._json(200, hub.answer(path, agent, body))
+        answer = hub.answer(path, agent, body)
+        self._json(*(answer if isinstance(answer, tuple) else (200, answer)))
 
     def do_GET(self) -> None:
         hub = self.server.hub

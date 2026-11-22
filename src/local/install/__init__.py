@@ -10,12 +10,13 @@ from typing import List, Optional
 
 from local.install.files import (Change, Hook, json_object, json_text, merge_hooks, object_at, read,
                                         toml_value, with_section, with_table, write)
-from contract.platform import PastorError
+from contract.platform import PastorError, load_config, log_event
 
 SRC = Path(__file__).resolve().parents[2]
 HOOKS = SRC / "local" / "hooks"
 MAIN = SRC / "pastor.py"
 DEFAULT_PORT = 8788
+WAIT_S = 86400
 CLAUDE, CODEX = "claude-code", "codex"
 HEADING = "## Pastor"
 SECTION = f"""{HEADING}
@@ -45,14 +46,20 @@ MCP_TABLE = re.compile(r'^\s*\[\s*mcp_servers\s*\.\s*"?pastor"?\s*\]\s*(#.*)?$')
 
 
 def install_claude(argv) -> int:
-    args = _parser("claude").parse_args(argv)
+    parser = _parser("claude")
+    parser.add_argument("--allow-resume", action="store_true",
+                        help="let the daemon resume a closed Claude Code session of this project to deliver a wake")
+    args = parser.parse_args(argv)
     project, url = _project(args.project), _daemon_url(args.daemon_port)
     changes = [_claude_settings(os.path.join(project, ".claude", "settings.json"), url),
                _mcp_json(os.path.join(project, ".mcp.json"), url),
                _section(os.path.join(project, "CLAUDE.md")),
                _msg_command(os.path.join(project, ".claude", "commands", "msg.md"))]
+    if args.allow_resume:
+        changes.append(_resume_allowed(os.path.join(load_config().home, "resume.json"), project))
     for change in changes:
         print(write(change))
+    log_event("adapter.installed", harness=CLAUDE, project=project, resume=args.allow_resume)
     print(next_steps(CLAUDE, url))
     return 0
 
@@ -84,11 +91,13 @@ def install_codex(argv) -> int:
 
 def claude_hooks(url: str) -> List[Hook]:
     session = {"type": "command", "command": _command("session.sh", url, CLAUDE), "timeout": 2}
+    rewake = {"type": "command", "command": _command("rewake.sh", url, CLAUDE), "async": True, "asyncRewake": True,
+              "timeout": WAIT_S}
     return [Hook("SessionStart", session), Hook("UserPromptSubmit", session), Hook("SessionEnd", session),
+            Hook("StopFailure", session), Hook("StopFailure", rewake),
             Hook("PreToolUse", {"type": "http", "url": f"{url}/hook/pre-tool?harness={CLAUDE}", "timeout": 1}, "*"),
             Hook("PostToolUse", {"type": "http", "url": f"{url}/hook/post-tool?harness={CLAUDE}", "timeout": 1}, "*"),
-            Hook("Stop", {"type": "command", "command": _command("rewake.sh", url, CLAUDE), "async": True,
-                          "asyncRewake": True, "timeout": 3000})]
+            Hook("Stop", rewake)]
 
 
 def codex_hooks(url: str) -> List[Hook]:
@@ -182,6 +191,17 @@ def _claude_settings(path: str, url: str) -> Change:
     if isinstance(approved, list) and "pastor" not in approved:
         new["enabledMcpjsonServers"] = [*approved, "pastor"]
     return Change(path, text, json_text(text, old, new))
+
+
+def _resume_allowed(path: str, project: str) -> Change:
+    text = read(path)
+    try:
+        allowed = json.loads(text) if text else []
+    except ValueError:
+        allowed = []
+    allowed = allowed if isinstance(allowed, list) else []
+    real = os.path.realpath(project)
+    return Change(path, text, json.dumps(sorted(set(allowed) | {real}), indent=2) + "\n")
 
 
 def _mcp_json(path: str, url: str) -> Change:

@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from hub.registry import presence
+from local.daemon import runtime
 from local.daemon.server import watchdog
 from contract.platform import fake_clock
 from tests import live_claude
@@ -381,6 +382,32 @@ class HubLinkTest(DaemonCase):
         status, _ = self.daemon.local("pastor_task", {"action": "renew", "task": "t_9"}, caller)
         self.assertEqual(status, 200)
         self.assertEqual(self.hub.called("/v1/tasks/t_9/renew")[-1]["body"]["claim"], "clm-secret")
+
+    def test_after_the_hub_was_out_a_sessions_heartbeat_reaches_it_before_the_queued_delivery_report(self):
+        agent = self.agent()
+        self.hub.fail["/v1/receipts"] = 503
+        sent = self.send_to(agent, "delivered while the hub is out")
+        self.until_queued(sent["id"])
+        self.post_tool()
+        self.hub.wait_for(lambda: self.hub.called("/v1/receipts", agent))
+        del self.hub.fail["/v1/receipts"]
+        self.hub.wait_for(lambda: [e for e in self.hub.events if e["type"] == "receipt.updated" and
+                                   e["data"]["message"] == sent["id"] and e["data"]["state"] == "delivered"], timeout=15)
+        calls = [(c["path"], c["body"].get("signal")) for c in self.hub.calls if c["agent"] == agent]
+        failed = calls.index(("/v1/receipts", None))
+        delivered = len(calls) - 1 - calls[::-1].index(("/v1/receipts", None))
+        self.assertIn(("/v1/agents/signal", "heartbeat"), calls[failed:delivered])
+
+    def test_a_restarted_daemon_keeps_heartbeating_its_open_idle_session_past_30_minutes(self):
+        with fake_clock() as clock, mock.patch.object(runtime, "HEARTBEAT_S", 0.1):
+            self.daemon.hook("/hook/session", self.body("SessionStart"), ppid=str(os.getpid()))
+            agent = self.hub.wait_for(lambda: next(iter(self.hub.cards), None))
+            self.daemon.close()
+            clock.advance(31 * 60 * 1000)
+            calls = len(self.hub.calls)
+            self.daemon = self.start_daemon(home=self.daemon.home)
+            self.hub.wait_for(lambda: [c for c in self.hub.calls[calls:] if c["agent"] == agent
+                                       and c["body"].get("signal") == "heartbeat"])
 
     def test_a_record_whose_diff_holds_a_secret_is_refused_before_it_leaves_the_laptop(self):
         self.agent()

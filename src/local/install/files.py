@@ -53,7 +53,11 @@ def is_pastor(handler) -> bool:
 
 def merge_hooks(hooks: dict, ours: List[Hook], path: str) -> dict:
     merged = dict(hooks)
+    events = {}
     for hook in ours:
+        events.setdefault(hook.event, []).append(hook)
+    for same in events.values():
+        hook = same[0]
         groups = merged.get(hook.event, [])
         if not isinstance(groups, list):
             raise _not_shaped(path, f"hooks.{hook.event} is not a list")
@@ -68,7 +72,8 @@ def merge_hooks(hooks: dict, ours: List[Hook], path: str) -> dict:
             theirs = [h for h in handlers if not is_pastor(h)]
             if theirs:
                 kept.append({**group, "hooks": theirs})
-        group = {"matcher": hook.matcher, "hooks": [hook.handler]} if hook.matcher else {"hooks": [hook.handler]}
+        handlers = [h.handler for h in same]
+        group = {"matcher": hook.matcher, "hooks": handlers} if hook.matcher else {"hooks": handlers}
         kept.insert(len(kept) if at is None else at, group)
         merged[hook.event] = kept
     return merged

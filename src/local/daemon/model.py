@@ -48,6 +48,14 @@ class Session:
     registered_space: Optional[str] = None
     token: Optional[str] = None
     claims: Dict[str, dict] = field(default_factory=dict)
+    tool_ms: int = 0
+    trouble_ms: int = 0
+    limited: bool = False
+
+    def saved(self) -> dict:
+        return {"key": self.key, "agent": self.agent, "harness": self.harness, "session_id": self.session_id,
+                "cwd": self.cwd, "transcript": self.transcript, "activity": self.activity, "seen_ms": self.seen_ms,
+                "ppids": sorted(self.ppids), "space": self.space}
 
     @property
     def presence(self) -> str:

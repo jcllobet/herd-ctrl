@@ -1,9 +1,10 @@
 import time
 from typing import Callable, List, NamedTuple, Optional, Tuple, Union
 
+from local import adapters
 from local.daemon.model import HARNESSES, Entry, Session
 from local.daemon.seams import denied
-from contract.platform import log_event
+from contract.platform import log_event, now_ms
 
 BOUNDARY, REWAKE, LINGER = "tool_boundary_hook", "rewake_waiter", "linger_hook"
 NOW = ("interrupt",)
@@ -44,6 +45,7 @@ def _arrive(d, req: Request, event: Optional[str]) -> Session:
 def pre_tool(d, req: Request) -> Reply:
     main = not req.body.get("agent_id")
     s = _arrive(d, req, "turn" if main else None)
+    s.tool_ms = now_ms()
     reply = d.guard.pre_tool(s, req.body.get("tool_name") or "", req.body.get("tool_input") or {})
     if main and not denied(reply):
         d.signal(s, *d.state.step(s, "tool_pre"))
@@ -51,11 +53,12 @@ def pre_tool(d, req: Request) -> Reply:
 
 
 def post_tool(d, req: Request) -> Reply:
+    s = _arrive(d, req, None if req.body.get("agent_id") else "tool_post")
+    s.tool_ms = now_ms()
+    d.work.edited(s, req.body.get("tool_name") or "", req.body.get("tool_input") or {})
     if req.body.get("agent_id"):
-        _arrive(d, req, None)
         return Reply({})
-    s = _arrive(d, req, "tool_post")
-    entries = d.state.due(s, NOW)
+    entries = d.admit(s, d.state.due(s, NOW))
     if not entries:
         return Reply({})
     text = d.state.take(s, entries)
@@ -66,15 +69,24 @@ def post_tool(d, req: Request) -> Reply:
 
 def _park(d, req: Request, via: str, seconds: float) -> Tuple[Session, List[Entry], str]:
     s = _arrive(d, req, "stop")
+    d.at_stop(s, req.body.get("hook_event_name") or "Stop")
     waiter = d.state.open_waiter(s, req.alive)
     d.signal(s, "waiter_open")
     log_event("daemon.waiter", via=via, agent=s.agent, seconds=seconds)
+    deadline = time.monotonic() + seconds
     try:
-        entries, text = d.state.wait(waiter, s, time.monotonic() + seconds)
+        while True:
+            entries = d.state.wait(waiter, s, deadline)
+            if not entries:
+                return s, [], ""
+            admitted = d.admit(s, entries)
+            if admitted:
+                log_event("wake.rewake", agent=s.agent, via=via, messages=[e.id for e in admitted])
+                return s, admitted, d.state.take(s, admitted)
+            time.sleep(1.0)
     finally:
         d.state.close_waiter(waiter)
         d.signal(s, "waiter_closed")
-    return s, entries, text
 
 
 def wait(d, req: Request) -> Reply:
@@ -94,7 +106,19 @@ def linger(d, req: Request) -> Reply:
 
 
 def session(d, req: Request) -> Reply:
-    _arrive(d, req, SESSION_EVENTS.get(req.body.get("hook_event_name") or ""))
+    adapter = adapters.load(req.harness)
+    if adapter is None:
+        _arrive(d, req, SESSION_EVENTS.get(req.body.get("hook_event_name") or ""))
+        return Reply({})
+    signal = adapter.presence(req.body)
+    kind = signal.kind if signal else None
+    s = _arrive(d, req, adapters.STOP if kind in (adapters.LIMITED, adapters.TROUBLE) else kind)
+    if kind in (adapters.LIMITED, adapters.TROUBLE):
+        d.usage_signal(s, signal)
+    elif kind == adapters.END:
+        d.work.at_end(s)
+    elif req.body.get("hook_event_name") == "StopFailure":
+        log_event("daemon.stop_failure", agent=s.agent, error=req.body.get("error"))
     return Reply({})
 
 

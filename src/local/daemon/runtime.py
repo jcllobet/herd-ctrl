@@ -3,12 +3,15 @@ import subprocess
 import threading
 from collections import OrderedDict
 from typing import Callable, Dict, List, Optional
+from urllib.parse import quote
 
 from contract import parse
+from local import adapters
 from local.daemon.hub import Hub, HubUnreachable, Refused
 from local.daemon.model import DELIVERED, READ, Entry, Session, frame, receipt_update
 from local.daemon.seams import Guard, Negotiator
 from local.daemon.state import OPEN_PHASES, State
+from local.daemon.work import RESUMED, Work
 from contract.platform import PastorError, log_event, now_ms
 
 REPLAY_MS = 10 * 60 * 1000
@@ -17,16 +20,19 @@ HEARTBEAT_S = 20.0
 SENT = "sent"
 REMEMBERED = 512
 UNREAD_PREVIEW = 200
+RESUME_FILE = "resume.json"
 
 
 class Daemon:
     def __init__(self, owner: str, owner_token: str, hub_url: str, home: str, *, linger_s: float = 30.0,
-                 wait_s: float = 3000.0, space: Optional[str] = None):
+                 wait_s: float = 86400.0, space: Optional[str] = None):
         self.owner, self.home, self.linger_s, self.wait_s = owner, home, linger_s, wait_s
         self.state = State(owner, home)
         self.hub = Hub(hub_url, owner_token, self.state, space)
         self.guard = Guard(self.hub, self.state)
         self.negotiator = Negotiator(self.hub, self.state)
+        self.work = Work(self)
+        self._resuming: set = set()
         self.stop = self.hub.stop
         self.started_ms = now_ms()
         self.fresh = self.state.cursor is None
@@ -37,12 +43,14 @@ class Daemon:
             "thread.opened": self._on_thread,
             "thread.participant_joined": self._on_join,
             "thread.participant_left": self._on_leave,
+            "wake.queued": self._on_wake,
         }
 
     def start(self) -> None:
         jobs = [("pastor-hub-queue", self.hub.run_queue), ("pastor-stream", lambda: self.hub.stream(self.on_event)),
                 ("pastor-guard", lambda: self.guard.run(self.stop)),
                 ("pastor-negotiator", lambda: self.negotiator.run(self.stop)), ("pastor-flush", self._flush),
+                ("pastor-work", lambda: self.work.run(self.stop)),
                 ("pastor-heartbeat", self._heartbeat)]
         for name, target in jobs:
             threading.Thread(target=target, name=name, daemon=True).start()
@@ -83,7 +91,8 @@ class Daemon:
 
     def delivered(self, s: Session, entries: List[Entry], via: str) -> None:
         for e in entries:
-            self.hub.later(s, "/v1/receipts", receipt_update(e.id, DELIVERED, via))
+            if not e.message.get("local"):
+                self.hub.later(s, "/v1/receipts", receipt_update(e.id, DELIVERED, via))
         log_event("receipt.updated", agent=s.agent, state=DELIVERED, via=via, messages=[e.id for e in entries],
                   attempts=[e.deliveries for e in entries])
 
@@ -117,6 +126,100 @@ class Daemon:
         if self.state.accept(message, str(receipt.get("recipient", ""))):
             log_event("daemon.received", message=message["id"], sender=message["from"],
                       urgency=message.get("urgency"))
+
+    def _on_wake(self, event: dict) -> None:
+        wake = event.get("data") or {}
+        with self.state.lock:
+            mine = [s for s in self.state.sessions.values() if s.agent == wake.get("agent") and s.harness]
+        if not mine:
+            return
+        s = max(mine, key=lambda s: s.seen_ms)
+        if wake.get("reason") == "resume":
+            self.state.tell(s, wake["wake"], wake["task"], RESUMED.format(task=wake["task"]), wake=wake["wake"])
+        elif not self.state.note_wake(wake.get("message", ""), s.agent, wake["wake"]):
+            return
+        log_event("wake.state", agent=s.agent, wake=wake["wake"], activity=s.activity, alive=self.state.alive(s),
+                  waiting=s.key in self.state.waiters)
+        if not self.state.alive(s):
+            self.work.submit(self.resume, s)
+
+    def allowed(self, cwd: str) -> bool:
+        projects = self.state.store.load(RESUME_FILE, [])
+        here = os.path.realpath(cwd) if cwd else ""
+        return any(here == p or here.startswith(p.rstrip("/") + "/") for p in projects if isinstance(p, str))
+
+    def admit(self, s: Session, entries: List[Entry]) -> List[Entry]:
+        admitted, gone = [], []
+        for e in entries:
+            wake = e.message.get("wake")
+            if s.limited and not e.message.get("task"):
+                continue
+            if not wake:
+                admitted.append(e)
+                continue
+            try:
+                self.hub.call_as(s, f"/v1/wakes/{wake}/ack", {})
+                status, body = self.hub.call_as(s, f"/v1/wakes/{wake}/claim", {})
+            except (HubUnreachable, Refused) as exc:
+                log_event("wake.unclaimed", agent=s.agent, wake=wake, error=repr(exc))
+                continue
+            if status != 200 or not body:
+                gone.append(e)
+                log_event("wake.refused", agent=s.agent, wake=wake, status=status)
+            elif e.message.get("task") and not self.work.resumed(s, e.message["task"]):
+                gone.append(e)
+            else:
+                admitted.append(e)
+                log_event("resume.woken" if e.message.get("task") else "wake.claimed", agent=s.agent, wake=wake)
+        self.state.drop(gone)
+        return admitted
+
+    def resume(self, s: Session) -> None:
+        adapter = adapters.load(s.harness or "")
+        if adapter is None or adapter.VERBS.get("resume") != adapters.BUILT or s.key in self._resuming:
+            return
+        if not self.allowed(s.cwd):
+            log_event("wake.resume_refused", agent=s.agent, cwd=s.cwd, why="resume not allowed for this project")
+            return
+        self._resuming.add(s.key)
+        try:
+            entries = self.admit(s, self.state.due(s, ("interrupt", "normal")))
+            if not entries:
+                return
+            text = self.state.take(s, entries)
+            self.hub.call_as(s, "/v1/agents/signal", {"signal": "session_start"})
+            proc = adapter.resume(adapters.Identity(s.session_id, s.cwd, s.transcript), text)
+            log_event("wake.resume", agent=s.agent, pid=proc.pid, messages=[e.id for e in entries])
+            self.delivered(s, entries, "resume")
+            for event in adapter.stream(proc):
+                signal = adapter.presence(event)
+                if signal and signal.kind == adapters.LIMITED:
+                    self.usage_signal(s, signal)
+            proc.wait()
+            proc.stdout.close()
+        finally:
+            self._resuming.discard(s.key)
+
+    def usage_signal(self, s: Session, signal: adapters.Signal) -> None:
+        if signal.kind == adapters.TROUBLE:
+            log_event("pause.trouble", agent=s.agent, error=signal.detail)
+            self.work.trouble(s, signal.detail or "unknown")
+            return
+        s.limited = True
+        self.hub.later(s, f"/v1/agents/{quote(s.agent, safe='')}/usage",
+                       {"state": "limited", "resets_at_ms": signal.resets_at_ms, "source": signal.source})
+        log_event("pause.signal", agent=s.agent, reason=signal.reason, resets_at_ms=signal.resets_at_ms,
+                  source=signal.source)
+        self.work.limited(s, signal.reason, signal.resets_at_ms)
+
+    def at_stop(self, s: Session, event: str) -> None:
+        if event == "StopFailure":
+            return
+        s.trouble_ms = 0
+        if s.limited:
+            s.limited = False
+            self.hub.later(s, f"/v1/agents/{quote(s.agent, safe='')}/usage", {"state": "ok", "source": "turn_ok"})
+        self.work.at_stop(s)
 
     def _on_thread(self, event: dict) -> None:
         thread = event.get("data") or {}
