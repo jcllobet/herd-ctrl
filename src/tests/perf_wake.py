@@ -100,16 +100,51 @@ def idle_cpu(stack: Stack, seconds: float) -> float:
 
 def snapshots(stack: Stack, runs: int = 20) -> List[float]:
     took = []
-    baseline = snapshot.fingerprints(stack.jesus.clone)
+    snaps = snapshot.Snapshots(os.path.join(stack.folder, "perf-home"))
+    since, baseline = snaps.baseline(stack.jesus.clone)
     for i in range(runs):
         for name in ("snap_a.py", "snap_b.py"):
             with open(os.path.join(stack.jesus.clone, name), "w") as out:
                 out.write(f"value = {i}\n")
         began = time.monotonic()
-        saved = snapshot.save(stack.jesus.clone, "t_perf", baseline)
-        snapshot.push(stack.jesus.clone, "t_perf", saved.commit)
+        saved = snaps.save(stack.jesus.clone, "t_perf", baseline, since)
+        snaps.push(stack.jesus.clone, "t_perf", saved.commit)
         took.append(time.monotonic() - began)
     return took
+
+
+def untracked(stack: Stack, steps: Steps, count: int = 20000) -> None:
+    for when in ("after", "before"):
+        clone = os.path.join(stack.folder, f"many-{when}")
+        subprocess.run(["git", "clone", "-q", stack.origin, clone], check=True)
+        snaps = snapshot.Snapshots(os.path.join(stack.folder, f"many-{when}-home"))
+        made = os.path.join(clone, "generated")
+
+        def generate():
+            os.makedirs(made)
+            for i in range(count):
+                with open(os.path.join(made, f"g{i:05d}.txt"), "w") as out:
+                    out.write(f"generated {i}\n")
+        if when == "before":
+            generate()
+        began = time.monotonic()
+        since, baseline = snaps.baseline(clone)
+        claim_s = time.monotonic() - began
+        if when == "after":
+            generate()
+        times = []
+        for _ in range(3):
+            began = time.monotonic()
+            saved = snaps.save(clone, "t_many", baseline, since)
+            times.append(time.monotonic() - began)
+        landed = snaps.push(clone, "t_many", saved.commit) if saved.commit else None
+        pushed = len(subprocess.run(["git", "ls-tree", "-r", "--name-only", saved.commit, "generated"], cwd=stack.origin,
+                                    capture_output=True, text=True).stdout.split()) if landed else 0
+        many = sum(w["why"] == "too_many" for w in saved.withheld)
+        steps.check(f"{count} untracked files made {when} the claim", pushed <= snapshot.MAX_PATHS,
+                    f"claim {claim_s:.2f} s, first save {times[0]:.2f} s, rescans {times[1]:.2f} s and {times[2]:.2f} s; "
+                    f"{pushed} files pushed, {many} withheld too_many (the record lists {min(len(saved.withheld), 200)})")
+        shutil.rmtree(clone, ignore_errors=True)
 
 
 def report(steps: Steps, name: str, values: List[float], budget: float, expected: int, unit: str = "s") -> None:
@@ -149,6 +184,7 @@ def main() -> int:
         steps.check(f"daemon idle CPU over {args.cpu_s:.0f} s", cpu < CPU_BUDGET, f"{cpu:.3f} % of one core")
         report(steps, "snapshot of two edited files, save and push to a local bare origin", snapshots(stack),
                SNAPSHOT_BUDGET_S, 20)
+        untracked(stack, steps)
     finally:
         stack.close()
     print(f"{'PASS' if steps.failed == 0 else 'FAIL'} overall: {steps.failed} failed; logs in {args.folder}", flush=True)

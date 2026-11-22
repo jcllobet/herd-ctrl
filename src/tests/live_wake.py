@@ -553,20 +553,137 @@ def moved_on(stack: Stack, steps: Steps) -> None:
                 f"ref {'unchanged' if ref_of(stack, task) == pushed else 'moved'}")
 
 
-def huge_reset(stack: Stack, steps: Steps, jan: str, limited: "Session") -> None:
+def huge_reset(stack: Stack, steps: Steps, jan: str, limited: "Session", reset: str = "99999999999999999999",
+               name: str = "D4") -> None:
     _, task = stack.jan.local("pastor_task", jan, action="create", text="Carry on through an endless limit")
     task = task["id"]
     status, _ = stack.jesus.local("pastor_task", limited.session_id, action="claim", task=task)
-    stack.stub.reset, stack.stub.limited_until = "99999999999999999999", time.time() + 60
+    stack.stub.reset, stack.stub.limited_until = reset, time.time() + 60
     limited.say("carry on", timeout=30)
     paused = wait_until(lambda: stack.task(task).get("paused"), PAUSE_RECORD_S + 5, 0.5) or {}
     drained = wait_until(lambda: call(f"{stack.jesus.url}/status")[1].get("queued") == 0, 15, 0.5)
     shown = call(f"{stack.jesus.url}/status")[1]
     stack.stub.reset, stack.stub.limited_until = "", 0.0
-    steps.check("D4: the stub answers 429 with reset 99999999999999999999: the task still pauses (reset unknown) and "
+    steps.check(f"{name}: the stub answers 429 with reset {reset}: the task still pauses (reset unknown) and "
                 "the daemon's outbox drains", status == 200 and paused.get("reason") == "usage_limit"
                 and paused.get("resets_at_ms") is None and bool(drained),
                 f"paused {paused}, queued {shown.get('queued')}, parked {shown.get('parked')}")
+
+
+def own_objects(store: str, scratch: str) -> str:
+    own = os.path.join(scratch, "own-" + secrets.token_hex(4) + ".git")
+    git("init", "-q", "--bare", own)
+    shutil.rmtree(os.path.join(own, "objects"))
+    shutil.copytree(os.path.join(store, "objects"), os.path.join(own, "objects"))
+    alternates = os.path.join(own, "objects", "info", "alternates")
+    if os.path.exists(alternates):
+        os.remove(alternates)
+    text = subprocess.run(["git", "-C", own, "cat-file", "--batch-all-objects", "--batch"],
+                          capture_output=True).stdout.decode("utf-8", "replace")
+    shutil.rmtree(own)
+    return text
+
+
+def found_anywhere(stack: Stack, text: str, skip: str) -> List[str]:
+    where = ["origin"] if text in origin_objects(stack) else []
+    stores = os.path.join(stack.jesus.home, "snapshots")
+    for name in sorted(os.listdir(stores)) if os.path.isdir(stores) else []:
+        if text in own_objects(os.path.join(stores, name), stack.folder):
+            where.append(f"daemon store {name}")
+    for top, folders, files in os.walk(stack.folder):
+        folders[:] = [f for f in folders if not f.endswith(".git") and os.path.join(top, f) != skip]
+        for name in files:
+            path = os.path.join(top, name)
+            if os.path.islink(path) or not os.path.isfile(path) or path.startswith(stack.jesus.clone + os.sep):
+                continue
+            with open(path, "rb") as source:
+                if text.encode() in source.read():
+                    where.append(os.path.relpath(path, stack.folder))
+    return where
+
+
+def checkin(stack: Stack, session: str, task: str, text: str) -> int:
+    return stack.jesus.local("pastor_task", session, action="checkin", task=task, text=text)[0]
+
+
+def round_two(stack: Stack, steps: Steps, jan: str) -> None:
+    clone, marker = stack.jesus.clone, os.path.join(stack.folder, "hook-ran")
+    secret_env, private, edit, note = "L3-ENV-VALUE-NEVER-SHARED", "L3-LOCAL-COMMIT-NOTE", "L3-PERSON-EDIT", "L3-UNTRACKED-NOTE"
+    write(clone, ".env", f"API={secret_env}\n")
+    write(clone, "private.txt", private + "\n")
+    git("-C", clone, "add", "-f", ".env", "private.txt")
+    git("-C", clone, "commit", "-q", "-m", "the person's local commit, never pushed")
+    write(clone, "README.md", f"throwaway repository for the Pastor wake check\n{edit}\n")
+    write(clone, "notes-private.txt", note + "\n")
+    _, task = stack.jan.local("pastor_task", jan, action="create", text="Write task.py")
+    task = task["id"]
+    worker = stack.session("round-two")
+    worker.say(f"Claim Pastor task {task} with pastor_task(action=\"claim\", task=\"{task}\"). Then use the Write "
+               "tool to create task.py containing exactly: task = 1. Never run git. Reply done.")
+    first = wait_until(lambda: ref_of(stack, task), 45, 1)
+    for name in ("README.md", "notes-private.txt", ".env", "private.txt"):
+        os.utime(os.path.join(clone, name))
+    touched_in = checkin(stack, worker.session_id, task, "touched")
+    main = subprocess.run(["git", "-C", stack.origin, "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
+    last = (records(stack, task)[-1:] or [{}])[0]
+    found = {text: found_anywhere(stack, text, "") for text in (secret_env, private, edit, note)}
+    steps.check("F2a, F2b: after the person's files are touched, their earlier edit, untracked note and unpushed local "
+                "commit (.env and a note) reach neither origin, the daemon's store, the hub nor Board, and the record's "
+                "base is origin's main", bool(first) and touched_in == 200 and last.get("base") == main
+                and not any(found.values()),
+                f"check-in {touched_in}; base {str(last.get('base'))[:10]} vs main {main[:10]}; files "
+                f"{[f['path'] for f in last.get('files', [])]}; found {found}")
+    outside = os.path.join(stack.folder, "swap-outside")
+    os.makedirs(outside, exist_ok=True)
+    write(outside, "f.txt", OUTSIDE + "-SWAP\n")
+    os.makedirs(os.path.join(clone, "sub"), exist_ok=True)
+    write(clone, "sub/f.txt", "inside = 1\n")
+    stop, answers = threading.Event(), []
+
+    def swap() -> None:
+        while not stop.is_set():
+            try:
+                os.rename(os.path.join(clone, "sub"), os.path.join(clone, "sub.real"))
+                os.symlink(outside, os.path.join(clone, "sub"))
+                os.remove(os.path.join(clone, "sub"))
+                os.rename(os.path.join(clone, "sub.real"), os.path.join(clone, "sub"))
+            except OSError:
+                pass
+    swapper = threading.Thread(target=swap, daemon=True)
+    swapper.start()
+    ends = time.monotonic() + 60
+    while time.monotonic() < ends:
+        answers.append(checkin(stack, worker.session_id, task, "swap"))
+    stop.set()
+    swapper.join()
+    found = found_anywhere(stack, OUTSIDE + "-SWAP", outside)
+    steps.check("F1: a folder swapped with a link to an outside folder for 60 s while the agent checks in back to back: "
+                "no outside byte reaches origin, the daemon's store, the hub or Board, and no check-in fails",
+                not found and len(answers) >= 20 and set(answers) == {200},
+                f"{len(answers)} check-ins answered {sorted(set(answers))}; outside text found in {found}")
+    os.makedirs(os.path.join(clone, ".husky"), exist_ok=True)
+    for hook in ("pre-push", "post-index-change", "reference-transaction", "pre-commit", "post-checkout"):
+        os.chmod(write(clone, f".husky/{hook}", f"#!/bin/sh\necho {hook} >> {marker}\nexit 1\n"), 0o755)
+    git("-C", clone, "config", "core.hooksPath", ".husky")
+    before = ref_of(stack, task)
+    write(clone, "hooked.py", "hooked = 1\n")
+    hooked_in = checkin(stack, worker.session_id, task, "hooks")
+    after = ref_of(stack, task)
+    steps.check("F3: with core.hooksPath at a folder of hooks that exit 1, no hook runs and the snapshot lands",
+                not os.path.exists(marker) and hooked_in == 200 and after != before
+                and on_origin(stack, task, "hooked.py") == "hooked = 1\n",
+                f"hooks that ran: {open(marker).read().split() if os.path.exists(marker) else []}; check-in "
+                f"{hooked_in}; ref {before[:10]} -> {after[:10]}")
+    git("-C", clone, "config", "--unset", "core.hooksPath")
+    write(clone, '"x', "quote = 1\n")
+    write(clone, '"app.py"', "quoted = 1\n")
+    write(clone, "app.py", "real = 1\n")
+    named = checkin(stack, worker.session_id, task, "quotes")
+    shown = {name: on_origin(stack, task, name) for name in ('"x', '"app.py"', "app.py")}
+    worker.close()
+    steps.check("F4b: files named \"x and \"app.py\" do not stop the check-in, and each is stored under its own name",
+                named == 200 and shown == {'"x': "quote = 1\n", '"app.py"': "quoted = 1\n", "app.py": "real = 1\n"},
+                f"check-in {named}, stored {shown}")
 
 
 def slow_resume(stack: Stack, steps: Steps, tag: str) -> None:
@@ -680,7 +797,7 @@ def hostile_reads(stack: Stack, steps: Steps) -> None:
                 + f"; cross-origin POST answered {page}")
 
 
-def run(stack: Stack, steps: Steps, idle_s: float, only_defects: bool) -> None:
+def run(stack: Stack, steps: Steps, idle_s: float, only_defects: bool, only_round_two: bool = False) -> None:
     tag = secrets.token_hex(2).upper()
     slow = write(stack.folder, "slow-claude", f"#!/bin/sh\ncat >/dev/null\nsleep {SLOW_RESUME_S}\n")
     os.chmod(slow, 0o755)
@@ -689,6 +806,12 @@ def run(stack: Stack, steps: Steps, idle_s: float, only_defects: bool) -> None:
     if not install_twice(stack, steps):
         return
     jan = sender(stack)
+    if only_round_two:
+        limited = usage_limit(stack, steps, jan)
+        if limited:
+            huge_reset(stack, steps, jan, limited, "1e308", "F4a")
+        round_two(stack, steps, jan)
+        return
     if not only_defects:
         idle_and_closed(stack, steps, jan, idle_s, tag)
         delivered_twice(stack, steps, jan, tag)
@@ -698,9 +821,11 @@ def run(stack: Stack, steps: Steps, idle_s: float, only_defects: bool) -> None:
     limited = usage_limit(stack, steps, jan)
     if limited:
         huge_reset(stack, steps, jan, limited)
+        huge_reset(stack, steps, jan, limited, "1e308", "F4a")
     slow_resume(stack, steps, tag)
     push_retry(stack, steps)
     hostile_reads(stack, steps)
+    round_two(stack, steps, jan)
     if not only_defects:
         claimed_once(stack, steps)
 
@@ -712,13 +837,14 @@ def main() -> int:
     parser.add_argument("--ports", default="8810-8819", help="the range for the Board, hub, daemons and stub")
     parser.add_argument("--idle-s", type=float, default=20, help="how long the session sits idle before the wake")
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--defects", action="store_true", help="only the steps for the phase 3 fix round's defects")
+    parser.add_argument("--defects", action="store_true", help="only the steps for the phase 3 fix rounds' defects")
+    parser.add_argument("--round-two", action="store_true", help="only the steps for the second fix round's defects")
     args = parser.parse_args()
     steps = Steps()
     stack = Stack(args.folder, port_range(args.ports))
     began = time.monotonic()
     try:
-        run(stack, steps, args.idle_s, args.defects)
+        run(stack, steps, args.idle_s, args.defects, args.round_two)
     finally:
         stack.close()
     print(f"{'PASS' if steps.failed == 0 else 'FAIL'} overall: {steps.failed} failed step(s) in "

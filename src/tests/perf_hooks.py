@@ -27,19 +27,19 @@ def summary(samples):
             "min_ms": round(ordered[0], 2), "max_ms": round(ordered[-1], 2)}
 
 
-def http_hook(port, body):
+def http_hook(port, body, key):
     began = time.perf_counter()
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     connection.request("POST", "/hook/post-tool?harness=claude-code", body=body,
-                       headers={"Content-Type": "application/json"})
+                       headers={"Content-Type": "application/json", KEY_HEADER: key})
     answer = json.loads(connection.getresponse().read())
     connection.close()
     return (time.perf_counter() - began) * 1000, answer
 
 
-def script(name, url, body, key):
+def script(name, url, body, key, harness="codex"):
     began = time.perf_counter()
-    done = subprocess.run([os.path.join(HOOKS, name), url, "codex", key], input=body, capture_output=True, timeout=10)
+    done = subprocess.run([os.path.join(HOOKS, name), url, harness, key], input=body, capture_output=True, timeout=10)
     return (time.perf_counter() - began) * 1000, done
 
 
@@ -63,16 +63,19 @@ def main():
                              "tool_input": {"command": "ls -la"}, "tool_response": {"stdout": "x" * 2000}}).encode()
         codex = json.dumps({"session_id": "perf-codex", "cwd": work, "hook_event_name": "PreToolUse",
                             "turn_id": "t1", "tool_name": "shell", "tool_input": {"command": ["ls"]}}).encode()
-        http_hook(port, claude)
+        key = read_key(key_file(home))
+        http_hook(port, claude, key)
         agent = hub.wait_for(lambda: next(iter(hub.cards), None))
-        samples = {"http-empty": [], "http-deliver": [], "pre-sh": []}
+        samples = {"http-empty": [], "http-deliver": [], "pre-sh": [], "claude-pre-sh": [], "claude-post-sh": [],
+                   "claude-post-sh-deliver": []}
+        pre = claude.replace(b'"PostToolUse"', b'"PreToolUse"')
         for _ in range(RUNS):
-            took, answer = http_hook(port, claude)
+            took, answer = http_hook(port, claude, key)
             assert answer == {}, answer
             samples["http-empty"].append(took)
             sent = hub.message("jesus/codex#01a1", [{"kind": "agent", "id": agent}], "perf message")
-            hub.wait_for(lambda: _queued(port, read_key(key_file(home))))
-            took, answer = http_hook(port, claude)
+            hub.wait_for(lambda: _queued(port, key))
+            took, answer = http_hook(port, claude, key)
             assert sent["id"] in answer["hookSpecificOutput"]["additionalContext"], answer
             samples["http-deliver"].append(took)
             with open(transcript, "a") as out:
@@ -80,6 +83,20 @@ def main():
             took, done = script("pre.sh", url, codex, key_file(home))
             assert done.returncode == 0 and json.loads(done.stdout) == {}, done
             samples["pre-sh"].append(took)
+            took, done = script("pre.sh", url, pre, key_file(home), "claude-code")
+            assert done.returncode == 0 and json.loads(done.stdout) == {}, done
+            samples["claude-pre-sh"].append(took)
+            took, done = script("post.sh", url, claude, key_file(home), "claude-code")
+            assert done.returncode == 0 and json.loads(done.stdout) == {}, done
+            samples["claude-post-sh"].append(took)
+            sent = hub.message("jesus/codex#01a1", [{"kind": "agent", "id": agent}], "perf message by script")
+            hub.wait_for(lambda: _queued(port, key))
+            took, done = script("post.sh", url, claude, key_file(home), "claude-code")
+            context = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+            assert sent["id"] in context, done
+            samples["claude-post-sh-deliver"].append(took)
+            with open(transcript, "a") as out:
+                out.write(json.dumps({"context": context}) + "\n")
         hung.bind(("127.0.0.1", 0))
         hung.listen(64)
         hung_url = "http://127.0.0.1:%d" % hung.getsockname()[1]
@@ -108,11 +125,15 @@ def main():
                                        "p95_ms": report["http-deliver"]["p95_ms"]}
     results["hook-scripts"] = {"http_empty_p95_ms": report["http-empty"]["p95_ms"],
                                "pre_sh_p95_ms": report["pre-sh"]["p95_ms"],
+                               "claude_pre_sh_p95_ms": report["claude-pre-sh"]["p95_ms"],
+                               "claude_post_sh_p95_ms": report["claude-post-sh"]["p95_ms"],
+                               "claude_post_sh_deliver_p95_ms": report["claude-post-sh-deliver"]["p95_ms"],
                                "hung_give_up_max_ms": report["hung"]["max_ms"], "runs": RUNS}
     with open(RESULTS, "w") as out:
         json.dump(results, out, indent=1)
     failures = [f"{name} p95 {report[name]['p95_ms']} ms > {limit} ms" for name, limit in
-                (("http-deliver", 10), ("http-empty", 10), ("pre-sh", 20)) if report[name]["p95_ms"] > limit]
+                (("http-deliver", 10), ("http-empty", 10), ("pre-sh", 20), ("claude-pre-sh", 20), ("claude-post-sh", 20),
+                 ("claude-post-sh-deliver", 25)) if report[name]["p95_ms"] > limit]
     if report["hung"]["max_ms"] > 1500:
         failures.append(f"a hung daemon held a hook {report['hung']['max_ms']} ms")
     for failure in failures:
