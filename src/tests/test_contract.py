@@ -62,6 +62,10 @@ class FixtureTest(unittest.TestCase):
         again.exception.close()
         with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/v1/asks/q_01JDASK") as answer:
             self.assertEqual(json.loads(answer.read())["state"], "answered")
+        intents = f"http://127.0.0.1:{server.server_address[1]}/v1/intents?repo=github.com/jcllobet/pastor-ai"
+        with urllib.request.urlopen(intents) as answer:
+            self.assertEqual([(i["file"], i["region"], i["state"]) for i in json.loads(answer.read())["intents"]],
+                             [("src/payments.py", "export", "parked")])
 
     def test_the_mock_feed_matches_the_frozen_event_schema(self):
         lines = (CONTRACT / "mock-events.jsonl").read_text().splitlines()

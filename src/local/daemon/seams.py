@@ -36,11 +36,15 @@ PAUSED = ("Pastor: {why}. Pastor takes the task back for this session if this se
 PUSH_S = 10.0
 PUSH_COMMITS = 200
 PUSH_FILES = 50
-PUSH_HELD = ("Pastor refused this push: {wanted} is held by task {task} \"{note}\" ({agent}) until its change is on "
+PUSH_HELD = ("Pastor refused this push: {wanted} is {how} task {task} \"{note}\" ({agent}) until its change is on "
              "origin/main. Take that change out of your commits, or wait for it to land and rebase, then push again.")
 PUSH_MOVED = "Pastor refused this push: {moved}, and {wanted} is that task's work. Its new controller carries it on."
-HELD = ("Pastor: {wanted} is held by task {task} \"{note}\" ({agent}) until its change is on origin/main. Edit another "
+HELD = ("Pastor: {wanted} is {how} task {task} \"{note}\" ({agent}) until its change is on origin/main. Edit another "
         "part of the file, or wait and try again later.")
+
+
+def _how(blocked: dict) -> str:
+    return "parked on" if blocked["holder"].get("state") == "parked" else "held by"
 
 
 class Guard:
@@ -88,6 +92,7 @@ class Guard:
         return status, answer if isinstance(answer, dict) else {}
 
     def _ask(self, s: Session, root: str, task: str, held: dict, edits: List[dict]) -> Optional[str]:
+        log_event("intent.request", agent=s.agent, task=task, files=[edit["file"] for edit in edits])
         status, body = self._call(s, "/v1/intents/request", {"task": task, "claim": held["claim"], "edits": edits})
         if status == 409 and body.get("error") in ("task_moved", "claim_lost"):
             self.d.work.submit(self.d.work.lost, s, task, held)
@@ -114,7 +119,7 @@ class Guard:
         if status != 200 or not body.get("blocked"):
             return None
         first = body["blocked"][0]
-        return HELD.format(wanted=regions.label(first["file"], first["region"]), **first["holder"])
+        return HELD.format(wanted=regions.label(first["file"], first["region"]), how=_how(first), **first["holder"])
 
 
     def pre_push(self, root: str, remote: str, updates: List[dict]) -> dict:
@@ -137,7 +142,9 @@ class Guard:
         if not wanted or not sessions:
             return {}
         edits = [{"file": file, "regions": sorted(found)} for file, found in sorted(wanted.items()) if found]
-        return {"refused": self._refusals(sessions, edits)}
+        refused = self._refusals(sessions, edits)
+        log_event("main.push_checked", root=root, files=len(edits), refused=len(refused))
+        return {"refused": refused}
 
     def _refusals(self, sessions: List[Session], edits: List[dict]) -> List[str]:
         others: Optional[Dict[Tuple[str, str, str], dict]] = None
@@ -160,7 +167,7 @@ class Guard:
             mine = {(b["file"], b["region"], b["holder"]["task"]): b for b in blocked if not b.get("moved")}
             others = mine if others is None else {key: b for key, b in others.items() if key in mine}
         lines = [PUSH_MOVED.format(moved=b["moved"], wanted=regions.label(b["file"], b["region"])) for b in moved]
-        lines += [PUSH_HELD.format(wanted=regions.label(b["file"], b["region"]), **b["holder"])
+        lines += [PUSH_HELD.format(wanted=regions.label(b["file"], b["region"]), how=_how(b), **b["holder"])
                   for b in (others or {}).values()]
         return list(dict.fromkeys(lines))
 

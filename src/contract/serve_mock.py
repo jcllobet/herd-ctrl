@@ -12,6 +12,12 @@ TASKS = {json.loads(line)["data"]["id"]: json.loads(line)["data"] for line in EV
          if json.loads(line)["type"].startswith("task.")}
 ASKS = {json.loads(line)["data"]["ask"]: json.loads(line)["data"] for line in EVENTS
         if json.loads(line)["type"] == "ask.updated"}
+INTENT_FIELDS = ("file", "region", "holder", "task", "state", "note", "since_ms")
+LAST_MOVES = {(json.loads(line)["data"]["file"], json.loads(line)["data"]["region"]): json.loads(line)["data"]
+              for line in EVENTS if json.loads(line)["type"] in
+              ("intent.granted", "intent.parked", "intent.moved", "intent.released", "intent.freed")}
+EVENT_SPACE = json.loads(EVENTS[0])["space"]
+INTENTS = [{k: data[k] for k in INTENT_FIELDS} for data in LAST_MOVES.values() if data["state"] in ("held", "parked")]
 WEEK_MS = 7 * 24 * 60 * 60 * 1000
 WAKES = {"w_01JDA0MOCK": {"wake": "w_01JDA0MOCK", "agent": "jan/t3#mock", "space": "github.com/jcllobet/pastor-ai",
                           "thread": "t_01JDA0", "reason": "resume", "message": None, "task": "t_01JDA0",
@@ -106,6 +112,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/v1/network":
             self._json(MEMBERS)
+            return
+        if url.path == "/v1/intents":
+            repo = (parse_qs(url.query).get("repo") or [""])[0]
+            self._json({"intents": [i for i in INTENTS if not repo or EVENT_SPACE == repo]})
             return
         parts = self.path.strip("/").split("/")
         if parts[:2] == ["v1", "asks"] and len(parts) == 3 and parts[2] in ASKS:

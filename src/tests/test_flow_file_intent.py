@@ -64,6 +64,7 @@ class FileIntentTest(HeldCase):
         for attempt in range(2):
             with self.subTest(attempt=attempt):
                 self.assertIn(f"task {first} moved to {jan}", self.tool("s-a", refund))
+                self.daemon.daemon.work.ask(lambda: None)
 
 
 if __name__ == "__main__":

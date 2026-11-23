@@ -113,6 +113,11 @@ class WhoGetsWhichRegionTest(IntentCase):
             status, answer = self.ask(JESUS, jesus, FILE, "Cart")
             self.assertEqual((status, answer["error"]), (409, "task_moved"))
             self.assertIn(f"task {jesus['task']} moved to {JAN}", answer["message"])
+        with self.subTest(step="the former controller releases under its old claim"):
+            status, answer = self.hub.post("/v1/intents/release", {
+                "task": jesus["task"], "claim": jesus["claim"], "commit": COMMIT,
+                "intents": [{"file": FILE, "region": "refund"}]}, self.tokens[JESUS])
+            self.assertEqual((status, answer["error"]), (409, "task_moved"))
         with self.subTest(step="the new controller asks"):
             self.assertEqual(self.ask(JAN, {**jesus, "claim": moved["claim"]}, FILE, "Cart")[1]["granted"], True)
         self.ok("/v1/intents/release", {"task": jan["task"], "claim": jan["claim"], "commit": COMMIT,

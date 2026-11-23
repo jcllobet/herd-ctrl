@@ -54,13 +54,22 @@ class MainlineCase(HeldCase):
 class ReleaseOnMainTest(MainlineCase):
     def test_an_intent_is_released_only_once_its_commit_is_on_origin_main_and_the_next_holder_pulls_first(self):
         jesus, jan = agent_id("jesus", "claude-code", "s-a"), agent_id("jan", "claude-code", "s-j")
-        self.hold("s-a")
+        task = self.hold("s-a")
         refund = ("    return amount\n", "    return -amount\n")
         self.assertEqual(self.tool(self.daemon, "s-a", self.repo, edit(*refund, os.path.join(self.repo, PAYMENTS))), "")
         self.write(self.repo, *refund)
         git(self.repo, "commit", "-q", "-am", "refund negates")
         self.duties(self.daemon)
         self.assertEqual(self.held(), [("refund", jesus)])
+        self.write(self.repo, "    return -amount\n", "    return -abs(amount)\n")
+        git(self.repo, "push", "-q", "origin", "HEAD:main")
+        self.duties(self.daemon)
+        self.assertEqual(self.held(), [("refund", jesus)])
+        status, refused = self.daemon.local("pastor_task", {"action": "complete", "task": task, "text": "done"},
+                                            self.caller("s-a"))
+        self.assertEqual(status, 409, refused)
+        self.assertIn(f"{PAYMENTS}#refund", refused["message"])
+        git(self.repo, "commit", "-q", "-am", "refund is never positive")
         git(self.repo, "push", "-q", "origin", "HEAD:main")
         self.duties(self.daemon)
         self.assertEqual(self.held(), [])
@@ -73,7 +82,7 @@ class ReleaseOnMainTest(MainlineCase):
         self.assertIn("pull first", self.tool(self.jan, "s-j", self.other, cents))
         self.assertEqual(self.held(), [("refund", jan)])
         git(self.other, "pull", "-q", "--rebase", "origin", "main")
-        later = edit("    return -amount\n", "    return -amount * 100\n", os.path.join(self.other, PAYMENTS))
+        later = edit("    return -abs(amount)\n", "    return -abs(amount) * 100\n", os.path.join(self.other, PAYMENTS))
         self.assertEqual(self.tool(self.jan, "s-j", self.other, later), "")
 
 
@@ -89,6 +98,7 @@ class PrePushTest(MainlineCase):
             install_pre_push(root, daemon.url)
 
     def push(self, root: str, file_change: tuple) -> subprocess.CompletedProcess:
+        git(root, "fetch", "-q", "origin")
         git(root, "reset", "-q", "--hard", "origin/main")
         self.write(root, *file_change)
         git(root, "commit", "-q", "-am", "change")
@@ -112,11 +122,11 @@ class PrePushTest(MainlineCase):
         self.assertEqual(self.push(self.other, ("    return rows\n", "    return list(rows)\n")).returncode, 0)
         with open(os.path.join(self.folder, "their-hook.log")) as file:
             self.assertEqual(file.read().split(), ["ran", "ran"])
+        self.assertEqual(self.push(self.repo, ("    return amount\n", "    return -amount\n")).returncode, 0)
         self.assertEqual(self.daemon.local("pastor_task", {"action": "pause", "task": task}, self.caller("s-a"))[0], 200)
         watch_tick(self.hub.db, now_ms() + 1500)
         self.assertEqual(self.jan.local("pastor_task", {"action": "claim", "task": task}, self.caller("s-j"))[0], 200)
-        git(self.repo, "pull", "-q", "--rebase", "origin", "main")
-        former = self.push(self.repo, ("    return amount\n", "    return -amount\n"))
+        former = self.push(self.repo, ("    return -amount\n", "    return 0 - amount\n"))
         self.assertNotEqual(former.returncode, 0)
         self.assertIn(f"task {task} moved to {agent_id('jan', 'claude-code', 's-j')}", former.stderr)
 
