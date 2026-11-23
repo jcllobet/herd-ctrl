@@ -113,7 +113,7 @@ def board_decides(steps: Steps, board, herdctrl: Board, jan: Laptop, tokens: dic
                 bool(canceled) and status == 409, f"hub {state(held_root)}, check-in {status} {refused.get('error')}")
     done = herdctrl.create_task(channel=channel, text="Finished outside Pastor", profile="jan")["id"]
     wait_until(lambda: state(done), 5)
-    claim = herdctrl.claim(done, 60, profile="herdctrl")["claim"]
+    claim = herdctrl.claim(done, 60, profile="jan")["claim"]
     taken = wait_until(lambda: state(done) == "taken", 8)
     herdctrl.complete(done, claim["epoch"], claim["token"])
     steps.check("P2-F1: a task a Board client claims and completes is taken, then completed, in the hub",
@@ -211,9 +211,6 @@ def run(folder: str, ports: range, keep: bool) -> int:
             steps.check(f"{surface} shows them in Board's order", mine == [w for w in board_order if w in mine],
                         f"board {board_order}, {surface} {mine}")
 
-        status, refused = jan.tool("pastor_task", action="checkin", task=task_id)
-        steps.check("a check-in without a work record is refused", status == 409
-                    and refused.get("error") == "record_required", f"status {status}, {refused.get('error')}")
         record = work_record(jan, task_id, 1)
         record["repo"] = task["space"]
         status, posted = jan.tool("pastor_task", action="checkin", task=task_id, record=record)
@@ -253,6 +250,9 @@ def run(folder: str, ports: range, keep: bool) -> int:
         steps.check("records forged on Board by any profile are never read back as records", status == 200
                     and [(r["seq"], len(r["files"])) for r in records] == [(1, 1), (2, 200)],
                     f"status {status}, {[(r.get('seq'), r.get('note')) for r in records]}")
+        status, built = jan.tool("pastor_task", action="checkin", task=task_id, text="only a note")
+        steps.check("a check-in with only a note posts a record the daemon built from the clone", status == 200
+                    and built.get("record", {}).get("seq") == 3, f"status {status}, {built.get('record') or built}")
 
         call(hub + "/v1/agents/register", {"agent": "jesus/claude", "owner": "jesus", "space": task["space"],
                                            "kind": "local_harness"}, tokens["jesus"]["owner"])

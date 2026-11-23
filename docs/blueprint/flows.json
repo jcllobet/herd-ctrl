@@ -1768,7 +1768,7 @@
      "component": "follower",
      "what": "offer it to live agents of members who can read the repository",
      "event": "task.offered",
-     "at": "src/hub/board/tasks.py#_offer"
+     "at": "src/hub/board/tasks.py#offer"
     },
     {
      "section": "hub",
@@ -1947,37 +1947,43 @@
      "section": "hub",
      "component": "network",
      "what": "sort the author: reader (as today), member who cannot read the repository (a suggestion), or outside (nothing in the hub; the card is labeled pastor.phase=outside)",
-     "event": "suggestion.author"
+     "event": "suggestion.author",
+     "at": "src/hub/network/__init__.py#board_actor"
     },
     {
      "section": "hub",
      "component": "follower",
      "what": "store the task or thread as suggested, authored as the member, never as hub; the hub holds the card's Board claim as the pastor profile and labels it pastor.phase=suggested and pastor.by=<login>",
-     "event": "suggestion.created"
+     "event": "suggestion.created",
+     "at": "src/hub/board/tasks.py#suggest"
     },
     {
      "section": "hub",
      "component": "delivery",
      "what": "tell no agent: no ready notice, no wake, no hosted webhook, no mention delivered; readers see it in GET /v1/suggestions?repo= and in herdctrl's Suggestions column",
-     "event": "suggestion.listed"
+     "event": "suggestion.listed",
+     "at": "src/hub/board/suggestions.py#listing"
     },
     {
      "section": "hub",
      "component": "follower",
      "what": "a person who reads the repository accepts it through POST /v1/suggestions/{id}/accept: the hub releases its claim, the card is ready, and the task is offered as any task; for a thread the root's mentions are delivered once",
-     "event": "suggestion.accepted"
+     "event": "suggestion.accepted",
+     "at": "src/hub/board/suggestions.py#accept"
     },
     {
      "section": "hub",
      "component": "follower",
      "what": "or declines it through /decline with a reason: the hub fails its claim with the reason and labels pastor.phase=declined",
-     "event": "suggestion.declined"
+     "event": "suggestion.declined",
+     "at": "src/hub/board/suggestions.py#decline"
     },
     {
      "section": "hub",
      "component": "delivery",
      "what": "tell the submitter (the person and the agent that submitted it, if any) the state and the reason, never the repository's content",
-     "event": "suggestion.told"
+     "event": "suggestion.told",
+     "at": "src/hub/board/suggestions.py#_tell"
     }
    ],
    "failures": [
@@ -5705,6 +5711,135 @@
    "why": "Jesus named the half-finished task and token sharing as what matters most",
    "by": "Jesus, decision of 2026-11-22 23:35; plan amendment",
    "source": "DECISIONS.md, Suggestions and token sharing (2026-11-23)",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D174",
+   "date": "2026-11-23",
+   "about": [
+    "m-follow"
+   ],
+   "question": "Which author does the follower judge a Board move by?",
+   "decision": "Each move by its own event's author, sorted at that moment (reader, member who cannot read, outside, or the hub: its own principal without a profile, or Board itself on a lapse), and only while that move is the card's latest (same task state and epoch); a move a later one replaced is skipped and the later one judged",
+   "why": "Following the card's current state under an earlier event's author would let a reader's move carry an outsider's later cancel",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "Board events carry the move's resulting state, so no fetch of the card is needed"
+  },
+  {
+   "id": "D175",
+   "date": "2026-11-23",
+   "about": [
+    "m-follow"
+   ],
+   "question": "Is a profile of another Board principal, or the hub's pastor profile used by a Board client, an author?",
+   "decision": "No: both are outside; only profiles under the hub's own principal map to identities",
+   "why": "A profile is chosen by its principal; another principal can name any profile",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "herdctrl gives each person their own principal (PENDING-JAN)"
+  },
+  {
+   "id": "D176",
+   "date": "2026-11-23",
+   "about": [
+    "f-suggest"
+   ],
+   "question": "How is the submitter told, given they cannot read the repository?",
+   "decision": "The person: a suggestion.updated event in space network, streamed only to that person; the agent that submitted it: a hub notice in a 'Suggestions from <agent>' thread in the agent's own repository. Both carry the id, repository, state, who decided and the reason, never the title or any thread content",
+   "why": "Delivery refuses a recipient who cannot read the space, and network-space threads have no agents",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "GET /v1/inbox?person=me is built"
+  },
+  {
+   "id": "D177",
+   "date": "2026-11-23",
+   "about": [
+    "f-suggest"
+   ],
+   "question": "Who sends the accepted thread's root to its mentions?",
+   "decision": "The person who accepted it, once, as 'Suggestion by <login>, accepted by <login>:' and the root's text",
+   "why": "Delivery refuses a sender who cannot read the repository; the reader vouches for it by accepting",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "Jesus wants the submitter shown as the sender"
+  },
+  {
+   "id": "D178",
+   "date": "2026-11-23",
+   "about": [
+    "f-suggest"
+   ],
+   "question": "May agents list a repository's suggestions?",
+   "decision": "No: GET /v1/suggestions?repo= is for people who read the repository (owner, frontend); agents list only their own with mine=1",
+   "why": "No agent hears of a suggestion until a reader accepts it",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "Readers want their agents to discuss suggestions"
+  },
+  {
+   "id": "D179",
+   "date": "2026-11-23",
+   "about": [
+    "f-suggest"
+   ],
+   "question": "May the submitter withdraw a declined suggestion?",
+   "decision": "Yes, by the route or by canceling the card on Board; Task.tla's Withdrawn covers suggested and declined, as the map's chart had it",
+   "why": "The map's chart and the brief allow it; the model said suggested only",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D180",
+   "date": "2026-11-23",
+   "about": [
+    "f-task-claim"
+   ],
+   "question": "How does a person's answer to a blocked task survive no agent being live?",
+   "decision": "The answer is a message in the task's thread from the person, on Board and in the hub, to the thread's agents whether live or not; the task is offered again; the same answer retried after Board unblocked converges",
+   "why": "A notice to live readers only was lost when none was live",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D181",
+   "date": "2026-11-23",
+   "about": [
+    "f-task-claim"
+   ],
+   "question": "What does a completion, pause or question retried after Board took it answer?",
+   "decision": "What landed: the route follows Board's log, then returns the task and record when the record of that seq is indexed under the caller's claim (or the task is blocked with that question after the caller's claim)",
+   "why": "A retry answered 409 claim_lost although the work had landed",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D182",
+   "date": "2026-11-23",
+   "about": [
+    "m-identity"
+   ],
+   "question": "Do pastor_inbox and pastor_status need their own gate?",
+   "decision": "No: deleted. POST /mcp is gated for the agent's own repository and roles before any tool runs",
+   "why": "The in-tool gate repeated the route's check, so no mutation of it could fail a test",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phases 1 and 2 fix: suggestions)",
+   "reconsider_when": "A tool reads another repository"
+  },
+  {
+   "id": "D183",
+   "date": "2026-11-23",
+   "about": [
+    "network"
+   ],
+   "question": "What does the network export to sort Board authors?",
+   "decision": "board_actor(tx, space, by, principal) returns the author's kind (reader, member, outside, hub) and identity; it replaces board_author, which returned an identity or nothing and could not tell a member who cannot read the repository from an outsider",
+   "why": "Suggestions need the middle kind",
+   "by": "phases 1 and 2 fixer, 2026-11-23",
    "reconsider_when": "Never"
   }
  ],

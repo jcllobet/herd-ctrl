@@ -134,7 +134,8 @@ The next fixer builds the suggestion rule above and closes these, which stay def
 
 - **The channel map.** A second repository whose name collides with one already bound (they differ only in punctuation or case) is refused today, so a member can lock a repository out by registering first. It gets its own channel instead: the natural name plus `-` and the first 8 hex characters of the SHA-256 of the repository's full name, longer (12, 16, ...) while that is taken too. The stored table keeps both columns unique, so the map stays one to one.
 - **Guards with no test that fails under mutation:** the Board author must be a member and registered in the repository; an edit by an author the network does not admit; the MCP `pastor_inbox` and `pastor_status` gates; task notices through `network.reach`; copied `pastor.id` labels read under the author's profile; the inline diff limit (off by one); the backfill reading closed tasks.
-- Left as they are, for Jesús to decide: a person's answer to a blocked task is lost when no agent is live; a completion Board accepted is refused 409 on retry after a hub failure (the state converges). The difference between `Task.tla` and `chart.py` on a lapsed hub claim is closed in the model: the model now takes its claim again, as the code does.
+- Closed by the fix as well (D180, D181): a person's answer to a blocked task is a message in the task's thread, kept when no agent is live; a completion or question Board accepted before a hub failure answers what landed on retry. The difference between `Task.tla` and `chart.py` on a lapsed hub claim is closed in the model: the model now takes its claim again, as the code does.
+- Built on 2026-11-23: D174 to D183 in `docs/DECISIONS.md` ("Phases 1 and 2 fix") record the calls the fix made.
 
 ## Unfinished work, the work record, and handoff
 

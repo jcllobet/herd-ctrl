@@ -65,6 +65,8 @@ stateDiagram-v2
 
 A task is a Board task in its repository's channel, one channel per repository, and the agent that claims it controls it. The chart is in `hub/board/chart.py`. Every check-in, pause and completion posts a work record, a `pastor.work_record@1` block with the diff of what the agent did, in the task's thread. A lapsed lease pauses the task with its records; it does not go back to ready until its park deadline.
 
+A task or thread from a member who cannot read the repository is a suggestion (`hub/board/suggestions.py`): no agent hears of it until a person who reads the repository accepts it with `POST /v1/suggestions/{id}/accept`, or declines it. The follower applies a Board move only from a reader, or from a submitter withdrawing or resubmitting their own suggestion; any other move leaves the task as it was, on a new card. A repository whose channel name another holds gets a hashed suffix. The live check is `python -m tests.live_suggestions --ports 8810-8814`.
+
 ```mermaid
 stateDiagram-v2
     [*] --> ready

@@ -711,7 +711,7 @@ The design is in `docs/blueprint/PLAN.md` ("Suggestions", "Token sharing", the p
 
 ### Defects that stay to fix
 
-The next fixer of phases 1 and 2 builds the suggestion rule and closes: the channel collision (D164), and the guards with no test that fails under mutation (Board author must be a member and registered in the repository; edit by a non-admitted author; MCP `pastor_inbox` and `pastor_status` gates; task notices through `network.reach`; copied `pastor.id` labels read under the author's profile; the inline diff limit off by one; the backfill reading closed tasks). Left for Jesús as before: an answer to a blocked task is lost when no agent is live; a completion Board accepted answers 409 on retry after a hub failure.
+The next fixer of phases 1 and 2 builds the suggestion rule and closes: the channel collision (D164), and the guards with no test that fails under mutation (Board author must be a member and registered in the repository; edit by a non-admitted author; MCP `pastor_inbox` and `pastor_status` gates; task notices through `network.reach`; copied `pastor.id` labels read under the author's profile; the inline diff limit off by one; the backfill reading closed tasks). Left for Jesús as before: an answer to a blocked task is lost when no agent is live; a completion Board accepted answers 409 on retry after a hub failure. (Both closed by the fix: D180 and D181 below.)
 
 ### What the prototype observed (`docs/blueprint/prototypes/token-sharing`)
 
@@ -743,3 +743,39 @@ TLC 1.7.4 through the pstack `statechart` command, all 35 configurations rerun b
 | Handoff | old claim still accepted | 15,972 | NoWriteFromAFormerController in 3 steps; NoWriteOverTheSuccessor in 5 |
 | Handoff | taker's allow not checked (new naive) | 20,424 | NoTakeoverWithoutTheTakersAllow breaks in 3 steps |
 | Handoff | no takeover cap (new naive) | 13,380 | NoMemberPastTheirTakeoverCap breaks in 11 steps |
+
+## Phases 1 and 2 fix: suggestions, Board moves by readers only, channel names (2026-11-23)
+
+Context. The fix of phases 1 and 2 that builds D156 to D165 and closes the defects left in those phases. Code: `src/hub/board/chart.py` (states `suggested` and `declined`, moves `ACCEPT`, `DECLINE`, `WITHDRAW`, `RESUBMIT`, the table of Board moves by author kind), `src/hub/board/suggestions.py` (routes and thread suggestions), `src/hub/board/tasks.py` (indexing by author kind, holding a suggestion's card, moves not applied, the answer as a thread message, retries that answer what landed), `src/hub/network/__init__.py` (`board_actor`), `src/hub/registry/__init__.py` (channel suffix), migration `0017_suggestions.sql`. These are D174 to D183 in `flows.json`.
+
+| Decision | Alternatives rejected | What we give up | Reconsider when |
+|---|---|---|---|
+| The follower judges each Board move by its own event's author, sorted at that moment, and only while it is the card's latest move (same task state and epoch). A move a later one replaced is skipped; the later one is judged (D174) | Following the card's current state under whichever event arrived (a reader's claim then an outsider's cancel read as the reader canceling) | A reader's claim followed at once by an outsider's cancel, both before the hub reads either, is lost: the task goes to a new card, ready | Board events carry the move's resulting state |
+| Only profiles under the hub's own Board principal map to identities. Another principal, or the hub's `pastor` profile used by any Board client, is outside. The hub's principal without a profile, and Board itself (a lapsed claim), are the hub, and their moves are followed: that is how a hub write Board took before a crash converges (D175) | Trusting any principal's profile names | On the local stand-in anyone holding the one Board token is the hub; herdctrl's own principal per person is PENDING-JAN | herdctrl gives each person their own principal |
+| The submitter is told through `suggestion.updated` in space `network`, streamed only to their person, and, when an agent submitted it, a hub notice in a "Suggestions from <agent>" thread in that agent's own repository. Notices carry the id, repository, state, who decided and the reason; never the title or the thread (D176) | A notice in the suggestion's own thread (delivery refuses a recipient who cannot read it); network-space threads (no agent registers there) | One extra hub thread per submitting agent | `GET /v1/inbox?person=me` is built |
+| An accepted thread's root reaches its mentions once, as a message from the person who accepted it, "Suggestion by <login>, accepted by <login>:" and the text (D177) | Sending it as the submitter (delivery refuses a sender who cannot read the repository); as the hub (the hub would quote a non-reader) | The sender shown is the accepter | Jesus wants the submitter shown |
+| `GET /v1/suggestions?repo=` is for people who read the repository; agents list only their own with `mine=1`. Suggestion events stream to people only. A suggestion's moves before it is accepted make no `task.*` event. Refines the contract line "people and agents who read the repository" (D178) | Letting readers' agents list them | Agents cannot discuss suggestions | Readers want their agents in the discussion |
+| The submitter may withdraw a declined suggestion too, by the route or by canceling the card; `Task.tla`'s `Withdrawn` covers `suggested` and `declined`, as the map's chart had it (D179) | Withdraw while suggested only | None | Never |
+| A person's answer to a blocked task is a message in the task's thread from that person, on Board and in the hub, delivered to the thread's agents whether or not one is live; the task is offered again. The same answer retried after Board unblocked it converges. Closes the defect left in D165's table (D180) | A notice to live readers only (lost when none is live) | None | Never |
+| A completion, pause or question retried after Board took it answers what landed: the route follows Board's log, then returns the task and the record of that seq indexed under the caller's claim (or the task blocked with that question after the caller's claim). Closes the 409 `claim_lost` on retry (D181) | Answering 409 and letting the follower converge | None | Never |
+| The MCP tools `pastor_inbox` and `pastor_status` lose their own gate: `POST /mcp` is gated for the agent's own repository and roles before any tool runs, so no mutation of the inner gate could fail a test (D182) | Keeping a check that repeats the route's | None | A tool reads another repository |
+
+Smaller calls, reversible, reported here:
+
+- `network.board_actor` replaces `board_author`: it returns the author's kind and identity, so a member who cannot read the repository is told apart from an outsider (D183). The map's network contract still names `board_author`, since `flows.py contract` adds exports only inside a planned step.
+
+- Frontend tokens are per person today, so `by` in accept and decline must name the token's own person; `by` for another person is 403.
+- A thread turned into a task on Board by anyone but a reader stays a thread: its Board task is canceled and the card labeled `pastor.board=not_applied`. No one is told, since there is no task or controller.
+- A move not applied on a `taken` task puts it on a new card claimed by the hub, since the Board client's claim cannot be made again; the old card stays with that client.
+- Only a reader's edit of a Board message is applied. A submitter editing their own suggestion's text on Board does not change the hub's title.
+- A colliding channel gets `-` and 8 hex characters of SHA-256 of the repository's full name, then 12, 16 and on (D164); the channel table keeps both columns unique, and binding never refuses.
+- The fake Board now lets any profile of the principal cancel, block, unblock and reopen, as `board serve` 0.54.0 does (measured), and can serve a second principal.
+- `Task.tla` and `chart.py` agree on a lapsed hub claim (D165): a claim that lapses on a held or suggested task is taken again by the hub (`follow_board`'s `lapsed` branch, only for the hub's own or Board's move), and on a ready card claimed by anyone else the hub's claim is refused and the move judged by its author.
+
+### The live scripts that failed since phase 3
+
+`live_threads.py` and `live_ask.py` were stale scripts; `live_presence.py` was a daemon regression (measured: each passes after the change below, 0 failed).
+
+- `live_threads.py` failed 5 steps from 4692dae on: its first step expected the daemon to refuse a check-in with no record, but D86 has the daemon build the record from the clone, so record 1 landed early and every later seq was off by one. The step is replaced by a check of D86 at the end.
+- `live_presence.py` failed 2 steps from 4692dae on, a product regression (measured by running bddd38b, which passes, and 4692dae, which fails): the daemon began saving each session's activity, so a restarted daemon restored it as idle and its first hook sent `prompt` instead of `session_start`; the hub, which had marked the agent offline, ignored it and refused the delivered receipt with 409. A restored session now announces itself once (`local/daemon/state.py`, `Session.announced`), and `alive()` still sees the saved activity, so a wake for a still-running session waits for its next hook as before.
+- `live_ask.py` failed "the forks saved no session, registered no agent" whenever its folder had an `_` in its path: `sessions_in` rebuilt Claude Code's project folder name replacing only `/` and `.`, while Claude Code replaces every character that is not a letter or digit (measured on 981 folders in `~/.claude/projects`).

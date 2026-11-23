@@ -3,6 +3,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -111,7 +112,7 @@ def tree(clone: str) -> str:
 
 def sessions_in(cwd: str) -> set:
     return {os.path.basename(p) for p in glob.glob(os.path.join(PROJECTS, "*", "*.jsonl"))
-            if os.path.realpath(cwd).replace("/", "-").replace(".", "-") in p}
+            if re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd)) in p}
 
 
 def on_board(stack: AskStack, thread: str, nick: str) -> bool:
