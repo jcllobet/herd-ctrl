@@ -36,6 +36,8 @@ class Reply(NamedTuple):
 
 def _arrive(d, req: Request, event: Optional[str]) -> Session:
     s = d.state.session(req.harness, adapters.verb(req.harness, "identify")(req.body), req.ppid)
+    if event == adapters.END and s.takeover:
+        event = adapters.STOP
     if event:
         d.signal(s, *d.state.step(s, event))
     d.settle(s)
@@ -113,7 +115,7 @@ def session(d, req: Request) -> Reply:
     s = _arrive(d, req, adapters.STOP if kind in (adapters.LIMITED, adapters.TROUBLE) else kind)
     if kind in (adapters.LIMITED, adapters.TROUBLE):
         d.usage_signal(s, signal)
-    elif kind == adapters.END:
+    elif kind == adapters.END and not s.takeover:
         d.work.at_end(s)
     elif req.body.get("hook_event_name") == "StopFailure":
         log_event("daemon.stop_failure", agent=s.agent, error=req.body.get("error"))

@@ -16,7 +16,7 @@ from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, B
 
 HARNESS = "claude-code"
 VERBS = {"identify": BUILT, "presence": BUILT, "intent": BUILT, "inject": BUILT, "wake": BUILT, "resume": BUILT,
-         "fork_ask": BUILT, "board_verbs": BUILT}
+         "fork_ask": BUILT, "board_verbs": BUILT, "takeover": BUILT}
 EVENTS = {"SessionStart": START, "UserPromptSubmit": PROMPT, "Stop": STOP, "SessionEnd": END}
 LIMITS = ("rate_limit", "billing_error")
 PASSING = ("overloaded", "server_error")
@@ -88,6 +88,28 @@ def resume_argv(session_id: str) -> List[str]:
 def resume(identity: Identity, text: str) -> Turn:
     proc = subprocess.Popen(resume_argv(identity.session_id), cwd=identity.cwd, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    proc.stdin.write(text.encode())
+    proc.stdin.close()
+    return Turn(proc.pid, _events(proc, time.monotonic() + RESUME_S))
+
+
+TAKEOVER_TOOLS = "Bash,Read,Edit,Write,Glob,Grep,mcp__pastor"
+TAKEOVER_TURNS = 60
+
+
+def takeover_argv(session_id: str, settings: str, mcp: str, again: bool) -> List[str]:
+    model = os.environ.get("PASTOR_TAKEOVER_MODEL")
+    sources = os.environ.get("PASTOR_TAKEOVER_SETTING_SOURCES")
+    return [binary(), "-p", *(["--resume", session_id] if again else ["--session-id", session_id]),
+            "--settings", settings, "--mcp-config", mcp, "--permission-mode", "acceptEdits",
+            "--allowedTools", TAKEOVER_TOOLS, "--max-turns", str(TAKEOVER_TURNS), "--output-format", "stream-json",
+            "--verbose", *(["--model", model] if model else []), *(["--setting-sources", sources] if sources else [])]
+
+
+def takeover(identity: Identity, text: str, settings: str, mcp: str, again: bool = False) -> Turn:
+    proc = subprocess.Popen(takeover_argv(identity.session_id, settings, mcp, again), cwd=identity.cwd,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
     proc.stdin.write(text.encode())
     proc.stdin.close()
     return Turn(proc.pid, _events(proc, time.monotonic() + RESUME_S))

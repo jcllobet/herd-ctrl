@@ -31,6 +31,10 @@ BEFORE = ("Pastor keeps {paths} on this laptop for task {task}: they held your o
           "so none of their changes are shared. Say in your check-in note what you changed in them.")
 RESUMED = ("Your usage is back, and task {task} is yours again with a new claim. Read its records with "
            "pastor_task(action=\"records\", task=\"{task}\") and carry on where you stopped.")
+TAKE = ("Task {task} is yours now: another of your owner's agents paused it, and Pastor moved it to you with a new "
+        "claim. Read its records with pastor_task(action=\"records\", task=\"{task}\"). Pull main, fetch the "
+        "snapshot ref of the latest record, check that git diff <base> <commit> hashes to its diff_sha256, apply it "
+        "with git apply -3, then carry on from its note.")
 
 
 def _moved(task: str, agent: str, view: dict) -> Optional[str]:
@@ -293,6 +297,15 @@ class Work:
                 self.d.hub.later(s, f"/v1/agents/{quote(s.agent, safe='')}/usage", {"state": "ok", "source": "resumed"})
             return True
         log_event("daemon.resume_refused", agent=s.agent, task=task, status=status)
+        return False
+
+    def took(self, s: Session, handoff: str, task: str) -> bool:
+        status, body = self._call(s, f"/v1/handoffs/{handoff}/claim", {})
+        if status == 200 and isinstance(body, dict) and body.get("claim"):
+            self.claimed(s, task, body)
+            log_event("handoff.taken", agent=s.agent, task=task, handoff=handoff)
+            return True
+        log_event("handoff.refused", agent=s.agent, task=task, handoff=handoff, status=status)
         return False
 
     def lost(self, s: Session, task: str, held: dict) -> None:

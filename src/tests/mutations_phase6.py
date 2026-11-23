@@ -12,7 +12,10 @@ CLAIM = CASE + "HandoffTest.test_a_claim_wins_once_only_while_its_offer_is_open_
 NOBODY = CASE + "HandoffTest.test_with_nobody_to_take_it_the_owner_is_told_once_and_nothing_of_others"
 SOON = CASE + "HandoffTest.test_a_usage_pause_that_resets_soon_waits_for_its_own_agent"
 RESTART = CASE + "HandoffTest.test_the_watcher_carries_on_a_handoff_from_the_stored_rows_after_a_restart"
+TAKEOVER = (CASE + "TakeoverTest."
+            "test_a_handoff_wake_claims_once_and_starts_one_session_in_the_takeover_clone_with_only_the_record")
 HANDOFF, TASKS = "hub/watcher/handoff.py", "hub/board/tasks.py"
+TAKER = "local/daemon/takeover.py"
 
 
 def rule(code: str, holds: str) -> tuple:
@@ -83,6 +86,11 @@ cases = [
     ("the window's end is kept only in memory", HANDOFF,
      "    if offer[\"woken_ms\"] is not None or offer[\"opens_ms\"] is None or now < offer[\"opens_ms\"]:",
      "    if True:", RESTART),
+    ("the takeover runs in the person's own checkout", TAKER,
+     "            s.takeover, s.space, s.cwd, s.root = project, space, clone, clone",
+     "            s.takeover, s.space, s.cwd, s.root = project, space, project, project", TAKEOVER),
+    ("the takeover prompt leaves out the three-way merge", TAKER, "4. Apply it: git diff {base} {commit} | git apply -3",
+     "4. Apply it.", TAKEOVER),
 ]
 env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 survived = 0

@@ -161,4 +161,20 @@ def stop(argv: List[str]) -> int:
     return 1
 
 
-COMMANDS = {"send": send, "status": status, "stop": stop}
+def takeover(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(prog="pastor takeover",
+                                     description="Stop a teammate's task your agent is working on, on your usage.")
+    parser.add_argument("action", choices=("stop",))
+    parser.add_argument("task", help="the task id, such as t_01JDA0")
+    parser.add_argument("--daemon", help="daemon URL")
+    args = parser.parse_args(argv)
+    url = daemon_url(args.daemon)
+    try:
+        code, body = request(url, "/takeover/stop", {"task": args.task})
+    except (URLError, OSError):
+        raise _down(url) from None
+    print(json.dumps(body, ensure_ascii=False))
+    return 0 if code < 300 else 1
+
+
+COMMANDS = {"send": send, "status": status, "stop": stop, "takeover": takeover}

@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from local.daemon import local_api
 from local.daemon.client import KEY_HEADER, ensure_key
 from local.daemon.hooks import HOOKS, Reply, Request, wait
-from contract.platform import log_event
+from contract.platform import PastorError, log_event
 
 MAX_BODY = 32 * 1024 * 1024
 STALL_S = 2.0
@@ -79,6 +79,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._hook(route, url.path, query, body, began)
         elif self.command == "GET" and url.path == "/status":
             self._send(200, {**self.server.d.status(), "pid": os.getpid(), "url": self.server.url})
+        elif self.command == "POST" and url.path == "/takeover/stop":
+            try:
+                self._send(200, self.server.d.takeovers.stop(str(body.get("task") or "")))
+            except PastorError as exc:
+                self._send(404, exc.as_dict())
         elif self.command == "POST" and url.path.startswith("/local/"):
             try:
                 self._send(*local_api.handle(self.server.d, url.path[len("/local/"):], body))

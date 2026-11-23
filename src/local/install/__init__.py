@@ -62,6 +62,10 @@ def install_claude(argv) -> int:
     parser = _parser("claude")
     parser.add_argument("--allow-resume", action="store_true",
                         help="let the daemon resume a closed Claude Code session of this project to deliver a wake")
+    parser.add_argument("--allow-takeovers", action="store_true",
+                        help="let the daemon start a fresh Claude Code session in its own clone of this project "
+                             "(PASTOR_HOME/takeovers) to finish a teammate's paused task on your usage, when your "
+                             "sharing settings allow it; never in this checkout or a session you have open")
     parser.add_argument("--no-answers", action="store_true",
                         help="never answer another person's question from a fork of this project's sessions")
     hook = parser.add_mutually_exclusive_group()
@@ -81,13 +85,16 @@ def install_claude(argv) -> int:
         changes.append(_listed(os.path.join(load_config().home, "resume.json"), project))
     if args.no_answers:
         changes.append(_listed(os.path.join(load_config().home, "answers-off.json"), project))
+    if args.allow_takeovers:
+        changes += _takeover_files(load_config().home, project, url)
     for change in changes:
         print(write(change))
     if args.pre_push:
         print(install_pre_push(project, url))
     elif args.no_pre_push:
         print(remove_pre_push(project))
-    log_event("adapter.installed", harness=CLAUDE, project=project, resume=args.allow_resume, pre_push=args.pre_push)
+    log_event("adapter.installed", harness=CLAUDE, project=project, resume=args.allow_resume, pre_push=args.pre_push,
+              takeovers=args.allow_takeovers)
     print(next_steps(CLAUDE, url))
     return 0
 
@@ -287,6 +294,16 @@ def _listed(path: str, project: str) -> Change:
     allowed = allowed if isinstance(allowed, list) else []
     real = os.path.realpath(project)
     return Change(path, text, json.dumps(sorted(set(allowed) | {real}), indent=2) + "\n")
+
+
+def _takeover_files(home: str, project: str, url: str) -> List[Change]:
+    folder = os.path.join(home, "takeovers")
+    settings, mcp = os.path.join(folder, "claude-settings.json"), os.path.join(folder, "claude-mcp.json")
+    hooks = {"hooks": merge_hooks({}, claude_hooks(url), settings)}
+    servers = {"mcpServers": {"pastor": mcp_server(url, CLAUDE)}}
+    return [_listed(os.path.join(home, "takeovers.json"), project),
+            Change(settings, read(settings), json.dumps(hooks, indent=2) + "\n"),
+            Change(mcp, read(mcp), json.dumps(servers, indent=2) + "\n")]
 
 
 def _mcp_json(path: str, url: str) -> Change:

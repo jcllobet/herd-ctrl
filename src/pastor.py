@@ -90,6 +90,10 @@ def status(argv: List[str]) -> int:
     return daemon(["status", *argv])
 
 
+def takeover(argv: List[str]) -> int:
+    return daemon(["takeover", *argv])
+
+
 def mcp(argv: List[str]) -> int:
     from local.mcp import serve_stdio
 
@@ -120,7 +124,7 @@ def codex(argv: List[str]) -> int:
 
 COMMANDS: Dict[str, Callable[[List[str]], int]] = {
     "serve": serve, "daemon": daemon, "send": send, "status": status, "mcp": mcp, "install": install, "codex": codex,
-    "pre-push": pre_push,
+    "pre-push": pre_push, "takeover": takeover,
 }
 USAGE = f"usage: pastor {{{','.join(COMMANDS)}}} [options]"
 

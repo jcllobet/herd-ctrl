@@ -13,7 +13,8 @@ from local.daemon.hub import Hub, HubUnreachable, Refused
 from local.daemon.model import DELIVERED, READ, Entry, Session, frame, receipt_update
 from local.daemon.seams import Guard, Negotiator
 from local.daemon.state import OPEN_PHASES, State
-from local.daemon.work import RESUMED, Work
+from local.daemon.takeover import Takeovers
+from local.daemon.work import RESUMED, TAKE, Work
 from contract.platform import PastorError, bounded, log_event, now_ms
 
 REPLAY_MS = 10 * 60 * 1000
@@ -35,6 +36,7 @@ class Daemon:
         self.negotiator = Negotiator(self.hub, self.state)
         self.work = Work(self)
         self.asked = Asked(self)
+        self.takeovers = Takeovers(self)
         self._resuming: set = set()
         self._resume_lock = threading.Lock()
         self.stop = self.hub.stop
@@ -59,6 +61,7 @@ class Daemon:
                 ("pastor-heartbeat", self._heartbeat)]
         for name, target in jobs:
             threading.Thread(target=target, name=name, daemon=True).start()
+        self.takeovers.start()
 
     def close(self) -> None:
         self.stop.set()
@@ -143,6 +146,10 @@ class Daemon:
 
     def _on_wake(self, event: dict) -> None:
         wake = event.get("data") or {}
+        taker = self.takeovers.of(str(wake.get("agent", ""))) if wake.get("reason") == "handoff" else None
+        if taker is not None:
+            self.takeovers.take(taker, wake)
+            return
         s = self._session_of(str(wake.get("agent", "")))
         if s is None:
             return
@@ -151,6 +158,9 @@ class Daemon:
             return
         if wake.get("reason") == "resume":
             self.state.tell(s, wake["wake"], wake["task"], RESUMED.format(task=wake["task"]), wake=wake["wake"])
+        elif wake.get("reason") == "handoff":
+            self.state.tell(s, wake["wake"], wake["task"], TAKE.format(task=wake["task"]), wake=wake["wake"],
+                            handoff=wake["handoff"])
         elif not self.state.note_wake(wake.get("message", ""), s.agent, wake["wake"]):
             return
         log_event("wake.state", agent=s.agent, wake=wake["wake"], activity=s.activity, alive=self.state.alive(s),
@@ -181,13 +191,18 @@ class Daemon:
             if status != 200 or not body:
                 gone.append(e)
                 log_event("wake.refused", agent=s.agent, wake=wake, status=status)
-            elif e.message.get("task") and not self.work.resumed(s, e.message["task"]):
+            elif not self._woken(s, e):
                 gone.append(e)
             else:
                 admitted.append(e)
                 log_event("resume.woken" if e.message.get("task") else "wake.claimed", agent=s.agent, wake=wake)
         self.state.drop(gone)
         return admitted
+
+    def _woken(self, s: Session, e: Entry) -> bool:
+        if e.message.get("handoff"):
+            return self.work.took(s, e.message["handoff"], e.message["task"])
+        return not e.message.get("task") or self.work.resumed(s, e.message["task"])
 
     def start_resume(self, s: Session) -> None:
         with self._resume_lock:

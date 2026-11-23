@@ -55,11 +55,12 @@ class Session:
     trouble_ms: int = 0
     limited: bool = False
     announced: bool = True
+    takeover: Optional[str] = None
 
     def saved(self) -> dict:
         return {"key": self.key, "agent": self.agent, "harness": self.harness, "session_id": self.session_id,
                 "cwd": self.cwd, "transcript": self.transcript, "activity": self.activity, "seen_ms": self.seen_ms,
-                "ppids": sorted(self.ppids), "space": self.space, "root": self.root}
+                "ppids": sorted(self.ppids), "space": self.space, "root": self.root, "takeover": self.takeover}
 
     @property
     def presence(self) -> str:
@@ -72,11 +73,14 @@ class Session:
         if self.harness is None:
             return {"agent": self.agent, "owner": self.owner, "space": self.space, "kind": "human", "harness": None,
                     "name": f"{self.owner} (terminal)"}
-        return {"agent": self.agent, "owner": self.owner, "space": self.space, "kind": "local_harness",
+        card = {"agent": self.agent, "owner": self.owner, "space": self.space, "kind": "local_harness",
                 "harness": self.harness, "name": f"{self.owner}'s {HARNESS_NAMES[self.harness]} in {place}",
                 "reach": {"inbound": INBOUND[self.harness], "outbound": ["mcp_local"], "interrupt": "tool_boundary",
                           "typical_reply_s": 30},
                 "accepts_modes": ["peers", "debate", "first_come"]}
+        if self.takeover:
+            card.update(takeover=True, name=f"{self.owner}'s takeover sessions for {self.space}")
+        return card
 
 
 @dataclass

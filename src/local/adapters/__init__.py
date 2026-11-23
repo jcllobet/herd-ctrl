@@ -3,11 +3,11 @@ import sys
 from types import ModuleType
 from typing import Callable, Dict, Iterator, NamedTuple, Optional, Tuple
 
-VERBS = ("identify", "presence", "intent", "inject", "wake", "resume", "fork_ask", "board_verbs")
+VERBS = ("identify", "presence", "intent", "inject", "wake", "resume", "fork_ask", "board_verbs", "takeover")
 BUILT = "built"
 BOARD = ("spawn", "send", "wait", "stop", "idle")
 DENY = "deny"
-START, PROMPT, STOP, END, LIMITED, TROUBLE = "start", "prompt", "stop", "end", "limited", "trouble"
+START, PROMPT, STOP, END, LIMITED, TROUBLE, LOW = "start", "prompt", "stop", "end", "limited", "trouble", "low"
 MODULES = {"claude-code": "local.adapters.claude_code"}
 
 
@@ -38,6 +38,8 @@ class Signal(NamedTuple):
     resets_at_ms: Optional[int] = None
     source: Optional[str] = None
     detail: Optional[str] = None
+    utilization: Optional[float] = None
+    window: Optional[str] = None
 
 
 QUESTION_END = "PASTOR_QUESTION>>>"

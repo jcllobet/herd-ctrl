@@ -1,4 +1,6 @@
+import json
 import os
+import sys
 import time
 import unittest
 from unittest import mock
@@ -7,7 +9,8 @@ from contract.platform import now_ms
 from hub.db import open_db
 from hub.network import sharing
 from hub.watcher import handoff, watch_tick
-from tests.task_support import JAN, JESUS, SPACE, TaskHubCase, record
+from tests.fake_hub import LocalDaemon
+from tests.task_support import JAN, JESUS, SPACE, HeldCase, TaskHubCase, git, record
 
 TAKER = "jan/claude-code#tk1"
 HOURS_3 = 3 * 60 * 60 * 1000
@@ -197,3 +200,80 @@ class HandoffTest(HandoffCase):
         self.assertEqual(self.get("/v1/handoffs/next", self.tokens[TAKER])["handoff"], offer)
         self.ok(f"/v1/handoffs/{offer}/claim", {}, self.tokens[TAKER])
 
+
+FAKE_CLAUDE = """#!{python}
+import json, os, sys
+with open({log!r}, "a") as out:
+    out.write(json.dumps({{"argv": sys.argv[1:], "cwd": os.getcwd(), "prompt": sys.stdin.read(),
+                          "env": sorted(k + "=" + v for k, v in os.environ.items())}}) + "\\n")
+print(json.dumps({{"type": "result", "subtype": "success", "is_error": False, "result": "ok"}}))
+"""
+
+
+class TakeoverTest(HeldCase):
+    def test_a_handoff_wake_claims_once_and_starts_one_session_in_the_takeover_clone_with_only_the_record(self):
+        jan_checkout = os.path.join(self.folder, "jan-checkout")
+        git(self.folder, "clone", "-q", self.origin, jan_checkout)
+        jan_home = os.path.join(self.folder, "jan-home")
+        os.makedirs(os.path.join(jan_home, "takeovers"))
+        with open(os.path.join(jan_home, "takeovers.json"), "w") as out:
+            json.dump([jan_checkout], out)
+        for name in ("claude-settings.json", "claude-mcp.json"):
+            with open(os.path.join(jan_home, "takeovers", name), "w") as out:
+                out.write("{}")
+        log, fake = os.path.join(self.folder, "claude.log"), os.path.join(self.folder, "claude")
+        with open(fake, "w") as out:
+            out.write(FAKE_CLAUDE.format(python=sys.executable, log=log))
+        os.chmod(fake, 0o755)
+        patcher = mock.patch.dict(os.environ, {"PASTOR_CLAUDE_BIN": fake})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        jan = LocalDaemon(self.hub.url, self.hub.owner_tokens["jan"], owner="jan", home=jan_home, space=SPACE)
+        self.addCleanup(jan.close)
+        owners = self.hub.owner_tokens
+        for path, body, owner in (("/v1/network/settings", {"token_sharing": "on"}, "jesus"),
+                                  ("/v1/network/me/handoffs", {"give": "auto"}, "jesus"),
+                                  ("/v1/network/me/handoffs", {"take": "on", "sessions": "on"}, "jan")):
+            self.assertEqual(self.hub.post(path, body, owners[owner], method="PUT")[0], 200)
+
+        session = "s-jesus-first"
+        task = self.hold(session)
+        self.edit(session, "refunds.py", "def refund(amount):\n    return amount\n")
+        status, _ = self.daemon.local("pastor_task", {"action": "pause", "task": task, "text": "refund next"},
+                                      self.caller(session))
+        self.assertEqual(status, 200)
+        self.wait_for(lambda: self.task(task)["state"] == "paused")
+        watch_tick(self.hub.db)
+        wake = self.wait_for(lambda: next((e for e in self.events(owners["jan"]) if e["type"] == "wake.queued"
+                                           and e["data"]["reason"] == "handoff"), None))
+        jan.daemon.on_event(wake)
+        jan.daemon.on_event(wake)
+        first = self.wait_for(lambda: self.runs(log))[0]
+        time.sleep(1.0)
+        started = [run for run in self.runs(log) if "--session-id" in run["argv"]]
+        self.assertEqual(len(started), 1)
+        claimed = [e["actor"] for e in self.events(owners["jan"]) if e["type"] == "handoff.claimed"]
+        self.assertEqual([actor.split("#")[0] for actor in claimed], ["jan/claude-code"])
+        clone = os.path.join(jan_home, "takeovers", "payments")
+        self.assertEqual(os.path.realpath(first["cwd"]), os.path.realpath(clone))
+        snapshot = self.records(task)[0]["snapshot"]
+        for step in ("git pull --ff-only origin main", f"git fetch origin {snapshot['ref']}", "shasum -a 256",
+                     "git apply -3", "pastor_task(action=\"complete\""):
+            self.assertIn(step, first["prompt"])
+        mine = self.daemon.daemon.state.sessions[f"claude-code:{session}"]
+        for private in (self.repo, os.path.join(self.folder, "home"), session, mine.transcript):
+            with self.subTest(private=private):
+                self.assertNotIn(private, first["prompt"])
+                self.assertFalse([item for item in first["env"] if private in item])
+
+    def events(self, token: str) -> list:
+        with self.hub.db.connect() as db:
+            rows = db.execute("SELECT id, space, type, actor, data, thread, at_ms FROM events ORDER BY id").fetchall()
+        return [{"id": str(r[0]), "space": r[1], "type": r[2], "actor": r[3], "data": json.loads(r[4]), "thread": r[5],
+                 "at_ms": r[6]} for r in rows]
+
+    def runs(self, log: str) -> list:
+        if not os.path.exists(log):
+            return []
+        with open(log) as file:
+            return [json.loads(line) for line in file if line.strip()]

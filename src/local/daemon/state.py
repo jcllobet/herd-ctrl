@@ -66,7 +66,8 @@ class State:
                     session_id=item.get("session_id", ""), cwd=item.get("cwd", ""), transcript=item.get("transcript", ""),
                     offset=_size(item.get("transcript", "")), activity=item.get("activity", "offline"),
                     seen_ms=item.get("seen_ms", 0), ppids=set(item.get("ppids", [])), space=item.get("space"),
-                    root=item.get("root"), claims=self.claims.setdefault(item["agent"], {}), announced=False)
+                    root=item.get("root"), claims=self.claims.setdefault(item["agent"], {}), announced=False,
+                    takeover=item.get("takeover"))
         self._ahead: Dict[str, str] = {}
         self.inbox: Dict[str, Entry] = {}
         for item in self.store.load("inbox.json", []):
@@ -79,13 +80,14 @@ class State:
             raise LookupError("the hook input has no session_id Pastor can use")
         key = f"{harness}:{sid}"
         with self.lock:
-            s = self.sessions.get(key)
+            s = self.sessions.get(key) or next((t for t in self.sessions.values()
+                                                if t.takeover and t.session_id == sid and t.harness == harness), None)
             if s is None:
                 agent = agent_id(self.owner, harness, sid)
                 s = self.sessions[key] = Session(key=key, agent=agent, owner=self.owner, harness=harness,
                                                  session_id=sid, claims=self.claims.setdefault(agent, {}))
                 self._dirty.set()
-            if identity.cwd:
+            if identity.cwd and not s.takeover:
                 s.cwd = identity.cwd
             if identity.transcript and identity.transcript != s.transcript:
                 s.transcript, s.offset, s.tail = identity.transcript, _size(identity.transcript), b""
@@ -129,11 +131,12 @@ class State:
     def beating(self) -> List[Session]:
         with self.lock:
             sessions = [s for s in self.sessions.values() if s.harness]
-        return [s for s in sessions if self.alive(s)]
+        return [s for s in sessions if s.takeover or self.alive(s)]
 
     def announce(self) -> List[Session]:
         with self.lock:
-            restored = [s for s in self.sessions.values() if s.harness and not s.announced and self.alive(s)]
+            restored = [s for s in self.sessions.values()
+                        if s.harness and not s.announced and (s.takeover or self.alive(s))]
             for s in restored:
                 s.announced = True
             return restored
@@ -142,11 +145,14 @@ class State:
         with self.lock:
             return [s for s in self.sessions.values() if s.harness and s.claims]
 
-    def tell(self, s: Session, id: str, task: str, text: str, not_before_ms: int = 0, wake: Optional[str] = None) -> None:
+    def tell(self, s: Session, id: str, task: str, text: str, not_before_ms: int = 0, wake: Optional[str] = None,
+             handoff: Optional[str] = None) -> None:
         message = {"id": id, "from": "hub", "thread": task, "act": "system", "urgency": "interrupt", "text": text,
                    "local": True, "task": task, "not_before_ms": not_before_ms}
         if wake:
             message["wake"] = wake
+        if handoff:
+            message["handoff"] = handoff
         with self.lock:
             self.inbox[_key(id, s.agent)] = Entry(message, s.agent)
             self._dirty.set()
