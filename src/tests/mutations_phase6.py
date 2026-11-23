@@ -12,6 +12,9 @@ CLAIM = CASE + "HandoffTest.test_a_claim_wins_once_only_while_its_offer_is_open_
 NOBODY = CASE + "HandoffTest.test_with_nobody_to_take_it_the_owner_is_told_once_and_nothing_of_others"
 SOON = CASE + "HandoffTest.test_a_usage_pause_that_resets_soon_waits_for_its_own_agent"
 RESTART = CASE + "HandoffTest.test_the_watcher_carries_on_a_handoff_from_the_stored_rows_after_a_restart"
+VETO = CASE + "HandoffTest.test_the_owners_veto_setting_decides_when_the_taker_is_woken"
+BACK = CASE + "HandoffTest.test_a_takeover_handed_back_by_its_taker_or_past_the_reserve_line_is_not_offered_back"
+HOPS = CASE + "HandoffTest.test_a_task_stops_moving_after_three_moves_and_its_owner_is_told_once"
 TAKEOVER = (CASE + "TakeoverTest."
             "test_a_handoff_wake_claims_once_and_starts_one_session_in_the_takeover_clone_with_only_the_record")
 LOW = ("tests.test_flow_pause.UsageLowTest."
@@ -110,6 +113,21 @@ cases = [
      "            elif", "            if", LOW),
     ("the hub reads the taker's account as always ok", HANDOFF,
      "    if row is None:\n        return \"ok\", None", "    if True:\n        return \"ok\", None", CLAIM),
+    ("the veto window is not waited out", HANDOFF, "\"window\": now + window_s * 1000,", "\"window\": now,", VETO),
+    ("ask opens without a yes", HANDOFF, "\"ask\": None}[give]", "\"ask\": now}[give]", VETO),
+    ("the owner's yes does not wake the taker", HANDOFF, "        _wake(tx, _row(tx, id), now)\n", "", VETO),
+    ("never gives to teammates anyway", HANDOFF,
+     *rule("owner_never_gives", "OTHERS, lambda t, p: p.give != \"never\""), VETO),
+    ("anyone hands back a task", HANDOFF,
+     "network.owner_of(row[\"controller\"] or \"\") != caller.owner", "False", BACK),
+    ("the reserve line is not checked at a takeover's check-in", HANDOFF, "tasks.HAND_BACK.append(over_reserve)\n", "",
+     BACK),
+    ("a handed back task is offered to the same person's other agent", HANDOFF,
+     "    handed = pause.reason == \"handed_back\"", "    handed = False", BACK),
+    ("a task keeps moving past three moves", HANDOFF, "MAX_HOPS = 3", "MAX_HOPS = 4", HOPS),
+    ("the owner is not told the task moved", HANDOFF, "        delivery.notify(tx, thread=row[\"id\"], space=row[\"space\"], "
+     "to=[offer[\"owner\"]], urgency=\"normal\",", "        delivery.notify(tx, thread=row[\"id\"], space=row[\"space\"], "
+     "to=[], urgency=\"normal\",", WALK),
 ]
 env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 survived = 0

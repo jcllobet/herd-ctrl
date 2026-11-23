@@ -380,6 +380,11 @@ def claim(tx, caller, id: str) -> Tuple[Optional[dict], Optional[PastorError]]:
                         text=f"Your agent {caller.agent} is working on {offer['owner']}'s task {row['id']} on your "
                              f"usage (takeover {today} of {sharing.terms_of(tx, offer['taker']).daily} today). "
                              f"Stop it any time: pastor takeover stop {row['id']}.")
+        delivery.notify(tx, thread=row["id"], space=row["space"], to=[offer["owner"]], urgency="normal",
+                        text=f"Task {row['id']} moved to {caller.agent}, on {offer['taker']}'s usage: edits and pushes "
+                             f"from {offer['paused_by']} on it are refused, and its edits after the last snapshot "
+                             "come back as late work.",
+                        data=[{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "handoff_moved", "task": row["id"]}}])
     return {**held, "handoff": id, "record_seq": offer["record_seq"]}, None
 
 

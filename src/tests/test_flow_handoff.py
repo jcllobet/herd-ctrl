@@ -102,7 +102,8 @@ class HandoffCase(TaskHubCase):
 
     def notices(self, owner: str, kind: str) -> list:
         with self.hub.db.connect() as db:
-            rows = db.execute("SELECT body FROM messages WHERE body LIKE ?", (f'%"handoff_{kind}"%',)).fetchall()
+            rows = db.execute("SELECT m.body FROM messages m JOIN receipts r ON r.message = m.id WHERE r.recipient = ? "
+                              "AND m.body LIKE ?", (owner, f'%"handoff_{kind}"%')).fetchall()
         return [row[0] for row in rows]
 
 
@@ -136,6 +137,7 @@ class HandoffTest(HandoffCase):
                                        self.tokens[JESUS])[0], 409)
         self.ok(f"/v1/tasks/{held['task']}/renew", {"claim": taken["claim"]}, self.tokens[TAKER])
         self.assertEqual(self.board.message(held["board_task"])["labels"]["pastor.takeover"], TAKER)
+        self.assertEqual(len(self.notices("jesus", "moved")), 1)
         with self.hub.db.connect() as db:
             self.assertEqual(db.execute("SELECT hops FROM tasks WHERE id = ?", (held["task"],)).fetchone()[0], 1)
 
@@ -205,6 +207,73 @@ class HandoffTest(HandoffCase):
         self.assertEqual(self.get("/v1/handoffs/next", self.tokens[TAKER])["handoff"], offer)
         self.ok(f"/v1/handoffs/{offer}/claim", {}, self.tokens[TAKER])
 
+
+    def test_the_owners_veto_setting_decides_when_the_taker_is_woken(self):
+        self.share()
+        woken = {}
+        for give in ("auto", "window", "ask", "never"):
+            self.put("/v1/network/me/handoffs", {"give": give, "window_s": 1}, "jesus")
+            task = self.paused(reason="stopped")["task"]
+            self.tick()
+            offer = self.offer(task)["handoff"]
+            seen = [self.get("/v1/handoffs/next", self.tokens[TAKER])]
+            time.sleep(1.1)
+            self.tick()
+            seen.append(self.get("/v1/handoffs/next", self.tokens[TAKER]))
+            if give == "ask":
+                self.ok(f"/v1/handoffs/{offer['id']}/approve", {}, self.hub.owner_tokens["jesus"])
+                seen.append(self.get("/v1/handoffs/next", self.tokens[TAKER]))
+            woken[give] = [bool(next_one) and next_one["handoff"] == offer["id"] for next_one in seen]
+            if offer:
+                self.ok(f"/v1/handoffs/{offer['id']}/veto", {}, self.hub.owner_tokens["jesus"])
+        self.assertEqual(woken, {"auto": [True, True], "window": [False, True], "ask": [False, False, True],
+                                 "never": [False, False]})
+        self.assertIn("never to go to teammates", self.notices("jesus", "nobody")[0])
+
+    def test_a_takeover_handed_back_by_its_taker_or_past_the_reserve_line_is_not_offered_back(self):
+        self.share(jan={"at_once": 5})
+        self.tokens["jan/claude-code#tk2"] = self.takeover_agent("jan", "jan/claude-code#tk2")
+        stopped, reserve = self.paused(reason="stopped"), self.paused(reason="stopped")
+        self.tick()
+        taken = {}
+        for held in (stopped, reserve):
+            offer = self.offer(held["task"])["handoff"]
+            taken[held["task"]] = (offer["agent"], self.ok(f"/v1/handoffs/{offer['id']}/claim", {},
+                                                           self.tokens[offer["agent"]])["claim"])
+        status, _ = self.hub.post(f"/v1/tasks/{stopped['task']}/hand-back", {}, self.hub.owner_tokens["jesus"])
+        self.assertEqual(status, 403)
+        self.ok(f"/v1/tasks/{stopped['task']}/hand-back", {"reason": "my machine"}, self.hub.owner_tokens["jan"])
+        self.tick()
+        agent, claim = taken[reserve["task"]]
+        self.ok(f"/v1/agents/{quote(agent, safe='')}/usage",
+                {"state": "ok", "utilization": 0.6, "window": "five_hour", "source": "status_line"}, self.tokens[agent])
+        checkin = record(reserve["task"], 2, agent=agent, kind="checkin")
+        self.ok(f"/v1/tasks/{reserve['task']}/records", {"claim": claim, "record": checkin}, self.tokens[agent])
+        self.tick()
+        for held, last in ((stopped, ("paused", "handed_back")), (reserve, ("checkin", None))):
+            shown = self.offer(held["task"])
+            self.assertEqual((shown["state"], shown["paused"]["reason"], shown["handoff"]),
+                             ("paused", "handed_back", None))
+            kept = self.get(f"/v1/tasks/{held['task']}/records", self.tokens[JESUS])["records"]
+            self.assertEqual((kept[0]["agent"], (kept[-1]["kind"], kept[-1]["reason"])), (JESUS, last))
+
+    def test_a_task_stops_moving_after_three_moves_and_its_owner_is_told_once(self):
+        self.share(jan={"at_once": 5})
+        self.tokens["jan/claude-code#tk2"] = self.takeover_agent("jan", "jan/claude-code#tk2")
+        task = self.paused(reason="stopped")["task"]
+        takers = []
+        for seq in (2, 3, 4):
+            self.tick()
+            offer = self.offer(task)["handoff"]
+            claim = self.ok(f"/v1/handoffs/{offer['id']}/claim", {}, self.tokens[offer["agent"]])["claim"]
+            takers.append(offer["agent"])
+            paused = record(task, seq, agent=offer["agent"], kind="paused", reason="stopped")
+            self.ok(f"/v1/tasks/{task}/records", {"claim": claim, "record": paused}, self.tokens[offer["agent"]])
+        self.tick()
+        self.tick()
+        self.assertEqual(takers, [TAKER, "jan/claude-code#tk2", TAKER])
+        self.assertEqual((self.offer(task)["state"], self.offer(task)["handoff"]), ("paused", None))
+        self.assertEqual(len(self.notices("jesus", "hops")), 1)
 
 FAKE_CLAUDE = """#!{python}
 import json, os, sys
