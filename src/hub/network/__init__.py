@@ -1,5 +1,4 @@
 import json
-import re
 from typing import Any, Callable, Iterable, List, NamedTuple, Optional, Tuple
 
 from contract import parse
@@ -128,13 +127,39 @@ def reachable(tx, space: str, sender: str, names: Iterable[str], sent_ms: Option
     return found
 
 
-def board_author(tx, space: str, actor: Optional[str]) -> Optional[str]:
-    if not actor or "+" not in actor:
+class BoardActor(NamedTuple):
+    kind: str
+    identity: Optional[str]
+
+
+THE_HUB = BoardActor("hub", HUB)
+OUTSIDE = BoardActor("outside", None)
+
+
+def board_by(actor: Optional[str]) -> Optional[dict]:
+    if not actor:
         return None
-    identity = registry.identity_of_profile(tx, actor.split("+", 1)[1])
-    if identity in (None, HUB) or ("/" in identity and not registry.registered_in(tx, identity, space)):
-        return None
-    return None if refusal(tx, space, [identity]) else identity
+    principal, _, profile = actor.partition("+")
+    return {"actor": actor, "principal": principal, "profile": profile or None}
+
+
+def board_actor(tx, space: str, by: Optional[dict], principal: str) -> BoardActor:
+    if not by:
+        return THE_HUB
+    if by.get("principal") != principal:
+        return OUTSIDE
+    if not by.get("profile"):
+        return THE_HUB
+    return actor_of(tx, space, registry.identity_of_profile(tx, by["profile"]))
+
+
+def actor_of(tx, space: str, identity: Optional[str]) -> BoardActor:
+    if identity is None or not member_of(tx, owner_of(identity)):
+        return OUTSIDE
+    reads = (can_read(tx, owner_of(identity), space)
+             and ("/" not in identity or registry.registered_in(tx, identity, space)))
+    log_event("suggestion.author", space=space, identity=identity, reads=reads)
+    return BoardActor("reader" if reads else "member", identity)
 
 
 class Located(NamedTuple):

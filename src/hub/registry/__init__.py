@@ -136,12 +136,11 @@ def channel(tx, space: str) -> str:
     row = tx.execute("SELECT channel FROM channels WHERE space = ?", (space,)).fetchone()
     if row is not None:
         return row["channel"]
-    name = natural_channel(space)
-    holder = tx.execute("SELECT space FROM channels WHERE channel = ?", (name,)).fetchone()
-    if holder is not None:
-        raise PastorError("invalid_state", f"{space} would share the Board channel {name} with {holder['space']}",
-                          "Two repositories whose names differ only in punctuation cannot both join this hub; "
-                          "rename one of them.")
+    natural, digest, length = natural_channel(space), hashlib.sha256(space.encode()).hexdigest(), 0
+    name = natural
+    while tx.execute("SELECT 1 FROM channels WHERE channel = ?", (name,)).fetchone() is not None:
+        length += 8 if length == 0 else 4
+        name = f"{natural}-{digest[:length]}"
     tx.execute("INSERT INTO channels(space, channel, bound_ms) VALUES (?, ?, ?)", (space, name, now_ms()))
     log_event("registry.channel_bound", space=space, channel=name)
     return name
@@ -159,10 +158,7 @@ def bind_known(tx) -> None:
                       "(SELECT space FROM channels) UNION SELECT DISTINCT space FROM threads WHERE space <> ? "
                       "AND space NOT IN (SELECT space FROM channels) ORDER BY 1", (NETWORK,)).fetchall()
     for row in rows:
-        try:
-            channel(tx, row["space"])
-        except PastorError as exc:
-            log_event("registry.channel_refused", space=row["space"], error=exc.message)
+        channel(tx, row["space"])
 
 
 def identity_of_profile(tx, profile: str) -> Optional[str]:

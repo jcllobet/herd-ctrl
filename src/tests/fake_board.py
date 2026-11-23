@@ -42,6 +42,7 @@ def _invalid(message: str) -> Refusal:
 class FakeBoard:
     def __init__(self, clock: Optional[Callable[[], int]] = None):
         self.token = secrets.token_urlsafe(24)
+        self.others: Dict[str, str] = {}
         self._clock = clock or (lambda: int(time.time() * 1000))
         self._offset_ms = 0
         self._changed = threading.Condition(threading.RLock())
@@ -148,20 +149,23 @@ class FakeBoard:
         authorization = headers.get("authorization") or ""
         if not authorization.startswith("Bearer "):
             raise Refusal(401, "unauthorized", "missing bearer token")
-        if not secrets.compare_digest(authorization[len("Bearer "):], self.token):
+        token = authorization[len("Bearer "):]
+        principal = self.others.get(token) or PRINCIPAL
+        if principal == PRINCIPAL and not secrets.compare_digest(token, self.token):
             raise Refusal(401, "unauthorized", "malformed token")
         header = headers.get("x-board-profile")
         if header is None:
-            return {"id": PRINCIPAL, "kind": "person", "handle": "fake", "name": "fake", "profile": None}
+            return {"id": principal, "kind": "person", "handle": "fake", "name": "fake", "profile": None,
+                    "principal": principal}
         profile = header.split(";", 1)[0].strip()
         if not PROFILE.match(profile):
             raise Refusal(400, "invalid_profile", "x-board-profile is a structured header naming a profile: %s isn't "
                           "a value" % profile)
-        return {"id": PRINCIPAL + "+" + profile, "kind": "agent", "handle": "fake/" + profile, "name": profile,
-                "profile": profile, "via": {"name": "fake", "environment": None}}
+        return {"id": principal + "+" + profile, "kind": "agent", "handle": "fake/" + profile, "name": profile,
+                "profile": profile, "via": {"name": "fake", "environment": None}, "principal": principal}
 
     def _by(self, actor) -> Dict[str, Any]:
-        return {"actor": actor["id"], "principal": PRINCIPAL, "profile": actor["profile"]}
+        return {"actor": actor["id"], "principal": actor["principal"], "profile": actor["profile"]}
 
     def _actor_view(self, actor) -> Dict[str, Any]:
         view = {"id": actor["id"], "kind": actor["kind"], "handle": actor["handle"], "name": actor["name"],
@@ -206,7 +210,7 @@ class FakeBoard:
         return message
 
     def _me(self, actor, query, raw, headers):
-        me = {"actor": actor["id"], "principal": PRINCIPAL, "kind": actor["kind"], "handle": actor["handle"],
+        me = {"actor": actor["id"], "principal": actor["principal"], "kind": actor["kind"], "handle": actor["handle"],
               "name": actor["name"], "avatar": None, "profile": actor["profile"]}
         if "via" in actor:
             me["via"] = actor["via"]
@@ -557,8 +561,6 @@ class FakeBoard:
                 return 200, {"task": copy.deepcopy(message),
                              "claim": {"epoch": task["epoch"], "token": token, "until": _iso(until)}}
             if verb in ("block", "unblock", "cancel", "reopen"):
-                if actor["id"] not in (task["by"], PRINCIPAL):
-                    raise Refusal(403, "task_not_owned", "#%s is not your task" % id)
                 if verb == "cancel":
                     return self._cancel(message, task, body.get("reason"), event, actor)
                 if verb == "reopen":

@@ -66,7 +66,7 @@ class State:
                     session_id=item.get("session_id", ""), cwd=item.get("cwd", ""), transcript=item.get("transcript", ""),
                     offset=_size(item.get("transcript", "")), activity=item.get("activity", "offline"),
                     seen_ms=item.get("seen_ms", 0), ppids=set(item.get("ppids", [])), space=item.get("space"),
-                    root=item.get("root"), claims=self.claims.setdefault(item["agent"], {}))
+                    root=item.get("root"), claims=self.claims.setdefault(item["agent"], {}), announced=False)
         self._ahead: Dict[str, str] = {}
         self.inbox: Dict[str, Entry] = {}
         for item in self.store.load("inbox.json", []):
@@ -105,7 +105,8 @@ class State:
 
     def step(self, s: Session, event: str) -> List[str]:
         with self.lock:
-            s.activity, s.tools, signals = presence_step(s.activity, s.tools, event)
+            s.activity, s.tools, signals = presence_step(s.activity if s.announced else "offline", s.tools, event)
+            s.announced = True
             self._dirty.set()
             if event == "end":
                 self._release(s.key)

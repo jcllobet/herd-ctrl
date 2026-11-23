@@ -75,8 +75,6 @@ def _ask(ctx, routes, args: dict) -> Any:
 
 
 def _inbox(ctx, routes, args: dict) -> Any:
-    ctx, _ = network.enter(ctx, routes[("POST", "/v1/inbox")], lambda: {"thread": args["thread"]} if args.get("thread")
-                           else {})
     caller = ctx.caller
     hosted = caller.role == "hosted"
     with transaction(ctx.db) as tx:
@@ -136,7 +134,6 @@ def _decide(ctx, routes, args: dict) -> Any:
 
 
 def _status(ctx, routes, args: dict) -> dict:
-    ctx, _ = network.enter(ctx, routes[("POST", "/mcp")], lambda: None)
     agent, space = ctx.caller.agent, ctx.caller.space
     with transaction(ctx.db, write=False) as tx:
         presence = registry.presence_of(tx, agent)

@@ -104,6 +104,9 @@ class Board:
         except (ValueError, KeyError, TypeError):
             return BoardError("unexpected_response", exc.code, content[:200].decode("utf-8", "replace"))
 
+    def me(self) -> Dict[str, Any]:
+        return self._call("GET", "/me")
+
     def ensure_channel(self, path: str, profile: Optional[str] = None) -> Dict[str, Any]:
         return self._call("POST", "/channels", {"path": path}, profile=profile)["channel"]
 
@@ -176,6 +179,9 @@ class Board:
     def complete(self, task: str, epoch: int, token: str, result: Optional[str] = None,
                  profile: Optional[str] = None) -> Dict[str, Any]:
         return self._task(task, "complete", {"epoch": epoch, "token": token, "result": result}, profile)["task"]
+
+    def fail(self, task: str, epoch: int, token: str, reason: str, profile: Optional[str] = None) -> Dict[str, Any]:
+        return self._task(task, "fail", {"epoch": epoch, "token": token, "reason": reason}, profile)["task"]
 
     def block(self, task: str, reason: str, kind: Optional[str] = None, epoch: Optional[int] = None,
               token: Optional[str] = None, profile: Optional[str] = None) -> Dict[str, Any]:

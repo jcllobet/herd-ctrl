@@ -5,7 +5,7 @@ from typing import Optional, Tuple
 import boardlink
 from contract.platform import PastorError, log_event, now_ms
 from hub import delivery, network, registry
-from hub.board import tasks
+from hub.board import suggestions, tasks
 from hub.db import transaction
 
 TASK_EVENTS = ("task.created", "task.claimed", "task.released", "task.expired", "task.completed", "task.failed",
@@ -13,8 +13,12 @@ TASK_EVENTS = ("task.created", "task.claimed", "task.released", "task.expired", 
                "task.assigned", "labels.changed")
 
 
+MOVES = frozenset({"task.claimed", "task.released", "task.expired", "task.completed", "task.failed", "task.reopened",
+                   "task.canceled", "task.blocked", "task.unblocked", "task.ready", "task.needs_changed"})
+
+
 def _root(tx, space: str, root_id: str) -> None:
-    if delivery.by_board_root(tx, space, root_id) is not None:
+    if delivery.by_board_root(tx, space, root_id) is not None or tasks.moved(tx, root_id):
         return
     root = delivery.call(tx, "message", root_id)
     if root.get("task"):
@@ -22,34 +26,41 @@ def _root(tx, space: str, root_id: str) -> None:
         return
     if delivery.own_id(tx, root) is not None:
         return
-    author = network.board_author(tx, space, (root.get("by") or {}).get("actor"))
-    delivery.index_thread(tx, space=space, app="chat", topic=(root["text"].strip().splitlines() or [""])[0][:200]
-                          or "thread", opened_by=author or delivery.HUB, board_root=root_id,
-                          id=delivery.derived_id(tx, "t_", space, root_id))
+    suggestions.index_root(tx, space, root, delivery.board_actor(tx, space, root.get("by")))
 
 
 def _posted(tx, space: str, event: dict) -> None:
     message = event["message"]
     if message["id"] not in tx.board_pending and space != network.SPACE:
         _root(tx, space, message.get("re") or message["id"])
+        if suggestions.waiting(tx, space, message):
+            return
     delivery.ingest(tx, space, message)
 
 
 def _task(tx, space: str, event: dict) -> None:
-    if event["message"].get("re"):
+    if event["message"].get("re") or tasks.moved(tx, event["message"]["id"]):
         return
     root = delivery.call(tx, "message", event["message"]["id"])
     row = tx.execute(f"SELECT {tasks.COLUMNS} FROM tasks WHERE board_task = ? AND space = ?",
                      (root["id"], space)).fetchone()
-    if row is not None:
-        tasks.follow_board(tx, row, root)
-    elif root.get("task") and space != network.SPACE:
-        tasks.index_task(tx, space, root)
+    if row is None:
+        if root.get("task") and space != network.SPACE:
+            tasks.index_task(tx, space, root)
+        return
+    if event["type"] not in MOVES:
+        tasks.relabel(tx, row, root)
+        return
+    then, now = event["message"].get("task") or {}, root.get("task") or {}
+    if (then.get("state"), then.get("epoch")) != (now.get("state"), now.get("epoch")):
+        log_event("board.move_superseded", cursor=event["cursor"], board_task=root["id"])
+        return
+    tasks.follow_board(tx, row, root, by=delivery.board_actor(tx, space, event["payload"].get("by")))
 
 
 def _amended(tx, space: str, event: dict) -> None:
     message = event["message"]
-    if message.get("deleted") or network.board_author(tx, space, (event["payload"].get("by") or {}).get("actor")):
+    if message.get("deleted") or delivery.board_actor(tx, space, event["payload"].get("by")).kind == "reader":
         delivery.amend(tx, space, message)
 
 
@@ -197,6 +208,9 @@ def parked(tx, caller) -> dict:
 def follow_task(db, task: str) -> None:
     try:
         with transaction(db) as tx:
+            if follow_cursor(tx) is not None:
+                drain(tx)
+                return
             row = tx.execute(f"SELECT {tasks.COLUMNS} FROM tasks WHERE id = ?", (task,)).fetchone()
             if row is not None:
                 tasks.follow_board(tx, row, delivery.call(tx, "message", row["board_task"]))
@@ -207,14 +221,20 @@ def follow_task(db, task: str) -> None:
 BOARD_SAYS_IT_CHANGED = ("claim_lost", "task_claimed", "board_refused")
 
 
-def _in_transaction(fn):
+def _in_transaction(fn, landed=None):
     def handler(ctx, body: Optional[dict] = None):
         try:
             with transaction(ctx.db) as tx:
                 return fn(tx, ctx, body)
         except PastorError as exc:
-            if exc.code in BOARD_SAYS_IT_CHANGED and ctx.query.get("id"):
-                follow_task(ctx.db, ctx.query["id"])
+            if exc.code not in BOARD_SAYS_IT_CHANGED or not ctx.query.get("id"):
+                raise
+            follow_task(ctx.db, ctx.query["id"])
+            if landed is not None:
+                with transaction(ctx.db) as tx:
+                    result = landed(tx, ctx, body)
+                if result is not None:
+                    return result
             raise
     return handler
 
@@ -241,16 +261,21 @@ ROUTES = [
     {"method": "POST", "path": "/v1/tasks/{id}/records", "scope": _task_space,
      "roles": ("agent", "hosted"), "schema": "task_records@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.post_record(tx, ctx.caller, _task_id(ctx), body["claim"],
-                                                              body.get("record"), body.get("result")))},
+                                                              body.get("record"), body.get("result")),
+                                landed=lambda tx, ctx, body: tasks.landed_record(tx, ctx.caller, _task_id(ctx),
+                                                                                 body["claim"], body.get("record")))},
     {"method": "POST", "path": "/v1/tasks/{id}/resume", "scope": _task_space,
      "roles": ("agent", "hosted"), "schema": "task_take@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.resume(tx, ctx.caller, _task_id(ctx)))},
     {"method": "POST", "path": "/v1/tasks/{id}/ask", "scope": _task_space,
      "roles": ("agent", "hosted"), "schema": "task_ask@1",
-     "handler": _in_transaction(lambda tx, ctx, body: tasks.ask(tx, ctx.caller, _task_id(ctx), body["claim"], body["question"]))},
+     "handler": _in_transaction(lambda tx, ctx, body: tasks.ask(tx, ctx.caller, _task_id(ctx), body["claim"], body["question"]),
+                                landed=lambda tx, ctx, body: tasks.landed_question(tx, ctx.caller, _task_id(ctx),
+                                                                                   body["question"]))},
     {"method": "POST", "path": "/v1/tasks/{id}/answer", "scope": _task_space,
      "roles": ("owner", "frontend"), "schema": "task_answer@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.answer(tx, ctx.caller, _task_id(ctx), body["text"]))},
+    *suggestions.ROUTES,
     {"method": "GET", "path": "/v1/board/parked", "scope": network.SPACE, "roles": ("owner", "frontend"),
      "handler": _in_transaction(lambda tx, ctx, body: parked(tx, ctx.caller))},
 ]

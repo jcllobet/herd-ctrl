@@ -8,6 +8,18 @@ PY = sys.executable
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TABLE = "tests.test_network.NetworkTest.test_no_route_serves_a_repository_to_a_member_who_lost_it"
 REACH = "tests.test_follower.FollowerTest.test_a_board_message_reaches_only_agents_registered_in_its_repository"
+SUGGEST = "tests.test_flow_suggest."
+SUBMIT = SUGGEST + "SubmitTest.test_who_submits_what_to_which_repository_decides_its_state_and_who_hears_of_it"
+DECIDE = (SUGGEST + "DecideTest.test_only_a_person_who_reads_the_repository_accepts_or_declines_and_the_submitter_"
+          "hears_once")
+MOVES = (SUGGEST + "BoardMoveTest.test_a_board_move_is_followed_only_from_a_reader_or_a_submitter_withdrawing_or_"
+         "resubmitting")
+COLLIDE = "tests.test_follower.FollowerTest.test_two_repositories_whose_channel_names_collide_each_get_their_own_channel"
+EDIT = "tests.test_follower.FollowerTest.test_a_board_edit_or_delete_reaches_the_hubs_copy"
+MESSAGE = ("tests.test_follower.FollowerTest.test_a_message_from_another_board_client_reaches_the_agents_it_mentions_and_"
+           "the_controller_only")
+LIMITS = ("tests.test_flow_work_record.RecordFlowTest.test_a_record_at_the_contract_limits_is_accepted_and_one_past_"
+          "them_is_refused")
 OWN = "tests.test_network.NetworkTest.test_an_own_route_acting_on_another_repositorys_resource_answers_as_for_an_unknown_id"
 cases = [
  ("the central check is gone", "hub/network/__init__.py",
@@ -33,10 +45,10 @@ cases = [
   "FROM messages WHERE id = ? AND space = ?\", (message, space))",
   "FROM messages WHERE id = ? AND ? IS NOT NULL\", (message, space))", OWN),
  ("a receipt is found in any repository", "hub/delivery/__init__.py",
-  "r.recipient IN (?, ?) AND m.space = ? \"", "r.recipient IN (?, ?) AND ? IS NOT NULL \"", OWN),
+  "f\"(m.space = ? OR {OWN_ASKS}) ORDER BY r.recipient", "f\"(? IS NOT NULL OR {OWN_ASKS}) ORDER BY r.recipient", OWN),
  ("the inbox reads every repository", "hub/delivery/__init__.py",
-  "    where, args = [\"r.recipient IN (?, ?)\", \"m.space = ?\"]",
-  "    where, args = [\"r.recipient IN (?, ?)\", \"? IS NOT NULL\"]", OWN),
+  "    where, args = [\"r.recipient IN (?, ?)\", f\"(m.space = ? OR {OWN_ASKS})\"]",
+  "    where, args = [\"r.recipient IN (?, ?)\", f\"(? IS NOT NULL OR {OWN_ASKS})\"]", OWN),
  ("the inbox takes a thread of another repository", "hub/delivery/__init__.py",
   "        threads.thread_row(tx, thread, caller.space)\n", "", OWN),
  ("an id in an unreadable repository answers unlike an unknown id", "hub/network/__init__.py",
@@ -76,9 +88,52 @@ cases = [
  ("a hosted agent is woken for a message its sender may no longer send", "hub/delivery/__init__.py",
   "        reason = network.refusal(tx, held.space, [held.sender, agent], row[\"sent_ms\"])", "        reason = None",
   REACH),
+
  ("two repositories share one Board channel", "hub/registry/__init__.py",
-  "    if holder is not None:", "    if False:",
-  "tests.test_follower.FollowerTest.test_a_repository_whose_board_channel_another_holds_cannot_join"),
+  "    while tx.execute(\"SELECT 1 FROM channels WHERE channel = ?\", (name,)).fetchone() is not None:",
+  "    while False:", COLLIDE),
+ ("an agent registered in another repository reads as a reader", "hub/network/__init__.py",
+  "             and (\"/\" not in identity or registry.registered_in(tx, identity, space)))",
+  "             and True)", SUBMIT),
+ ("a member who cannot read the repository reads as a reader", "hub/network/__init__.py",
+  "    return BoardActor(\"reader\" if reads else \"member\", identity)",
+  "    return BoardActor(\"reader\", identity)", SUBMIT),
+ ("a removed member still counts as a member on Board", "hub/network/__init__.py",
+  "    if identity is None or not member_of(tx, owner_of(identity)):",
+  "    if identity is None:", SUBMIT),
+ ("another Board principal's profile is believed", "hub/network/__init__.py",
+  "    if by.get(\"principal\") != principal:\n        return OUTSIDE\n",
+  "", SUBMIT),
+ ("a task offer skips reach", "hub/board/tasks.py",
+  "    return network.reachable(tx, space, HUB, [known.agent for known in registry.agents_in(tx, space)",
+  "    return list([known.agent for known in registry.agents_in(tx, space)", SUBMIT),
+ ("a hub notice skips reach", "hub/delivery/__init__.py",
+  "recipients=network.reachable(tx, space, HUB, to), text=text,",
+  "recipients=list(to), text=text,", MOVES),
+ ("suggestion events stream to agents", "hub/delivery/__init__.py",
+  "    if event[\"type\"] in PEOPLE_ONLY:\n        return people\n",
+  "", SUBMIT),
+ ("a submitter's stream shows every suggestion's state", "hub/delivery/__init__.py",
+  "\n                                                   and network.owner_of(event[\"data\"].get(\"by\") or \"\") == caller.owner)",
+  ")", SUBMIT),
+ ("an edit by an author who lost the repository is applied", "hub/board/__init__.py",
+  "    if message.get(\"deleted\") or delivery.board_actor(tx, space, event[\"payload\"].get(\"by\")).kind == \"reader\":",
+  "    if True:", EDIT),
+ ("a reply copying a pastor.id under its author's profile passes for the hub's", "hub/delivery/threads.py",
+  "    return id if posted[\"id\"] == message[\"id\"] else None",
+  "    return id", MESSAGE),
+ ("a root with a forged pastor.id passes for the hub's", "hub/delivery/threads.py",
+  "        return id if message.get(\"thread\") == own_key(tx, id) else None",
+  "        return id", MESSAGE),
+ ("a diff of exactly 32,768 bytes is refused", "contract/records.py",
+  "    if diff > INLINE_DIFF_BYTES:",
+  "    if diff >= INLINE_DIFF_BYTES:", LIMITS),
+ ("a person who cannot read the repository accepts", "hub/board/suggestions.py",
+  "    {\"method\": \"POST\", \"path\": \"/v1/suggestions/{id}/accept\", \"scope\": _space, \"roles\": PEOPLE,",
+  "    {\"method\": \"POST\", \"path\": \"/v1/suggestions/{id}/accept\", \"scope\": network.SPACE, \"roles\": PEOPLE,", DECIDE),
+ ("an agent accepts", "hub/board/suggestions.py",
+  "\"/v1/suggestions/{id}/accept\", \"scope\": _space, \"roles\": PEOPLE,",
+  "\"/v1/suggestions/{id}/accept\", \"scope\": _space, \"roles\": PEOPLE + registry.AGENT_ROLES,", DECIDE),
 ]
 survived = 0
 for name, path, old, new, test in cases:

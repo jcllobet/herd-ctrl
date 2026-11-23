@@ -69,7 +69,10 @@
         "intent.released",
         "intent.parked",
         "intent.moved",
-        "intent.freed"
+        "intent.freed",
+        "task.moved",
+        "suggestion.created",
+        "suggestion.updated"
       ]
     },
     "actor": {

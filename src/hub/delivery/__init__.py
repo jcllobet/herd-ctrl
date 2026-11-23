@@ -6,7 +6,7 @@ from hub import network, registry
 from hub.db import transaction
 from hub.delivery import receipts as chart
 from hub.delivery import threads, wakes
-from hub.delivery.threads import (ROUTES as THREAD_ROUTES, by_board_root, call, derived_id, digest, index_thread, join, own_key,
+from hub.delivery.threads import (ROUTES as THREAD_ROUTES, board_actor, by_board_root, call, derived_id, digest, index_thread, join, own_key,
                                   open_thread, open_with, opening_space, own_id, own_post, participants, thread_view)
 from hub.events import append
 from contract.platform import PastorError, log_event, now_ms
@@ -34,8 +34,10 @@ REPOSITORY_EVENTS = frozenset({
     "wake.failed", "wake.queued", "wake.handed", "wake.claimed", "wake.expired", "task.ready", "task.claimed",
     "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed", "task.taken",
     "task.failed", "task.canceled", "record.posted", "ask.updated", "intent.granted", "intent.denied", "intent.released",
-    "intent.parked", "intent.moved", "intent.freed",
+    "intent.parked", "intent.moved", "intent.freed", "task.moved", "suggestion.created", "suggestion.updated",
 })
+PEOPLE_ONLY = frozenset({"suggestion.created", "suggestion.updated"})
+TASK_READY = "task_ready"
 OWN_ASKS = "m.thread IN (SELECT thread FROM asks WHERE asker = ?)"
 
 
@@ -60,6 +62,7 @@ NOTICE_TEXT = {
     DROPPED: "Not delivered: your message {id} to {names} was dropped because {reason}.",
     NUDGE: "Reminder: message {id} from {sender} is waiting for your reply. Answer with "
            "pastor_send(in_reply_to=\"{id}\"), or call pastor_inbox to read it again.",
+    TASK_READY: "Task {task} is ready in {space}: {title}. Claim it with pastor_task(action=\"claim\", task=\"{task}\").",
 }
 
 
@@ -195,10 +198,14 @@ def _drop_to(tx, login: str) -> None:
 
 
 def may_stream(tx, caller, event: dict) -> bool:
+    people = caller.role in ("owner", "frontend")
     if event["space"] == network.SPACE:
-        return event["type"] in network.EVENTS
+        return event["type"] in network.EVENTS or (event["type"] in PEOPLE_ONLY and people
+                                                   and network.owner_of(event["data"].get("by") or "") == caller.owner)
     if event["type"] not in REPOSITORY_EVENTS or not network.can_read(tx, caller.owner, event["space"]):
         return False
+    if event["type"] in PEOPLE_ONLY:
+        return people
     if event["type"] != "message.sent" or caller.role == "frontend":
         return True
     return network.refusal(tx, event["space"], [event["data"]["from"], caller.agent], event["data"]["sent_ms"]) is None
@@ -428,10 +435,15 @@ def ingest(tx, space: str, board_message: dict) -> None:
     is_root = board_message.get("re") is None
     if thread is None or (is_root and thread["app"] != "chat") or _known(tx, space, board_id) or own_id(tx, board_message):
         return
-    author = network.board_author(tx, space, (board_message.get("by") or {}).get("actor"))
-    if author is None:
+    author = board_actor(tx, space, board_message.get("by"))
+    if author.kind != "reader":
         log_event("board.message_skipped", board_id=board_id, why="an author who is not a member reading " + space)
         return
+    deliver_board(tx, space, thread, board_message, author.identity, board_message["text"])
+
+
+def deliver_board(tx, space: str, thread, board_message: dict, author: str, text: str) -> None:
+    board_id = board_message["id"]
     named = [registry.identity_of_profile(tx, actor.split("+", 1)[1])
              for actor in boardlink.decode_mentions(board_message["text"]) if "+" in actor]
     controller = tx.execute("SELECT controller FROM tasks WHERE id = ?", (thread["id"],)).fetchone()
@@ -444,7 +456,7 @@ def ingest(tx, space: str, board_message: dict) -> None:
         except PastorError as exc:
             log_event("board.join_skipped", thread=thread["id"], agent=name, error=exc.code)
     message = compose(tx, id=f"b_{board_id}", space=space, thread=thread["id"], sender=author,
-                      to=[{"kind": "thread", "id": thread["id"]}], act="say", text=board_message["text"][:4000],
+                      to=[{"kind": "thread", "id": thread["id"]}], act="say", text=text[:4000],
                       urgency="normal", data=None, reply_by_ms=None, ttl_ms=None, in_reply_to=None)
     log_event("thread.delivered", thread=thread["id"], board_id=board_id, recipients=len(recipients))
     _store(tx, message, recipients, board_id)
@@ -461,12 +473,7 @@ def amend(tx, space: str, board_message: dict) -> None:
     thread = by_board_root(tx, space, board_message["id"])
     if thread is not None:
         topic = (text.strip().splitlines() or [""])[0][:200] or "(deleted on Board)"
-        quoted = [f"{space}: {name}. Claim it" for name in (thread["topic"], topic)]
-        tx.execute("UPDATE messages SET body = json_set(body, '$.text', replace(json_extract(body, '$.text'), ?, ?)) "
-                   "WHERE thread = ? AND sender = ?", (*quoted, thread["id"], HUB))
-        tx.execute("UPDATE events SET data = json_set(data, '$.text', replace(json_extract(data, '$.text'), ?, ?)) "
-                   "WHERE thread = ? AND type = 'message.sent' AND json_extract(data, '$.from') = ?",
-                   (*quoted, thread["id"], HUB))
+        _retitle_offers(tx, space, thread["id"], topic)
         tx.execute("UPDATE threads SET topic = ? WHERE id = ?", (topic, thread["id"]))
         tx.execute("UPDATE tasks SET title = ? WHERE id = ?", (topic, thread["id"]))
         tx.execute("UPDATE events SET data = json_set(data, '$.topic', ?) WHERE thread = ? AND type = 'thread.opened'",
@@ -474,6 +481,22 @@ def amend(tx, space: str, board_message: dict) -> None:
         tx.execute("UPDATE events SET data = json_set(data, '$.title', ?) WHERE thread = ? AND type LIKE 'task.%'",
                    (topic, thread["id"]))
     log_event("board.message_amended", board_id=board_message["id"], deleted=bool(board_message.get("deleted")))
+
+
+def offer_text(task: str, space: str, title: str) -> str:
+    return NOTICE_TEXT[TASK_READY].format(task=task, space=space, title=title)
+
+
+def _retitle_offers(tx, space: str, thread: str, title: str) -> None:
+    for row in tx.execute("SELECT id, body FROM messages WHERE thread = ? AND sender = ?", (thread, HUB)).fetchall():
+        offered = [item["value"] for item in json.loads(row["body"]).get("data", [])
+                   if item.get("schema") == NOTICE_SCHEMA and item["value"].get("notice") == TASK_READY]
+        if not offered:
+            continue
+        text = offer_text(offered[0]["task"], space, title)
+        tx.execute("UPDATE messages SET body = json_set(body, '$.text', ?) WHERE id = ?", (text, row["id"]))
+        tx.execute("UPDATE events SET data = json_set(data, '$.text', ?) WHERE thread = ? AND type = 'message.sent' "
+                   "AND json_extract(data, '$.id') = ?", (text, thread, row["id"]))
 
 
 def frame(message: dict, owner: str, repeat: bool = False) -> str:

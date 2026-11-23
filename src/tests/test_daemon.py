@@ -163,8 +163,11 @@ class DeliveryTest(DaemonCase):
         self.until_queued(sent["id"])
         time.sleep(0.4)
         self.daemon.close()
+        calls = len(self.hub.calls)
         self.daemon = self.start_daemon(home=home)
         self.assertIn(sent["id"], self.post_tool()["hookSpecificOutput"]["additionalContext"])
+        self.hub.wait_for(lambda: [c for c in self.hub.calls[calls:] if c["agent"] == agent
+                                   and c["body"].get("signal") == "session_start"])
 
 
 class WaiterTest(DaemonCase):

@@ -18,9 +18,9 @@ from tests.fake_hub import LocalDaemon
 from tests.task_support import JAN, JESUS, SPACE, HeldCase, TaskHubCase, git, record
 
 
-def _big_diff(size: int) -> str:
-    head = "diff --git a/data.csv b/data.csv\n--- a/data.csv\n+++ b/data.csv\n@@ -0,0 +1 @@\n"
-    return head + "".join(f"+row {i},{'x' * 40}\n" for i in range(size // 48))
+def _exact_diff(size: int) -> str:
+    head = "diff --git a/data.csv b/data.csv\n--- a/data.csv\n+++ b/data.csv\n@@ -0,0 +1 @@\n+"
+    return head + "x" * (size - len(head) - 1) + "\n"
 
 
 def _files(count: int) -> list:
@@ -66,10 +66,11 @@ class RecordFlowTest(TaskHubCase):
     def test_a_record_at_the_contract_limits_is_accepted_and_one_past_them_is_refused(self):
         held = self.claimed()
         accepted = {"200 files": record(held["task"], 1, files=_files(200)),
-                    "65,536 bytes": _sized(held["task"], 2, 65536)}
-        refused = {"201 files": record(held["task"], 3, files=_files(201)),
-                   "65,537 bytes": _sized(held["task"], 3, 65537),
-                   "a diff over 32 KiB": record(held["task"], 3, diff=_big_diff(40 * 1024))}
+                    "65,536 bytes": _sized(held["task"], 2, 65536),
+                    "a 32,768-byte diff": record(held["task"], 3, diff=_exact_diff(32768))}
+        refused = {"201 files": record(held["task"], 4, files=_files(201)),
+                   "65,537 bytes": _sized(held["task"], 4, 65537),
+                   "a 32,769-byte diff": record(held["task"], 4, diff=_exact_diff(32769))}
         self.assertEqual(record_bytes(accepted["65,536 bytes"]), 65536)
         self.assertEqual(record_bytes(refused["65,537 bytes"]), 65537)
         for name, value in accepted.items():

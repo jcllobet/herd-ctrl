@@ -17,8 +17,8 @@ class TaskChartTest(unittest.TestCase):
     def test_every_state_of_the_checked_model_is_a_state_of_the_chart(self):
         model = (Path(__file__).resolve().parents[2] / "docs/blueprint/statecharts/task/Task.tla").read_text()
         modeled = set(re.findall(r'state\'? = "([a-z]+)"', model))
-        self.assertEqual(modeled, {"ready", "working", "paused", "offered", "blocked", "completed", "taken", "failed",
-                                   "canceled"})
+        self.assertEqual(modeled, {"suggested", "declined", "ready", "working", "paused", "offered", "blocked",
+                                   "completed", "taken", "failed", "canceled"})
         self.assertEqual(set(chart.STATES) - modeled, {"checkin"})
 
 class ClaimTest(TaskHubCase):
@@ -40,24 +40,17 @@ class ClaimTest(TaskHubCase):
         self.assertEqual(root["task"]["state"], "claimed")
         self.assertEqual(root["labels"]["pastor.phase"], "working")
 
-    def test_a_task_added_on_board_by_anyone_is_followed_as_ready(self):
-        follow_step(self.hub.db)
-        for profile in ("herdctrl", "jan", "jesus-claude"):
-            with self.subTest(author=profile):
-                root = self.board.create_task(channel=CHANNEL, text=f"Fix CSV quoting for {profile}", profile=profile)
-                follow_step(self.hub.db)
-                labels = self.board.message(root["id"])["labels"]
-                shown = self.get(f"/v1/tasks/{labels.get('pastor.task')}", self.tokens[JAN])
-                self.assertEqual((shown["state"], shown["space"], labels["pastor.phase"]), ("ready", SPACE, "ready"))
-                self.ok(f"/v1/tasks/{shown['id']}/claim", {}, self.tokens[JAN])
-
     def test_a_board_task_from_before_the_hub_knew_its_repository_is_followed(self):
         early = self.board.create_task(channel=CHANNEL, text="Made before the follower started", profile="jan")
         follow_step(self.hub.db)
         ledger = self.board.create_task(channel="repo/acme/ledger", text="Made before ledger joined", profile="jan")
+        closed = self.board.create_task(channel="repo/acme/ledger", text="Closed before ledger joined", profile="jan")
+        self.board.cancel(closed["id"], "not needed", profile="jan")
         follow_step(self.hub.db)
         ledger_agent = self.hub.register("jan", "jan/ledger", "github.com/acme/ledger")
         follow_step(self.hub.db)
+        gone = self.board.message(closed["id"])["labels"].get("pastor.task")
+        self.assertEqual(self.get(f"/v1/tasks/{gone}", ledger_agent)["state"], "canceled")
         for root, token in ((early, self.tokens[JAN]), (ledger, ledger_agent)):
             task = self.board.message(root["id"])["labels"].get("pastor.task")
             self.assertEqual(self.ok(f"/v1/tasks/{task}/claim", {}, token)["task"]["state"], "working", root["text"])
@@ -79,7 +72,7 @@ class BoardDecidesTest(TaskHubCase):
         held = {}
 
         def claim(task):
-            held[task] = self.board.claim(task, 300, profile="herdctrl")["claim"]
+            held[task] = self.board.claim(task, 300, profile="jan")["claim"]
 
         def done(verb, **body):
             return lambda task: self.act(f"/tasks/{task}/{verb}", {"epoch": held[task]["epoch"],

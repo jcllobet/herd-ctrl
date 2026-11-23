@@ -9,9 +9,11 @@ EVENTS = [line for line in (Path(__file__).with_name("mock-events.jsonl")).read_
 MEMBERS = json.loads((Path(__file__).parent / "fixtures" / "network_member@1.json").read_text())["valid"]
 RECORDS = json.loads((Path(__file__).parent / "fixtures" / "work_record@1.json").read_text())["valid"]
 TASKS = {json.loads(line)["data"]["id"]: json.loads(line)["data"] for line in EVENTS
-         if json.loads(line)["type"].startswith("task.")}
+         if json.loads(line)["type"].startswith("task.") and json.loads(line)["type"] != "task.moved"}
 ASKS = {json.loads(line)["data"]["ask"]: json.loads(line)["data"] for line in EVENTS
         if json.loads(line)["type"] == "ask.updated"}
+SUGGESTIONS = {json.loads(line)["data"]["id"]: json.loads(line)["data"] for line in EVENTS
+               if json.loads(line)["type"] in ("suggestion.created", "suggestion.updated")}
 INTENT_FIELDS = ("file", "region", "holder", "task", "state", "note", "since_ms")
 LAST_MOVES = {(json.loads(line)["data"]["file"], json.loads(line)["data"]["region"]): json.loads(line)["data"]
               for line in EVENTS if json.loads(line)["type"] in
@@ -72,6 +74,31 @@ def _wake(path):
     return 409, {"error": "claim_lost", "message": f"wake {wake['wake']} is {wake['state']}", "hint": "Start nothing."}
 
 
+def _suggest(body):
+    id = "t_mock_" + str(len(SUGGESTIONS) + 1)
+    SUGGESTIONS[id] = {"id": id, "repo": body["repo"], "kind": body["kind"], "title": body["title"], "by": "ana",
+                       "state": "suggested", "decided_by": None, "reason": None, "task_state": None,
+                       "at_ms": int(time.time() * 1000), "updated_ms": int(time.time() * 1000)}
+    return 200, SUGGESTIONS[id]
+
+
+def _decide(path, body):
+    parts = path.strip("/").split("/")
+    found = SUGGESTIONS.get(parts[2]) if len(parts) == 4 else None
+    moves = {"accept": ("suggested", "accepted"), "decline": ("suggested", "declined"),
+             "withdraw": ("suggested", "withdrawn")}
+    if found is None or parts[3] not in moves:
+        return 404, {"error": "not_found", "message": f"no suggestion {path}", "hint": "Use an id from GET /v1/suggestions."}
+    was, to = moves[parts[3]]
+    if found["state"] not in (was, to):
+        return 409, {"error": "invalid_state", "message": f"suggestion {found['id']} is {found['state']}", "hint": "Read it."}
+    reason = body.get("reason") or body.get("note")
+    found.update(state=to, decided_by=None if to == "withdrawn" else body.get("by", "jesus"),
+                 reason=f"declined by {body.get('by', 'jesus')}: {reason}" if to == "declined" else reason,
+                 task_state={"accepted": "ready", "declined": "declined", "withdrawn": "canceled"}[to])
+    return 200, found
+
+
 def _usage(path, body):
     handle = unquote(path.split("/")[3])
     return 200, {"agent": handle, "state": "limited" if body.get("state") == "limited" else "idle",
@@ -98,6 +125,14 @@ class Handler(BaseHTTPRequestHandler):
             status, payload = _usage(self.path, body)
             self._json(payload, status)
             return
+        if self.path == "/v1/suggestions":
+            status, payload = _suggest(body)
+            self._json(payload, status)
+            return
+        if self.path.startswith("/v1/suggestions/"):
+            status, payload = _decide(self.path, body)
+            self._json(payload, status)
+            return
         handler = POSTS.get(self.path)
         if handler is None:
             self.send_error(404)
@@ -112,6 +147,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/v1/network":
             self._json(MEMBERS)
+            return
+        if url.path == "/v1/suggestions":
+            query = parse_qs(url.query)
+            repo, mine = (query.get("repo") or [""])[0], (query.get("mine") or [""])[0]
+            self._json({"suggestions": [s for s in SUGGESTIONS.values() if mine or s["repo"] == repo]})
             return
         if url.path == "/v1/intents":
             repo = (parse_qs(url.query).get("repo") or [""])[0]

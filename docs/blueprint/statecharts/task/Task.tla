@@ -129,7 +129,7 @@ Settled == \/ board = "hub"
            \/ (board = "failed" /\ state = "declined")
            \/ (board = state /\ board \in {"blocked", "completed", "failed", "canceled"})
 
-Withdrawn == state = "suggested" /\ board = "canceled"
+Withdrawn == state \in {"suggested", "declined"} /\ board = "canceled"
 Resubmitted == state = "declined" /\ board = "ready"
 Permitted == lastBy = "reader" \/ Withdrawn \/ Resubmitted \/ ~OnlyReadersMoveIt
 

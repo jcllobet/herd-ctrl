@@ -53,6 +53,7 @@ class Database:
         self.path = path
         self.board = None
         self.board_schema_ready = False
+        self.board_principal: Optional[str] = None
         self.network_memo: Tuple[Optional[int], Dict[Any, Any]] = (None, {})
 
     def connect(self) -> Tx:

@@ -66,10 +66,20 @@ class FixtureTest(unittest.TestCase):
         with urllib.request.urlopen(intents) as answer:
             self.assertEqual([(i["file"], i["region"], i["state"]) for i in json.loads(answer.read())["intents"]],
                              [("src/payments.py", "export", "parked")])
+        suggestions = f"http://127.0.0.1:{server.server_address[1]}/v1/suggestions"
+        made = urllib.request.Request(suggestions, method="POST", data=json.dumps(
+            {"repo": "github.com/acme/payments", "kind": "task", "title": "Drop the CSV header"}).encode())
+        with urllib.request.urlopen(made) as answer:
+            made = json.loads(answer.read())["id"]
+        declined = urllib.request.Request(f"{suggestions}/{made}/decline", method="POST", data=b'{"reason": "not now"}')
+        with urllib.request.urlopen(declined) as answer:
+            self.assertEqual(json.loads(answer.read())["state"], "declined")
+        with urllib.request.urlopen(suggestions + "?repo=github.com/acme/payments") as answer:
+            self.assertEqual([s["state"] for s in json.loads(answer.read())["suggestions"]], ["accepted", "declined"])
 
     def test_the_mock_feed_matches_the_frozen_event_schema(self):
         lines = (CONTRACT / "mock-events.jsonl").read_text().splitlines()
-        self.assertEqual(len(lines), 61)
+        self.assertEqual(len(lines), 64)
         for line in lines:
             parse("event@1", json.loads(line))
 

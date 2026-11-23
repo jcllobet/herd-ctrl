@@ -22,9 +22,14 @@ EVENT_TYPE = {"CLAIM": "task.claimed", "SLICE_END": "task.slice_ended", "CHECKIN
               "PAUSE": "task.paused", "LEASE_LAPSED": "task.paused", "MEMBER_REMOVED": "task.paused",
               "ACCESS_LOST": "task.paused", "RESUME": "task.resumed", "PARK_DEADLINE": "task.ready",
               "BOARD_READY": "task.ready", "BOARD_TAKEN": "task.taken", "BOARD_BLOCKED": "task.blocked",
-              "BOARD_COMPLETED": "task.completed", "BOARD_FAILED": "task.failed", "BOARD_CANCELED": "task.canceled"}
-PASTOR_LABELS = ("pastor.task", "pastor.phase", "pastor.paused")
+              "BOARD_COMPLETED": "task.completed", "BOARD_FAILED": "task.failed", "BOARD_CANCELED": "task.canceled",
+              "ACCEPT": "task.ready", "DECLINE": "suggestion.updated", "WITHDRAW": "suggestion.updated",
+              "RESUBMIT": "suggestion.updated"}
+UNPLANNED = (chart.SUGGESTED, "declined", "canceled")
+PASTOR_LABELS = ("pastor.task", "pastor.phase", "pastor.paused", "pastor.by")
+NOT_APPLIED_LABELS = ("pastor.board", "pastor.moved_to")
 FOLLOWERS: List[Callable] = []
+WATCHERS: List[Callable] = []
 RECORD_MOVES = {"checkin": "CHECKIN", "completed": "COMPLETE", "paused": "PAUSE"}
 COLUMNS = ("id, space, board_task, title, state, controller, claim_hash, epoch, lease_until_ms, slice_ends_ms, "
            "board_epoch, board_token, board_until_ms, paused_by, paused_reason, resets_at_ms, park_deadline_ms, "
@@ -92,23 +97,35 @@ def view(row) -> dict:
             "question": row["question"], "paused": paused, "handoff": None}
 
 
+def suggestion_of(tx, task: str):
+    return tx.execute("SELECT id, space, kind, by, state, decided_by, reason, created_ms, updated_ms "
+                      "FROM suggestions WHERE id = ?", (task,)).fetchone()
+
+
 def _labels(tx, row, root: Optional[dict] = None) -> None:
     wanted = {"pastor.task": row["id"], "pastor.phase": row["state"]}
     if row["state"] in chart.STOPPED:
         wanted["pastor.paused"] = row["paused_reason"]
+    suggested = suggestion_of(tx, row["id"])
+    if suggested is not None:
+        wanted["pastor.by"] = network.owner_of(suggested["by"])
     if root is not None:
         have = {k: v for k, v in (root.get("labels") or {}).items() if k in PASTOR_LABELS}
         if root.get("deleted") or have == wanted:
             return
-    delivery.call(tx, "set_labels", row["board_task"], set=wanted,
-                  unset=None if "pastor.paused" in wanted else ["pastor.paused"])
+    unset = [name for name in PASTOR_LABELS if name not in wanted]
+    delivery.call(tx, "set_labels", row["board_task"], set=wanted, unset=unset)
 
 
 def on_move(follow: Callable) -> None:
     FOLLOWERS.append(follow)
 
 
-def _move(tx, row, event: str, actor: str, root: Optional[dict] = None, **changes):
+def on_move_by(watcher: Callable) -> None:
+    WATCHERS.append(watcher)
+
+
+def move(tx, row, event: str, actor: str, root: Optional[dict] = None, **changes):
     to = chart.next(row["state"], event)
     if to is None:
         raise PastorError("invalid_state", f"task {row['id']} is {row['state']} and cannot take "
@@ -125,10 +142,13 @@ def _move(tx, row, event: str, actor: str, root: Optional[dict] = None, **change
         raise PastorError("invalid_state", f"task {row['id']} changed while {actor} acted on it", "Read it and retry.")
     after = task_row(tx, row["id"])
     _labels(tx, after, root)
-    append(tx, space=after["space"], type=EVENT_TYPE[event], actor=actor, data=view(after), thread=after["id"])
+    if not (row["state"] in UNPLANNED and to in UNPLANNED):
+        append(tx, space=after["space"], type=EVENT_TYPE[event], actor=actor, data=view(after), thread=after["id"])
     log_event(EVENT_TYPE[event], task=after["id"], actor=actor, state=to)
     for follow in FOLLOWERS:
         follow(tx, row, after, event)
+    for watcher in WATCHERS:
+        watcher(tx, row, after, event, actor)
     return after
 
 
@@ -137,47 +157,113 @@ def _live_readers(tx, space: str) -> List[str]:
                                               if known.presence != registry.OFFLINE])
 
 
-def _offer(tx, row, but: Optional[str] = None) -> None:
+def offer(tx, row, but: Optional[str] = None) -> None:
     readers = [agent for agent in _live_readers(tx, row["space"]) if agent != but]
     if readers:
-        delivery.notify(tx, thread=row["id"], space=row["space"], to=readers, urgency="normal",
-                        text=f"Task {row['id']} is ready in {row['space']}: {row['title']}. Claim it with "
-                             f"pastor_task(action=\"claim\", task=\"{row['id']}\").",
-                        data=[{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "task_ready", "task": row["id"]}}])
+        delivery.notice(tx, thread=row["id"], space=row["space"], recipients=readers, urgency="normal",
+                        text=delivery.offer_text(row["id"], row["space"], row["title"]),
+                        data=[{"schema": delivery.NOTICE_SCHEMA,
+                               "value": {"notice": delivery.TASK_READY, "task": row["id"]}}])
         log_event("task.offered", task=row["id"], agents=len(readers))
 
 
-def index_task(tx, space: str, root: dict, author: Optional[str] = None, id: Optional[str] = None):
+def moved(tx, card: str) -> bool:
+    return tx.execute("SELECT 1 FROM moved_cards WHERE card = ?", (card,)).fetchone() is not None
+
+
+def creator_of(tx, space: str, root: dict) -> network.BoardActor:
+    made = network.board_by((root.get("task") or {}).get("by")) or root.get("by")
+    return delivery.board_actor(tx, space, made)
+
+
+def outside(tx, root: dict) -> None:
+    if not root.get("deleted") and (root.get("labels") or {}).get("pastor.phase") != "outside":
+        delivery.call(tx, "set_labels", root["id"], set={"pastor.phase": "outside"})
+    log_event("board.outside_author", board_task=root["id"])
+
+
+def _not_a_task(tx, root: dict, why: str) -> None:
+    if (root.get("task") or {}).get("state") not in chart.FINAL:
+        delivery.call(tx, "cancel", root["id"], why)
+    if not root.get("deleted") and (root.get("labels") or {}).get("pastor.board") != "not_applied":
+        delivery.call(tx, "set_labels", root["id"], set={"pastor.board": "not_applied"})
+
+
+def index_task(tx, space: str, root: dict, by: Optional[network.BoardActor] = None, id: Optional[str] = None):
     known = tx.execute(f"SELECT {COLUMNS} FROM tasks WHERE board_task = ? AND space = ?", (root["id"], space)).fetchone()
-    if known is not None:
+    if known is not None or moved(tx, root["id"]):
         return known
+    by = by or creator_of(tx, space, root)
     title = (root["text"].strip().splitlines() or [""])[0][:200] or "task"
     thread = delivery.by_board_root(tx, space, root["id"])
-    if thread is not None and thread["app"] not in ("chat", "task"):
-        if (root.get("task") or {}).get("state") not in chart.FINAL:
-            delivery.call(tx, "cancel", root["id"], f"a Pastor {thread['app']} thread is not a task")
-        log_event("task.refused_on_thread", thread=thread["id"], app=thread["app"], board_task=root["id"])
+    if thread is not None and (thread["app"] not in ("chat", "task") or by.kind not in chart.FOLLOWED
+                               or suggestion_of(tx, thread["id"]) is not None):
+        _not_a_task(tx, root, f"a Pastor {thread['app']} thread is not a task" if thread["app"] not in ("chat", "task")
+                    else "Pastor did not follow this change")
+        log_event("task.refused_on_thread", thread=thread["id"], app=thread["app"], board_task=root["id"], by=by.kind)
         return None
+    if by.kind == "outside":
+        outside(tx, root)
+        return None
+    if by.kind == "hub":
+        registry.register_agent(tx, delivery.HUB_CARD, "owner")
+    state = chart.SUGGESTED if by.kind == "member" else chart.INITIAL
     if thread is None:
-        author = author or network.board_author(tx, space, (root.get("by") or {}).get("actor"))
-        if author is None:
-            registry.register_agent(tx, delivery.HUB_CARD, "owner")
-            author = HUB
-        thread = delivery.index_thread(tx, space=space, app="task", topic=title, opened_by=author, board_root=root["id"],
-                                       id=id or delivery.own_id(tx, root) or new_id("t_"))
+        thread = delivery.index_thread(tx, space=space, app="task", topic=title, opened_by=by.identity,
+                                       board_root=root["id"], id=id or delivery.own_id(tx, root) or new_id("t_"),
+                                       announce=state == chart.INITIAL)
     else:
         tx.execute("UPDATE threads SET app = 'task' WHERE id = ?", (thread["id"],))
         log_event("thread.became_task", thread=thread["id"], board_task=root["id"])
     now = now_ms()
     tx.execute("INSERT INTO tasks(id, space, board_task, title, state, created_ms, updated_ms) "
-               "VALUES (?, ?, ?, ?, ?, ?, ?)", (thread["id"], space, root["id"], title, chart.INITIAL, now, now))
+               "VALUES (?, ?, ?, ?, ?, ?, ?)", (thread["id"], space, root["id"], title, state, now, now))
     row = task_row(tx, thread["id"])
-    append(tx, space=space, type="task.ready", actor=author or HUB, data=view(row), thread=row["id"])
-    log_event("task.indexed", task=row["id"], board_task=root["id"])
-    row = follow_board(tx, row, root, offer=False)
+    log_event("task.indexed", task=row["id"], board_task=root["id"], state=state)
+    if state == chart.SUGGESTED:
+        suggest(tx, row["id"], space, "task", by.identity, title)
+        hold_card(tx, row)
+        _labels(tx, task_row(tx, row["id"]), root)
+        return task_row(tx, row["id"])
+    append(tx, space=space, type="task.ready", actor=by.identity, data=view(row), thread=row["id"])
+    row = follow_board(tx, row, root, offering=False)
     if row["state"] == chart.INITIAL:
-        _offer(tx, row, but=author)
+        offer(tx, row, but=by.identity)
     return row
+
+
+def suggestion_view(row) -> dict:
+    return {"id": row["id"], "repo": row["space"], "kind": row["kind"], "by": row["by"], "state": row["state"],
+            "decided_by": row["decided_by"], "reason": row["reason"], "at_ms": row["created_ms"],
+            "updated_ms": row["updated_ms"]}
+
+
+def announce_suggestion(tx, id: str, type: str, actor: str, title: Optional[str] = None) -> None:
+    row = suggestion_of(tx, id)
+    shown = suggestion_view(row)
+    task = tx.execute("SELECT state FROM tasks WHERE id = ?", (id,)).fetchone()
+    shown["task_state"] = task["state"] if task else None
+    title = title or tx.execute("SELECT topic FROM threads WHERE id = ?", (id,)).fetchone()["topic"]
+    append(tx, space=row["space"], type=type, actor=actor, data={**shown, "title": title}, thread=id)
+    append(tx, space=network.SPACE, type="suggestion.updated", actor=actor, data=shown)
+
+
+def suggest(tx, id: str, space: str, kind: str, by: str, title: str) -> None:
+    now = now_ms()
+    tx.execute("INSERT INTO suggestions(id, space, kind, by, state, created_ms, updated_ms) "
+               "VALUES (?, ?, ?, ?, 'suggested', ?, ?)", (id, space, kind, by, now, now))
+    announce_suggestion(tx, id, "suggestion.created", by, title)
+    log_event("suggestion.created", suggestion=id, space=space, kind=kind, by=by)
+
+
+def hold_card(tx, row, epoch: Optional[int] = None) -> None:
+    epoch = row["epoch"] + 1 if epoch is None else epoch
+    token = _claim_token(tx, row["id"], epoch)
+    holder = row["controller"] or row["paused_by"] or HUB
+    held = delivery.call(tx, "claim", row["board_task"], lease_s=BOARD_LEASE_S, token=token,
+                         profile=registry.board_profile(tx, holder))["claim"]
+    tx.execute("UPDATE tasks SET epoch = ?, board_epoch = ?, board_token = ?, board_until_ms = ? WHERE id = ?",
+               (epoch, held["epoch"], token, now_ms() + BOARD_LEASE_S * 1000, row["id"]))
 
 
 def create(tx, caller, text: str, space: str, client_id: Optional[str] = None) -> dict:
@@ -185,12 +271,16 @@ def create(tx, caller, text: str, space: str, client_id: Optional[str] = None) -
         raise PastorError("invalid_input", "$.space: a task belongs to one repository",
                           "Name the repository's space, or create it from an agent registered there.")
     id = delivery.derived_id(tx, "t_", space, caller.agent, client_id) if client_id else new_id("t_")
+    return view(submit(tx, network.BoardActor("reader", caller.agent), text, space, id))
+
+
+def submit(tx, by: network.BoardActor, text: str, space: str, id: str):
     known = tx.execute(f"SELECT {COLUMNS} FROM tasks WHERE id = ?", (id,)).fetchone()
     if known is not None:
-        return view(known)
+        return known
     root = delivery.call(tx, "create_task", channel=registry.channel(tx, space), text=text,
-                         profile=registry.board_profile(tx, caller.agent), **delivery.own_post(tx, id))
-    return view(index_task(tx, space, root, author=caller.agent, id=id))
+                         profile=registry.board_profile(tx, by.identity), **delivery.own_post(tx, id))
+    return index_task(tx, space, root, by=by, id=id)
 
 
 def _claim_token(tx, task: str, epoch: int) -> str:
@@ -221,7 +311,7 @@ def claim(tx, caller, task: str) -> dict:
                          profile=registry.board_profile(tx, caller.agent))["claim"]
     now = now_ms()
     fresh = _new_claim(caller, row, now)
-    after = _move(tx, row, "CLAIM", caller.agent, board_epoch=held["epoch"], board_token=held["token"],
+    after = move(tx, row, "CLAIM", caller.agent, board_epoch=held["epoch"], board_token=held["token"],
                   board_until_ms=now + BOARD_LEASE_S * 1000, **fresh["changes"])
     return _claimed(tx, after, fresh["token"])
 
@@ -375,11 +465,11 @@ def _apply_record(tx, caller, row, record: dict, result: Optional[str]) -> dict:
     row = task_row(tx, task)
     now = now_ms()
     if event == "CHECKIN":
-        after = _move(tx, row, event, caller.agent, slice_ends_ms=now + slice_ms(), lease_until_ms=now + lease_ms())
+        after = move(tx, row, event, caller.agent, slice_ends_ms=now + slice_ms(), lease_until_ms=now + lease_ms())
     elif event == "COMPLETE":
         delivery.call(tx, "complete", row["board_task"], row["board_epoch"], row["board_token"],
                       result=(result or record["note"])[:1000] or None)
-        after = _move(tx, row, event, caller.agent, result=result or record["note"], board_epoch=None,
+        after = move(tx, row, event, caller.agent, result=result or record["note"], board_epoch=None,
                       board_token=None, board_until_ms=None)
     else:
         after = _stop(tx, row, event, caller.agent, record["reason"], record.get("resets_at_ms"))
@@ -387,7 +477,7 @@ def _apply_record(tx, caller, row, record: dict, result: Optional[str]) -> dict:
 
 
 def _stop(tx, row, event: str, actor: str, reason: str, resets_at_ms: Optional[int] = None):
-    return _move(tx, row, event, actor, paused_by=row["controller"], paused_reason=reason,
+    return move(tx, row, event, actor, paused_by=row["controller"], paused_reason=reason,
                  resets_at_ms=reset_at(resets_at_ms),
                  park_deadline_ms=now_ms() + park_ms())
 
@@ -399,13 +489,13 @@ def resume(tx, caller, task: str) -> dict:
                           + (f", paused by {row['paused_by']}" if row["paused_by"] else ""),
                           "Only the agent that paused a task resumes it.")
     fresh = _new_claim(caller, row, now_ms())
-    return _claimed(tx, _move(tx, row, "RESUME", caller.agent, **fresh["changes"]), fresh["token"])
+    return _claimed(tx, move(tx, row, "RESUME", caller.agent, **fresh["changes"]), fresh["token"])
 
 
 def ask(tx, caller, task: str, claim: str, question: str) -> dict:
     row = _held(tx, caller, task, claim)
     delivery.call(tx, "block", row["board_task"], question[:1000], epoch=row["board_epoch"], token=row["board_token"])
-    after = _move(tx, row, "ASK_HUMAN", caller.agent, question=question, board_epoch=None, board_token=None,
+    after = move(tx, row, "ASK_HUMAN", caller.agent, question=question, board_epoch=None, board_token=None,
                   board_until_ms=None)
     _ask_owner(tx, task, row["space"], caller.agent, question)
     return {"task": view(after)}
@@ -417,20 +507,64 @@ def _ask_owner(tx, task: str, space: str, agent: str, question: str) -> None:
                     data=[{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "task_question", "task": task}}])
 
 
+def _on_board(tx, id: str, author: str) -> bool:
+    try:
+        delivery.call(tx, "posted", delivery.own_key(tx, id), profile=registry.board_profile(tx, author))
+    except PastorError as exc:
+        if exc.code != "not_found":
+            raise
+        return False
+    return True
+
+
 def answer(tx, caller, task: str, text: str) -> dict:
     row = task_row(tx, task)
-    if row["state"] != "blocked":
+    id = delivery.derived_id(tx, "m_", task, "answer", str(row["epoch"]), caller.owner)
+    if tx.execute("SELECT 1 FROM messages WHERE id = ?", (id,)).fetchone() is not None:
+        return {"task": view(row)}
+    if row["state"] != "blocked" and not _on_board(tx, id, caller.owner):
         raise PastorError("invalid_state", f"task {task} is {row['state']}, not waiting for a person",
                           "Answer a task that asked a question.")
+    parties = [p["agent"] for p in delivery.participants(tx, task) if p["agent"] != caller.owner]
+    message = delivery.compose(tx, id=id, space=row["space"], thread=task, sender=caller.owner,
+                               to=[{"kind": "thread", "id": task}], act="answer", text=text, urgency="normal",
+                               data=None, reply_by_ms=None, ttl_ms=None, in_reply_to=None)
+    delivery.post(tx, message, network.reachable(tx, row["space"], caller.owner, parties))
+    row = task_row(tx, task)
+    if row["state"] != "blocked":
+        return {"task": view(row)}
     root = delivery.call(tx, "unblock", row["board_task"])
     if (root.get("task") or {}).get("state") != chart.INITIAL:
         return {"task": view(follow_board(tx, row, root))}
-    after = _move(tx, row, "ANSWERED", caller.agent, root)
-    readers = _live_readers(tx, row["space"])
-    if readers:
-        delivery.notify(tx, thread=task, space=row["space"], to=readers, urgency="normal",
-                        text=f"{caller.owner} answered task {task}: {text}. It is ready to claim again.")
+    after = move(tx, row, "ANSWERED", caller.owner, root)
+    offer(tx, after)
     return {"task": view(after)}
+
+
+LANDED = {"completed": ("completed",), "paused": chart.STOPPED, "checkin": chart.RUNNING}
+
+
+def landed_record(tx, caller, task: str, claim: str, record) -> Optional[dict]:
+    if not isinstance(record, dict) or record.get("kind") not in LANDED:
+        return None
+    row = task_row(tx, task)
+    landed = tx.execute("SELECT seq, kind, board_message FROM work_records WHERE task = ? AND seq = ? AND agent = ? "
+                        "AND claim_hash = ?", (task, record.get("seq"), caller.agent, _hash(claim))).fetchone()
+    if landed is None or landed["kind"] != record["kind"] or row["state"] not in LANDED[record["kind"]]:
+        return None
+    log_event("record.retry_landed", task=task, seq=landed["seq"], agent=caller.agent)
+    return {"task": view(row), "record": {"seq": landed["seq"], "kind": landed["kind"],
+                                          "board_message": landed["board_message"]}}
+
+
+def landed_question(tx, caller, task: str, question: str) -> Optional[dict]:
+    row = task_row(tx, task)
+    last = tx.execute("SELECT actor FROM events WHERE thread = ? AND type IN ('task.claimed', 'task.resumed') "
+                      "ORDER BY id DESC LIMIT 1", (task,)).fetchone()
+    if row["state"] != "blocked" or (row["question"] or "")[:1000] != question[:1000] or last is None \
+            or last["actor"] != caller.agent:
+        return None
+    return {"task": view(row)}
 
 
 def _hub_record(row, reason: str) -> dict:
@@ -471,7 +605,7 @@ def lapse(tx, row) -> None:
 
 
 def end_slice(tx, row) -> None:
-    _move(tx, row, "SLICE_END", HUB)
+    move(tx, row, "SLICE_END", HUB)
     delivery.notify(tx, thread=row["id"], space=row["space"], to=[row["controller"]],
                     text=f"Your slice on task {row['id']} is used up. Check in with a work record: continue or complete.",
                     data=[{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "slice_used_up", "task": row["id"]}}])
@@ -485,7 +619,7 @@ def park(tx, row) -> None:
             if exc.code != "claim_lost":
                 raise
     owner = network.owner_of(row["paused_by"])
-    _move(tx, row, "PARK_DEADLINE", HUB, board_epoch=None, board_token=None, board_until_ms=None, controller=None)
+    move(tx, row, "PARK_DEADLINE", HUB, board_epoch=None, board_token=None, board_until_ms=None, controller=None)
     if owner != HUB and network.member_of(tx, owner):
         delivery.notify(tx, thread=row["id"], space=row["space"], to=[owner], urgency="normal",
                         text=f"Task {row['id']} sat paused past its park deadline and is back on the board as ready. "
@@ -539,17 +673,33 @@ def _told(row, after) -> str:
             + ". Your claim on it ended; its work records stay in the thread.")
 
 
-def follow_board(tx, row, root: dict, offer: bool = True):
+def relabel(tx, row, root: dict) -> None:
     task = root.get("task") or {}
     held = row["board_token"] is not None and task.get("epoch") == row["board_epoch"]
-    lapsed = task["state"] == "ready" and row["board_token"] is not None
+    if (task.get("state") == "claimed" and held) or chart.settled(row["state"], task["state"]):
+        _labels(tx, row, root)
+
+
+def _kind(tx, row, by: network.BoardActor) -> str:
+    if by.kind != "member":
+        return by.kind
+    opened = tx.execute("SELECT opened_by FROM threads WHERE id = ?", (row["id"],)).fetchone()
+    return "submitter" if network.owner_of(opened["opened_by"]) == network.owner_of(by.identity) else by.kind
+
+
+def follow_board(tx, row, root: dict, offering: bool = True, by: network.BoardActor = network.THE_HUB):
+    task = root.get("task") or {}
+    held = row["board_token"] is not None and task.get("epoch") == row["board_epoch"]
+    lapsed = task["state"] == "ready" and row["board_token"] is not None and by.kind == "hub"
     unknown = task["state"] == "claimed" and not held and row["state"] not in chart.FINAL
     if (lapsed or unknown) and _own_claim(tx, row):
         return task_row(tx, row["id"])
-    event = chart.follow(row["state"], task["state"], held)
+    event = chart.follow(row["state"], task["state"], held, _kind(tx, row, by))
     if event is None:
         _labels(tx, row, root)
         return row
+    if event == chart.NOT_APPLIED:
+        return relocate(tx, row, root, by)
     if row["state"] in chart.RUNNING:
         _recover_record(tx, row)
         row = task_row(tx, row["id"])
@@ -559,15 +709,74 @@ def follow_board(tx, row, root: dict, offer: bool = True):
                                or "waits for Board tasks " + ", ".join(task.get("needs") or []))
     if event in ("BOARD_COMPLETED", "BOARD_FAILED", "BOARD_CANCELED"):
         changes["result"] = task.get("result") or task.get("reason")
-    after = _move(tx, row, event, HUB, root, **changes)
+    after = move(tx, row, event, by.identity or HUB, root, **changes)
+    if after["state"] == chart.SUGGESTED:
+        hold_card(tx, after)
+        _labels(tx, task_row(tx, after["id"]))
+        return task_row(tx, after["id"])
     told = row["controller"] or row["paused_by"]
     if told:
         delivery.notify(tx, thread=row["id"], space=row["space"], to=[told], text=_told(row, after),
                         data=[{"schema": delivery.NOTICE_SCHEMA, "value": {"notice": "claim_ended", "task": row["id"]}}])
     if event == "BOARD_BLOCKED" and row["controller"]:
         _ask_owner(tx, row["id"], row["space"], row["controller"], after["question"])
-    if offer and after["state"] == chart.INITIAL:
-        _offer(tx, after)
+    if offering and after["state"] == chart.INITIAL:
+        offer(tx, after)
+    return after
+
+
+BOARD_VERB = {"ready": "reopened or released", "claimed": "claimed", "blocked": "blocked", "waiting": "blocked",
+              "completed": "completed", "failed": "failed", "canceled": "canceled"}
+
+
+def _mirror(tx, row) -> None:
+    if row["state"] == chart.INITIAL:
+        return
+    hold_card(tx, row, epoch=row["epoch"])
+    if row["state"] == "blocked":
+        delivery.call(tx, "block", row["board_task"], (row["question"] or "waits for a person")[:1000],
+                      epoch=task_row(tx, row["id"])["board_epoch"], token=task_row(tx, row["id"])["board_token"])
+        tx.execute("UPDATE tasks SET board_epoch = NULL, board_token = NULL, board_until_ms = NULL WHERE id = ?",
+                   (row["id"],))
+    elif row["state"] in ("declined", "failed"):
+        kept = task_row(tx, row["id"])
+        delivery.call(tx, "fail", row["board_task"], kept["board_epoch"], kept["board_token"],
+                      (row["result"] or row["state"])[:1000])
+        tx.execute("UPDATE tasks SET board_epoch = NULL, board_token = NULL, board_until_ms = NULL WHERE id = ?",
+                   (row["id"],))
+
+
+def relocate(tx, row, root: dict, by: network.BoardActor):
+    text = (f"{row['title']}\n\nPastor task {row['id']}, moved from card {root['id']} because a Board change there "
+            "was not followed. Its earlier messages and work records are in that thread.")
+    card = delivery.call(tx, "create_task", channel=registry.channel(tx, row["space"]), text=text,
+                         profile=registry.board_profile(tx, HUB),
+                         **delivery.own_post(tx, delivery.derived_id(tx, "t_", "moved", row["id"], root["id"]),
+                                             {"pastor.task": row["id"]}))
+    tx.execute("INSERT INTO moved_cards(card, task, moved_to, moved_ms) VALUES (?, ?, ?, ?)",
+               (root["id"], row["id"], card["id"], now_ms()))
+    tx.execute("UPDATE tasks SET board_task = ?, board_epoch = NULL, board_token = NULL, board_until_ms = NULL "
+               "WHERE id = ?", (card["id"], row["id"]))
+    tx.execute("UPDATE threads SET board_root = ? WHERE id = ?", (card["id"], row["id"]))
+    after = task_row(tx, row["id"])
+    _mirror(tx, after)
+    after = task_row(tx, row["id"])
+    _labels(tx, after)
+    if not root.get("deleted"):
+        delivery.call(tx, "set_labels", root["id"], set={"pastor.board": "not_applied", "pastor.moved_to": card["id"]})
+    who = (f"{network.owner_of(by.identity)}, who cannot read {row['space']}" if by.kind == "member"
+           else "someone outside the network")
+    opened = tx.execute("SELECT opened_by FROM threads WHERE id = ?", (row["id"],)).fetchone()["opened_by"]
+    told = [name for name in dict.fromkeys([row["controller"] or row["paused_by"], opened]) if name and name != HUB]
+    if told:
+        delivery.notify(tx, thread=row["id"], space=row["space"], to=told, urgency="normal",
+                        text=f"Task {row['id']} was {BOARD_VERB[(root.get('task') or {})['state']]} on Board by {who}. "
+                             f"Pastor did not follow it; the task is now on card {card['id']}.",
+                        data=[{"schema": delivery.NOTICE_SCHEMA,
+                               "value": {"notice": "board_not_applied", "task": row["id"], "card": card["id"]}}])
+    append(tx, space=row["space"], type="task.moved", actor=HUB, thread=row["id"],
+           data={"task": row["id"], "from": root["id"], "to": card["id"], "by": by.kind})
+    log_event("task.not_applied", task=row["id"], card=root["id"], moved_to=card["id"], by=by.kind)
     return after
 
 

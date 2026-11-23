@@ -270,7 +270,13 @@ class NetworkTest(unittest.TestCase):
             work["task"], 1, "jesus/a#led", repo=OTHER, note=SECRET)}, work["jesus"])[0], 200)
         self.park_in_ledger(work["root"])
         thread, task, claim = {"thread": work["thread"]}, f"/v1/tasks/{work['task']}", {"claim": "c"}
+        suggested = self.hub.post("/v1/suggestions", {"repo": OTHER, "kind": "task", "title": SECRET},
+                                  self.hub.register("jesus", "jesus/a#elsewhere", space=REPO))[1]["id"]
         self.assertEqual(self.access("jan", [REPO])[0], 200)
+        status, landed = self.hub.post("/v1/suggestions", {"repo": OTHER, "kind": "task", "title": "a suggestion"},
+                                       self.hub.owner_tokens["jan"])
+        self.assertEqual((status, landed["state"]), (200, "suggested"))
+
         parked = {login: self.hub.get("/v1/board/parked", self.hub.owner_tokens[login])[1]["parked"]
                   for login in ("jesus", "jan")}
         self.assertEqual(([p["space"] for p in parked["jesus"]], parked["jan"]), ([OTHER], []))
@@ -322,10 +328,17 @@ class NetworkTest(unittest.TestCase):
             ("GET", "/v1/asks/{id}"): {"agent": ("/v1/asks/q_1", None)},
             ("POST", "/v1/asks/{id}/answer"): {"agent": ("/v1/asks/q_1/answer", {"text": "t"})},
             ("POST", "/v1/asks/{id}/fail"): {"agent": ("/v1/asks/q_1/fail", {"reason": "r"})},
+            ("GET", "/v1/suggestions"): {"owner": (f"/v1/suggestions?repo={OTHER}", None),
+                                         "agent": (f"/v1/suggestions?repo={OTHER}", None)},
+            ("POST", "/v1/suggestions/{id}/accept"): {"owner": (f"/v1/suggestions/{suggested}/accept", {})},
+            ("POST", "/v1/suggestions/{id}/decline"): {"owner": (f"/v1/suggestions/{suggested}/decline",
+                                                                 {"reason": "r"})},
+            ("POST", "/v1/suggestions/{id}/withdraw"): {"agent": (f"/v1/suggestions/{suggested}/withdraw", {})},
         }
         routes = self.hub.server.routes
-        self.assertEqual(sorted(requests), sorted(key for key, route in routes.items() if "agent" in route.roles
-                                                  or ("owner" in route.roles and route.scope != network.SPACE)))
+        self.assertEqual(sorted([*requests, ("POST", "/v1/suggestions")]),
+                         sorted(key for key, route in routes.items() if "agent" in route.roles
+                                or ("owner" in route.roles and route.scope != network.SPACE)))
         tokens = {"owner": self.hub.owner_tokens["jan"], "agent": jan_agent}
         for key, calls in requests.items():
             for role, (path, body) in calls.items():

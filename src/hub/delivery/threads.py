@@ -55,6 +55,17 @@ def call(tx, method: str, *args, **kwargs):
         raise board_error(exc) from None
 
 
+def own_principal(tx) -> str:
+    database = tx.database
+    if database.board_principal is None:
+        database.board_principal = call(tx, "me")["principal"]
+    return database.board_principal
+
+
+def board_actor(tx, space: str, by: Optional[dict]) -> "network.BoardActor":
+    return network.board_actor(tx, space, by, own_principal(tx))
+
+
 def digest(tx, text: str) -> bytes:
     secret = bytes.fromhex(tx.execute("SELECT secret FROM hub_secret").fetchone()["secret"])
     return hmac.new(secret, text.encode(), hashlib.sha256).digest()
@@ -176,7 +187,7 @@ def open_thread(tx, *, space: str, app: str, topic: str, opened_by: str, parties
 
 
 def index_thread(tx, *, space: str, app: str, topic: str, opened_by: str, board_root: str, id: str,
-                 members: Sequence[dict] = ()) -> Thread:
+                 members: Sequence[dict] = (), announce: bool = True) -> Thread:
     thread: Thread = {"id": id, "space": space, "app": app, "topic": topic,
                       "participants": list(members), "decision": None, "board_root": board_root,
                       "created_ms": now_ms()}
@@ -185,7 +196,8 @@ def index_thread(tx, *, space: str, app: str, topic: str, opened_by: str, board_
                (thread["id"], space, app, topic, opened_by, thread["created_ms"], board_root))
     tx.executemany("INSERT INTO participants(thread, agent, role, joined_ms) VALUES (?, ?, ?, ?)",
                    [(thread["id"], m["agent"], m["role"], thread["created_ms"]) for m in thread["participants"]])
-    append(tx, space=space, type="thread.opened", actor=opened_by, data=thread, thread=thread["id"])
+    if announce:
+        append(tx, space=space, type="thread.opened", actor=opened_by, data=thread, thread=thread["id"])
     return thread
 
 

@@ -54,6 +54,7 @@ class Session:
     tool_ms: int = 0
     trouble_ms: int = 0
     limited: bool = False
+    announced: bool = True
 
     def saved(self) -> dict:
         return {"key": self.key, "agent": self.agent, "harness": self.harness, "session_id": self.session_id,
