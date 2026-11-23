@@ -5,9 +5,9 @@ const labels = {
 };
 export const state = (v) => labels[v.q];
 const steps = {
-  SessionMoves: null, DaemonFlips: null, AskerReadsTheAnswer: null, AskerIsRemoved: () => "the asker is removed with the answer unread",
+  SessionMoves: null, SessionChangesFolder: () => "the working session moves to another folder", RegisteredFolderChanges: () => "the registered folder comes to hold another repository", DaemonFlips: null, AskerReadsTheAnswer: null, AskerIsRemoved: () => "the asker is removed with the answer unread",
   HubRefuses: () => "an owner cannot read the repository the fork reads", HubHandsItToTheDaemon: () => "the hub hands it over",
-  DaemonStartsAnAnswer: () => "the daemon starts an answer", AnswerPosted: () => "the answer is posted",
+  DaemonStartsAnAnswer: (f, t) => t.q === "expired" ? "its registered folder no longer holds the repository" : "the daemon starts an answer", AnswerPosted: () => "the answer is posted",
   DeadlinePasses: (f) => f.q === "fork answering" ? "the fork fails or the deadline passes" : "the deadline passes", Done: null,
 };
 export const step = (a, f, t) => { const s = steps[a.replace(/\(.*$/, "")]; return typeof s === "function" ? s(f, t) : s; };

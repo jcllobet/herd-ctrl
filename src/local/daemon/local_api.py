@@ -27,8 +27,7 @@ def _listed(value) -> List[str]:
 
 
 def send(d, s: Session, args: dict) -> Result:
-    if s.space is None:
-        s.space = d.hub.space_for(s)
+    d.hub.place(s)
     envelope = {"id": new_id(), "space": s.space, "from": s.agent, "to": parse_recipients(args["to"]),
                 "act": args.get("act") or ("answer" if args.get("in_reply_to") else "say"),
                 "text": redact(args["text"]), "urgency": args.get("urgency") or "interrupt"}
@@ -121,7 +120,7 @@ def decide(d, s: Session, args: dict) -> Result:
 
 
 def ask(d, s: Session, args: dict) -> Result:
-    return _hub(d, s, "/v1/ask", {"id": new_id(), **args, "question": redact(args["question"])})
+    return _hub(d, s, "/v1/ask", {**args, "question": redact(args["question"])})
 
 
 def status(d, s: Session, args: dict) -> Result:

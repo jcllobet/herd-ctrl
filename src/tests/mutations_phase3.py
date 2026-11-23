@@ -162,7 +162,7 @@ cases = [
  ("a high-entropy token assignment is no longer a secret", MODEL, "ENTROPY_BITS = 4.0", "ENTROPY_BITS = 9.0", HOSTILE),
  ("a Slack webhook is not a secret", MODEL, "    (re.compile(r\"(?i)hooks\\.slack\\.com/services/", "    (re.compile(r\"(?i)nohooks\\.slack\\.com/services/",
   HOSTILE),
- ("a .netrc is shared when it holds nothing secret-shaped", MODEL, "\"credentials*\", \".netrc\", ", "\"credentials*\", ", HOSTILE),
+ ("a .netrc is shared when it holds nothing secret-shaped", MODEL, "\"credentials*\", \".netrc\",", "\"credentials*\",", HOSTILE),
  ("edits in a new nested repository are dropped silently", SNAPSHOT,
   "                    if path not in theirs:\n                        withheld[name] = \"nested_repo\"\n", "", HOSTILE),
  ("worktree reads run with the person's git settings", SNAPSHOT,

@@ -1,6 +1,6 @@
 # Ask
 
-TLC reached 512 states, more than the chart budget of 500, so the chart draws only the bug paths: 4 states and 3 arrows.
+TLC reached 2,272 states, more than the chart budget of 500, so the chart draws only the bug paths: 4 states and 3 arrows.
 
 ## NoAnswerWithoutRepoAccess breaks
 The shortest path has 3 steps:

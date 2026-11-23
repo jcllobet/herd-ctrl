@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import subprocess
 import threading
 import urllib.request
@@ -8,6 +9,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 from urllib.error import HTTPError, URLError
 
 from local.daemon.model import Session, normalize_remote
+from local.daemon.snapshot import toplevel
 from local.daemon.state import State
 from contract.platform import log_event, now_ms
 
@@ -89,18 +91,20 @@ class Hub:
         self.parked = 0
         self.stop = threading.Event()
 
-    def space_for(self, s: Session) -> str:
+    def space_at(self, folder: str) -> str:
         if self.fixed_space:
             return self.fixed_space
-        found = space_of(s.cwd)
-        if found:
-            return found
-        return "local/" + (s.cwd.rstrip("/").rsplit("/", 1)[-1] or "unknown")
+        return space_of(folder) or "local/" + (folder.rstrip("/").rsplit("/", 1)[-1] or "unknown")
+
+    def place(self, s: Session) -> None:
+        if s.space is None:
+            top = toplevel(s.cwd) if s.cwd else None
+            s.root = os.path.realpath(top) if top else None
+            s.space = self.space_at(s.root or s.cwd)
 
     def token_for(self, s: Session) -> str:
         with self._register_lock:
-            if s.space is None:
-                s.space = self.space_for(s)
+            self.place(s)
             if s.token and s.registered_space == s.space:
                 return s.token
             status, body = call(self.url, "/v1/agents/register", s.card(), self._owner_token)

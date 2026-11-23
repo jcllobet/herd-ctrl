@@ -30,6 +30,9 @@ run ask Ask-fork.cfg view-ask.mjs out-fork pass
 run ask Ask-session.cfg view-ask.mjs out-session NeverIntoTheWorkingTurn
 run ask Ask-named.cfg view-ask.mjs out-named NoAnswerWithoutRepoAccess
 run ask Ask-asagent.cfg view-ask.mjs out-asagent NeverIntoTheWorkingTurn
+run ask Ask-current.cfg view-ask.mjs out-current NoAnswerWithoutRepoAccess
+run ask Ask-unchecked.cfg view-ask.mjs out-unchecked NoAnswerWithoutRepoAccess
+run ask Ask-nested.cfg view-ask.mjs out-nested NoAnswerWithoutRepoAccess
 run wake Wake-safe.cfg view-wake.mjs out-safe pass
 run wake Wake-nodedupe.cfg view-wake.mjs out-nodedupe AtMostOneClaim
 run network Network-delivery.cfg view-network.mjs out-delivery pass

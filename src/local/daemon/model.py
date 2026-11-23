@@ -47,6 +47,7 @@ class Session:
     seen_ms: int = 0
     ppids: Set[int] = field(default_factory=set)
     space: Optional[str] = None
+    root: Optional[str] = None
     registered_space: Optional[str] = None
     token: Optional[str] = None
     claims: Dict[str, dict] = field(default_factory=dict)
@@ -57,7 +58,7 @@ class Session:
     def saved(self) -> dict:
         return {"key": self.key, "agent": self.agent, "harness": self.harness, "session_id": self.session_id,
                 "cwd": self.cwd, "transcript": self.transcript, "activity": self.activity, "seen_ms": self.seen_ms,
-                "ppids": sorted(self.ppids), "space": self.space}
+                "ppids": sorted(self.ppids), "space": self.space, "root": self.root}
 
     @property
     def presence(self) -> str:
@@ -163,7 +164,8 @@ SECRETS = [
 ]
 
 
-NEVER_SHARE = (".env*", "*.pem", "*.key", "id_*", "credentials*", ".netrc", ".npmrc", ".pypirc")
+NEVER_SHARE = (".env*", "*.pem", "*.key", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "credentials*", ".netrc",
+               ".npmrc", ".pypirc")
 ASSIGNMENT = re.compile(r"\b(\w++)['\"]?\s*+[:=]\s*+['\"]?([A-Za-z0-9+/_.~=-]{20,})")
 SECRET_NAME = re.compile(r"(?i)key|token|secret|passw(?:or)?d|pwd|credential")
 ENTROPY_BITS = 4.0

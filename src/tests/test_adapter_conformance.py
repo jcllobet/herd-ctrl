@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -30,7 +31,7 @@ class ClaudeCodeDriver:
         with open(os.path.join(FIXTURES, "claude_code.json")) as file:
             self.fixtures = json.load(file)
         self.project = os.path.join(folder, "project")
-        os.makedirs(self.project)
+        subprocess.run(["git", "init", "-q", self.project], check=True)
         self.session_id = self.fixtures["payloads"]["session_start"]["session_id"]
         self.agent = agent_id("jan", "claude-code", self.session_id)
         self.log = os.path.join(folder, "claude.log")

@@ -30,7 +30,6 @@
   },
   "additionalProperties": false,
   "required": [
-    "id",
     "to",
     "question"
   ]

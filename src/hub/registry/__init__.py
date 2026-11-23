@@ -92,6 +92,13 @@ def register_agent(tx, card: dict, role: str, token: Optional[str] = None) -> st
     return token
 
 
+def add_identity(tx, card: dict) -> None:
+    now = now_ms()
+    tx.execute("INSERT INTO agents(id, owner, space, role, card, token_hash, created_ms, updated_ms) "
+               "VALUES (?, ?, NULL, 'owner', ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+               (card["agent"], card["owner"], json.dumps(card, ensure_ascii=False), "none:" + card["agent"], now, now))
+
+
 def profile_name(identity: str) -> str:
     if identity == "hub":
         return "pastor"

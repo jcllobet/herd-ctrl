@@ -1,5 +1,5 @@
 import json
-from typing import Optional
+from typing import Optional, Tuple
 
 from contract.platform import PastorError, log_event, now_ms
 from hub import delivery, network, registry
@@ -65,27 +65,22 @@ def _expire(tx, row, reason: str, actor: str = network.HUB) -> dict:
 
 def _fork_of(tx, agent: str) -> str:
     fork = f"{agent} (fork)"
-    if tx.execute("SELECT 1 FROM agents WHERE id = ?", (fork,)).fetchone() is None:
-        registry.register_agent(tx, {"agent": fork, "owner": network.owner_of(agent), "name": fork}, "owner")
+    registry.add_identity(tx, {"agent": fork, "owner": network.owner_of(agent), "name": fork})
     return fork
 
 
-def _answering(tx, to: str, repo: Optional[str]) -> str:
-    if "/" in to:
-        space = registry.agent_space(tx, to)
-        if space is None:
-            raise registry.no_agent(to)
-        if repo not in (None, space):
-            raise PastorError("not_found", f"{to} works in {space}, not {repo}",
-                              f"Leave out repo to ask about {space}, or ask a person about {repo}.")
-        return to
-    row = tx.execute("SELECT id FROM agents WHERE owner = ? AND role = 'agent' AND revoked_ms IS NULL "
-                     "AND json_extract(card, '$.kind') = 'local_harness' AND space = coalesce(?, space) "
-                     "ORDER BY coalesce(seen_ms, 0) DESC, id LIMIT 1", (to, repo)).fetchone()
-    if row is None:
-        raise PastorError("not_found", f"{to} has no agent{f' in {repo}' if repo else ''} to ask",
-                          "Ask about a repository where they have an agent, or message them.")
-    return row["id"]
+def _answering(tx, asker: str, to: str, repo: Optional[str]) -> Tuple[str, str]:
+    person = "/" not in to
+    rows = tx.execute(f"SELECT id, space FROM agents WHERE {'owner' if person else 'id'} = ? AND role IN (?, ?) "
+                      "AND revoked_ms IS NULL AND space = coalesce(?, space) "
+                      + ("AND role = 'agent' AND json_extract(card, '$.kind') = 'local_harness' " if person else "")
+                      + "ORDER BY coalesce(seen_ms, 0) DESC, id", (to, *registry.AGENT_ROLES, repo)).fetchall()
+    for row in rows:
+        if network.refusal(tx, row["space"], [asker]) is None:
+            return row["id"], row["space"]
+    where = f" you can ask{f' in {repo}' if repo else ''}"
+    raise PastorError("not_found", f"{to} has no agent{where}" if person else f"no agent {to}{where}",
+                      "Ask about a repository you can read where they have a session, or message them.")
 
 
 def _refusal(tx, space: str, asker: str, asked: str) -> Optional[str]:
@@ -106,14 +101,18 @@ def _insert(tx, id: str, space: str, asker: str, asked: str, deadline: int, stat
 
 
 def ask(tx, caller, body: dict) -> dict:
-    id = threads.derived_id(tx, "q_", caller.agent, body["id"])
+    id = threads.derived_id(tx, "q_", caller.agent, body.get("id") or json.dumps([body["to"], body.get("repo"),
+                                                                                   body["question"]]))
     earlier = _row(tx, id)
+    while earlier is not None and not body.get("id") and earlier["state"] in chart.FINAL:
+        id = threads.derived_id(tx, "q_", caller.agent, id)
+        earlier = _row(tx, id)
     if earlier is not None:
         return view(earlier)
-    asked = _answering(tx, body["to"], registry.normalize_space(body["repo"]) if body.get("repo") else None)
+    asked, space = _answering(tx, caller.agent, body["to"],
+                              registry.normalize_space(body["repo"]) if body.get("repo") else None)
     if asked == caller.agent:
         raise PastorError("invalid_input", "$.to: names the asking agent itself", "Ask another agent or person.")
-    space = registry.agent_space(tx, asked)
     deadline = now_ms() + min(body.get("deadline_s") or DEFAULT_DEADLINE_S, MAX_DEADLINE_S) * 1000
     reason = _refusal(tx, space, caller.agent, asked)
     if reason:
@@ -164,9 +163,6 @@ def answer(tx, caller, ask: str, text: str) -> dict:
     if row["state"] != "answering":
         raise PastorError("invalid_state", f"question {ask} is {row['state']}, not answering",
                           "Claim its wake first; an answer is posted once.")
-    reason = network.refusal(tx, row["space"], [row["asker"], row["asked"]])
-    if reason:
-        return _expire(tx, row, f"not answered: {reason}", caller.agent)
     message = delivery.compose(tx, id=threads.derived_id(tx, "m_", ask, "answer"), space=row["space"],
                                thread=row["thread"], sender=_fork_of(tx, row["asked"]),
                                to=[{"kind": "agent", "id": row["asker"]}],
@@ -192,11 +188,21 @@ def expire_due(tx, now: int) -> None:
 
 def _show(tx, caller, ask: str) -> dict:
     row = _mine(tx, caller, ask, "asker", "asked")
-    reason = network.refusal(tx, row["space"], [row["asker"], row["asked"]])
+    reason = network.refusal(tx, row["space"], [caller.agent])
     if reason:
         raise PastorError("forbidden", f"question {ask} is closed to you: {reason}", "Ask an owner to fix access.")
     found = tx.execute("SELECT body FROM messages WHERE id = ?", (row["question"],)).fetchone() if row["question"] else None
     return {**view(row), "text": json.loads(found["body"])["text"] if found else None}
+
+
+def _access_lost(tx, login: str) -> None:
+    for row in tx.execute(f"SELECT {COLUMNS} FROM asks WHERE state IN ({', '.join('?' * len(OPEN))})", OPEN).fetchall():
+        reason = network.refusal(tx, row["space"], [row["asker"], row["asked"]])
+        if reason and login in (network.owner_of(row["asker"]), network.owner_of(row["asked"])):
+            _expire(tx, row, f"not answered: {reason}")
+
+
+network.on_access_lost(_access_lost)
 
 
 def _ask_route(ctx, body: dict) -> dict:

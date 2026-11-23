@@ -71,7 +71,7 @@ def _send(ctx, routes, args: dict) -> Any:
 
 
 def _ask(ctx, routes, args: dict) -> Any:
-    return _route(ctx, routes, "/v1/ask", {"id": new_id(), **args})
+    return _route(ctx, routes, "/v1/ask", args)
 
 
 def _inbox(ctx, routes, args: dict) -> Any:

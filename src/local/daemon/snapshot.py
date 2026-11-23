@@ -287,6 +287,14 @@ def _key(top: int, path: str) -> Optional[tuple]:
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
 
 
+def _holds(path: str, text: str) -> bool:
+    try:
+        with open(path, encoding="utf-8") as file:
+            return file.read() == text
+    except OSError:
+        return False
+
+
 def _ignored(path: str, ignored: Set[str]) -> bool:
     parts = path.split("/")
     return path in ignored or any("/".join(parts[:i]) + "/" in ignored for i in range(1, len(parts)))
@@ -364,8 +372,9 @@ class Store:
             _run(os.path.dirname(self.dir), "init", "-q", "--bare", "--template=", "--", self.dir)
         alternates = os.path.join(self.dir, "objects", "info", "alternates")
         os.makedirs(os.path.dirname(alternates), exist_ok=True)
-        with open(alternates, "w", encoding="utf-8") as out:
-            out.write(checkout.objects + "\n")
+        if not _holds(alternates, checkout.objects + "\n"):
+            with open(alternates, "w", encoding="utf-8") as out:
+                out.write(checkout.objects + "\n")
 
     def git(self, *args: str, network: bool = False, **kwargs) -> subprocess.CompletedProcess:
         return _run(self.dir, "--git-dir=" + self.dir, *args, env=kwargs.pop("env", None) or _env(network), **kwargs)

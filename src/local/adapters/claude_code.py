@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import select
 import shutil
 import signal
@@ -10,7 +11,7 @@ import time
 from typing import Iterator, List, Optional
 
 from contract.platform import log_event, read_regular, reset_at
-from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, ForkFailed, Identity, NeverRead, Signal,
+from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, Boundary, ForkFailed, Identity, Signal,
                             Turn, identify, inject, wake)
 
 HARNESS = "claude-code"
@@ -24,7 +25,8 @@ TRANSCRIPT_TAIL = 256 * 1024
 RESUME_S = 2 * 60 * 60
 FORK_TOOLS = "Read,Grep,Glob"
 FORK_TURNS = 8
-FORK_SETTINGS = json.dumps({"disableAllHooks": True})
+FORK_GRACE_S = 5
+UNSAFE = re.compile(r"[^A-Za-z0-9/._-]+")
 FORK_ENV = ("HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
             "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
             "NODE_EXTRA_CA_CERTS")
@@ -101,12 +103,18 @@ def _events(proc: subprocess.Popen, deadline: float) -> Iterator[dict]:
             if isinstance(event, dict):
                 yield event
     finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        proc.wait()
-        proc.stdout.close()
+        _end(proc)
+
+
+def _end(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    proc.wait()
+    for pipe in (proc.stdin, proc.stdout):
+        if pipe:
+            pipe.close()
 
 
 def _lines(proc: subprocess.Popen, deadline: float) -> Iterator[bytes]:
@@ -126,13 +134,23 @@ def intent(*_args, **_kwargs):
     raise NotImplementedError("intent lands in phase 5; the edit guard in local/guard answers PreToolUse until then")
 
 
-def fork_argv(session_id: str, never: NeverRead) -> List[str]:
+def _config_dir() -> str:
+    return os.path.realpath(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
+
+
+def fork_settings(boundary: Boundary) -> str:
+    deny = [f"Read(**/{name})" for name in boundary.names]
+    for path in (*boundary.paths, _config_dir()):
+        pattern = UNSAFE.sub("*", path)
+        deny += [f"Read(/{pattern})", f"Read(/{pattern}/**)"]
+    return json.dumps({"disableAllHooks": True, "permissions": {"deny": deny}})
+
+
+def fork_argv(session_id: str, boundary: Boundary) -> List[str]:
     model = os.environ.get("PASTOR_FORK_MODEL")
     return [binary(), "-p", "--resume", session_id, "--fork-session", "--no-session-persistence",
-            "--tools", FORK_TOOLS, "--disallowedTools", *[f"Read(**/{name})" for name in never.names],
-            *[f"Read(/{folder}/**)" for folder in never.folders],
-            "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "",
-            "--settings", FORK_SETTINGS, "--max-turns", str(FORK_TURNS), "--output-format", "json",
+            "--tools", FORK_TOOLS, "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "",
+            "--settings", fork_settings(boundary), "--max-turns", str(FORK_TURNS), "--output-format", "json",
             *(["--model", model] if model else [])]
 
 
@@ -140,13 +158,18 @@ def fork_env() -> dict:
     return {name: value for name, value in os.environ.items() if name in FORK_ENV or name.startswith(FORK_ENV_PREFIX)}
 
 
-def fork_ask(identity: Identity, prompt: str, timeout_s: float, never: NeverRead) -> str:
+def fork_ask(identity: Identity, prompt: str, timeout_s: float, boundary: Boundary) -> str:
     limit = math.ceil(timeout_s)
-    argv = [sys.executable, "-I", "-S", "-c", ALARM, str(limit), *fork_argv(identity.session_id, never)]
-    proc = subprocess.Popen(argv, cwd=identity.cwd, env=fork_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, text=True)
-    out, _ = proc.communicate(prompt)
-    if proc.returncode == -signal.SIGALRM:
+    argv = [sys.executable, "-I", "-S", "-c", ALARM, str(limit), *fork_argv(identity.session_id, boundary)]
+    proc = subprocess.Popen(argv, cwd=boundary.root, env=fork_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    try:
+        out, _ = proc.communicate(prompt, timeout=limit + FORK_GRACE_S)
+    except subprocess.TimeoutExpired:
+        out = None
+    finally:
+        _end(proc)
+    if out is None or proc.returncode == -signal.SIGALRM:
         raise ForkFailed(f"the fork ran past its {limit} s limit")
     try:
         result = json.loads(out)

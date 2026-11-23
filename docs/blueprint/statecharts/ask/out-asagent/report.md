@@ -1,8 +1,6 @@
 # Ask
 
-TLC reached 368 states and 1272 steps. The chart draws 6 states and 8 arrows.
-The chart does not draw 31 steps that stay in one chart state.
-The view hides 992 steps, so the chart does not draw them.
+TLC reached 1,536 states, more than the chart budget of 500, so the chart draws only the bug paths: 4 states and 4 arrows.
 
 ## NeverIntoTheWorkingTurn breaks
 The shortest path has 4 steps:

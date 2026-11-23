@@ -25,9 +25,10 @@ class ForkFailed(Exception):
     pass
 
 
-class NeverRead(NamedTuple):
+class Boundary(NamedTuple):
+    root: str
     names: Tuple[str, ...]
-    folders: Tuple[str, ...]
+    paths: Tuple[str, ...]
 
 
 class Signal(NamedTuple):

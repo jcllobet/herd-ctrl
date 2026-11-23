@@ -65,7 +65,7 @@ class State:
                     session_id=item.get("session_id", ""), cwd=item.get("cwd", ""), transcript=item.get("transcript", ""),
                     offset=_size(item.get("transcript", "")), activity=item.get("activity", "offline"),
                     seen_ms=item.get("seen_ms", 0), ppids=set(item.get("ppids", [])), space=item.get("space"),
-                    claims=self.claims.setdefault(item["agent"], {}))
+                    root=item.get("root"), claims=self.claims.setdefault(item["agent"], {}))
         self._ahead: Dict[str, str] = {}
         self.inbox: Dict[str, Entry] = {}
         for item in self.store.load("inbox.json", []):

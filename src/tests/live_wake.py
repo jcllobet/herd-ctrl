@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import List, Optional
+from typing import List, Optional, Sequence
 from urllib.parse import quote
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -106,10 +106,11 @@ class StubHandler(BaseHTTPRequestHandler):
 
 
 class Session:
-    def __init__(self, folder: str, label: str, cwd: str, env: Optional[dict] = None):
+    def __init__(self, folder: str, label: str, cwd: str, env: Optional[dict] = None, extra: Sequence[str] = ()):
         argv = [CLAUDE, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--setting-sources", "project,local", "--model", "haiku", "--permission-mode", "acceptEdits",
-                "--allowedTools", "Bash,Read,Edit,Write,mcp__pastor"]
+                "--allowedTools", "Bash,Read,Edit,Write,mcp__pastor", *extra]
+        self.label = label
         self.log = open(os.path.join(folder, f"claude-{label}.jsonl"), "w")
         self.proc = subprocess.Popen(argv, cwd=cwd, env=env or dict(os.environ), stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=open(os.path.join(folder, f"claude-{label}.err"), "w"),

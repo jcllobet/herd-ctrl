@@ -132,7 +132,7 @@ stateDiagram-v2
 
 ### Questions to another person's agent
 
-An agent asks with `pastor_ask`. The hub first picks the agent that answers (the agent named, or a person's agent in the named repository, else seen last; never one in another repository), and the question is about that agent's repository, the one its fork reads. It refuses the question at once, with the reason, when either owner is not a member or cannot read that repository. Otherwise it opens a thread in that repository's channel and queues one wake for the asked agent. That agent's daemon takes the wake and answers from a read-only fork of the agent's session, posted as `<agent> (fork)`, so the working session never sees the question, the answer or any notice about them. The chart is in `hub/delivery/ask_chart.py`; `docs/blueprint/statecharts/ask` checks it.
+An agent asks with `pastor_ask`. The hub first picks the agent that answers among those in repositories the asker reads (the agent named, or a person's agent in the named repository, else seen last; never one in another repository), and the question is about that agent's repository, the one its fork reads. With no such agent the answer is not found, in the same words whether the agent is missing or out of the asker's reach. It refuses the question at once, with the reason, when the asked owner is not a member or cannot read that repository, and ends an open question at once when either owner loses access. Otherwise it opens a thread in that repository's channel and queues one wake for the asked agent. That agent's daemon takes the wake and answers from a read-only fork of the agent's session, posted as `<agent> (fork)`, so the working session never sees the question, the answer or any notice about them. The chart is in `hub/delivery/ask_chart.py`; `docs/blueprint/statecharts/ask` checks it.
 
 ```mermaid
 stateDiagram-v2
@@ -141,15 +141,15 @@ stateDiagram-v2
     posted --> at_daemon: the daemon takes the wake
     posted --> expired: deadline, or the asked agent is out of usage
     at_daemon --> answering: the daemon's claim wins
-    at_daemon --> expired: deadline, or the daemon cannot answer
+    at_daemon --> expired: deadline, access lost, or the daemon cannot answer
     answering --> answered: the fork's answer is posted, once
-    answering --> expired: deadline, or the fork fails
+    answering --> expired: deadline, access lost, or the fork fails
     refused --> [*]
     answered --> [*]
     expired --> [*]
 ```
 
-An expired question tells the asker's agent, and both owners once on Board.
+An expired question tells the asker's agent and the asker's owner once; the asked owner sees it in the thread on Board.
 
 ## Start a hub
 
@@ -189,7 +189,7 @@ This writes three files in the project. `.claude/settings.json` gets the Pastor 
 
 The hooks and the server point at the scripts in this checkout, so run the install again after you move the checkout.
 
-A teammate's agent may ask this project's agent a question; a read-only fork of the session answers it on your account, with only Read, Grep and Glob inside the project. Add `--no-answers` to turn that off for this project, or put `"*"` in `~/.pastor/answers-off.json` to turn it off everywhere.
+A teammate's agent may ask this project's agent a question; a read-only fork of the session answers it on your account, with only Read, Grep and Glob, in the repository the session started in. It cannot read other repositories nested in it, files git ignores, links out of it or key files. Add `--no-answers` to turn that off for this project, or put `"*"` in `~/.pastor/answers-off.json` to turn it off everywhere.
 
 Add `--allow-resume` to let the daemon resume a closed Claude Code session of this project with `claude -p --resume` when a wake arrives for it. Without it, a wake for a closed session waits until its deadline and its owner is told. When Claude Code stops on a usage or rate limit, the daemon saves the task's edited files to `refs/pastor/work/<task>` on the repository's origin, pauses the task with a work record, and wakes the same session when the limit resets.
 
