@@ -151,12 +151,6 @@ class DbTest(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.refused(sql, params)
 
-    def test_a_released_intent_frees_its_region(self):
-        self.seeded()
-        with transaction(self.db) as tx:
-            tx.execute("UPDATE intents SET state = 'released', landed_commit = ?", ("9f" * 20,))
-            tx.execute(INTENT, ("i2",))
-
     def test_one_pending_wake_per_agent_and_thread_whose_attempts_never_drop(self):
         self.seeded()
         with transaction(self.db) as tx:

@@ -69,6 +69,11 @@ class ReleaseOnMainTest(MainlineCase):
                                             self.caller("s-a"))
         self.assertEqual(status, 409, refused)
         self.assertIn(f"{PAYMENTS}#refund", refused["message"])
+        git(self.repo, "stash", "-q")
+        status, refused = self.daemon.local("pastor_task", {"action": "complete", "task": task, "text": "done"},
+                                            self.caller("s-a"))
+        self.assertEqual(status, 409, refused)
+        git(self.repo, "stash", "pop", "-q")
         git(self.repo, "commit", "-q", "-am", "refund is never positive")
         git(self.repo, "push", "-q", "origin", "HEAD:main")
         self.duties(self.daemon)
@@ -126,9 +131,28 @@ class PrePushTest(MainlineCase):
         self.assertEqual(self.daemon.local("pastor_task", {"action": "pause", "task": task}, self.caller("s-a"))[0], 200)
         watch_tick(self.hub.db, now_ms() + 1500)
         self.assertEqual(self.jan.local("pastor_task", {"action": "claim", "task": task}, self.caller("s-j"))[0], 200)
+        moved = f"task {task} moved to {agent_id('jan', 'claude-code', 's-j')}"
+        self.assertIn(moved, self.tool(self.daemon, "s-a", self.repo, edit("    return -amount\n", "    return 0\n",
+                                                                          os.path.join(self.repo, PAYMENTS))))
+        self.daemon.daemon.work.ask(lambda: None)
+        status, fresh = self.daemon.local("pastor_task", {"action": "create", "text": "Another task"}, self.caller("s-a"))
+        self.assertEqual(self.daemon.local("pastor_task", {"action": "claim", "task": fresh["id"]},
+                                           self.caller("s-a"))[0], 200)
         former = self.push(self.repo, ("    return -amount\n", "    return 0 - amount\n"))
         self.assertNotEqual(former.returncode, 0)
-        self.assertIn(f"task {task} moved to {agent_id('jan', 'claude-code', 's-j')}", former.stderr)
+        self.assertIn(moved, former.stderr)
+        git(self.repo, "reset", "-q", "--hard", "origin/main")
+        for n in range(3):
+            with open(os.path.join(self.repo, "README.md"), "a") as out:
+                out.write(f"step {n}\n")
+            git(self.repo, "commit", "-q", "-am", f"step {n}")
+        with mock.patch("local.daemon.seams.PUSH_COMMITS", 2):
+            many = subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=self.repo, capture_output=True, text=True)
+        self.assertIn("more than 2 commits", many.stderr)
+        status, done = self.jan.local("pastor_task", {"action": "complete", "task": task, "text": "done"},
+                                      self.caller("s-j"))
+        self.assertEqual(status, 200, done)
+        self.assertEqual(self.push(self.repo, ("    return -amount\n", "    return 0 - amount\n")).returncode, 0)
 
 
 if __name__ == "__main__":

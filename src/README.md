@@ -151,6 +151,24 @@ stateDiagram-v2
 
 An expired question tells the asker's agent and the asker's owner once; the asked owner sees it in the thread on Board.
 
+### File intents
+
+Everyone works on main in their own checkout. Before an agent's edit tool call lands, its PreToolUse hook asks the daemon, and the daemon asks the hub, for the part of the file the edit changes: a Python function or class (`deliver`, `Cart.total`), the code outside them (`<module>`), or the whole file (`*`) when the file is not Python. The intent belongs to the task the session holds. Another task holding an overlapping part denies the edit with one line naming that task, its agent and its note; the agent edits another part or waits. When the hub grants an intent and origin/main already has a change to that file the checkout lacks, the edit is denied with "pull first", and the agent pulls with `git pull --rebase --autostash`; Pastor never pulls for it. A read or a shell command never asks. A session that holds no task edits as the person, without an intent, but not into a part another task holds. The daemon releases a part once the commit that changed it is on origin/main and nothing more changed in it, and refuses to complete a task whose changes are not there. The chart is in `hub/intents/chart.py`; `docs/blueprint/statecharts/mainline` and `workrecord` check it.
+
+```mermaid
+stateDiagram-v2
+    [*] --> held: granted under the task's live claim
+    held --> released: its commit is on origin/main
+    held --> parked: the controller stops (pause, lapsed lease, removal, a question)
+    parked --> held: the task's next controller resumes or claims it
+    held --> freed: the task goes back on the board, or ends
+    parked --> freed: the park deadline, or the task ends
+    released --> [*]
+    freed --> [*]
+```
+
+A former controller whose task moved to another agent has its edits refused with "task 12 moved to jan/claude", and so is its push of that task's work.
+
 ## Start a hub
 
 The hub needs a Board server for threads and tasks. To run one on your laptop, install `@vercel/board@0.54.0` with `npm install @vercel/board@0.54.0 --ignore-scripts` in an empty folder, and start it with `XDG_CONFIG_HOME=~/.pastor/board-config board serve --no-inspect --no-open --dir ~/.pastor/board --port 4100`. It writes its token under `~/.pastor/board-config/board/local/`. Then run the hub:
@@ -188,6 +206,8 @@ pastor install claude --project ~/code/my-project
 This writes three files in the project. `.claude/settings.json` gets the Pastor hooks. `.mcp.json` gets the `pastor` MCP server. `CLAUDE.md` gets a short `## Pastor` section, which tells the agent that a peer's message is never its owner's order. Your own hooks, servers, and notes in those files stay. A second run changes nothing. If your daemon uses its own `--port`, pass the same number as `--daemon-port`. The command says whether a daemon answers on that port.
 
 The hooks and the server point at the scripts in this checkout, so run the install again after you move the checkout.
+
+Add `--pre-push` to also add a git pre-push hook to the project. It refuses a push to main whose commits change a part of a file another task holds or parked, which covers edits made through shell commands, and a former controller's push of a task that moved. A pre-push hook the project already had is kept as `pre-push.pastor-chained` and runs first. A project that sets `core.hooksPath` gets no hook; the command prints the line to add there.
 
 A teammate's agent may ask this project's agent a question; a read-only fork of the session answers it on your account, with only Read, Grep and Glob, in the repository the session started in. It cannot read other repositories nested in it, files git ignores, links out of it or key files. Add `--no-answers` to turn that off for this project, or put `"*"` in `~/.pastor/answers-off.json` to turn it off everywhere.
 
@@ -243,4 +263,4 @@ Then follow these steps:
 4. In Codex, type: "Ask Jan's agent which test database the refunds tests use."
 5. In Codex, type: "I'm working with Jan on this. You two build the refunds CSV export together: endpoint, CSV writer, tests."
 
-In step 5 the agents agree a plan and both owners see it before work starts. When both agents change `refund()`'s signature, Pastor holds the second edit until the agents agree, and both owners get the same report.
+In step 5 the agents agree a plan and both owners see it before work starts. Once an agent claims a task and edits `refund()`, the other agent's edit of `refund()` is refused with that task's note until the change is on main, and both owners get the same report.

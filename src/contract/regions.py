@@ -1,10 +1,9 @@
 import posixpath
-import re
 
 WHOLE_FILE = "*"
 MODULE = "<module>"
-SYMBOL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 MAX_REGION = 200
+MAX_REGIONS = 50
 MAX_FILE = 1000
 
 
@@ -15,7 +14,9 @@ def overlaps(a: str, b: str) -> bool:
 
 
 def is_region(region: str) -> bool:
-    return region in (WHOLE_FILE, MODULE) or (len(region) <= MAX_REGION and bool(SYMBOL.match(region)))
+    if region in (WHOLE_FILE, MODULE):
+        return True
+    return len(region) <= MAX_REGION and all(part.isidentifier() for part in region.split("."))
 
 
 def is_file(path: str) -> bool:

@@ -87,10 +87,14 @@ def _task(tx, caller, task: str, claim: str):
     return row
 
 
+def _holder(row) -> dict:
+    return {"task": row["task"], "agent": row["holder"], "note": row["note"], "file": row["file"],
+            "region": row["region"], "state": row["state"]}
+
+
 def _deny(tx, caller, task, wanted: Wanted, clashes) -> dict:
     file, region, held = clashes[0]
-    holder = {"task": held["task"], "agent": held["holder"], "note": held["note"], "file": held["file"],
-              "region": held["region"], "state": held["state"]}
+    holder = _holder(held)
     why = "parked on" if held["state"] == "parked" else "held by"
     reason = (f"Pastor: {regions.label(file, region)} overlaps {regions.label(held['file'], held['region'])}, "
               f"{why} task {held['task']} \"{held['note']}\" ({held['holder']}) until its change is on origin/main. "
@@ -105,8 +109,9 @@ def _deny(tx, caller, task, wanted: Wanted, clashes) -> dict:
 def landed(tx, space: str, files: Iterable[str]) -> Dict[str, List[str]]:
     out: Dict[str, List[str]] = {}
     for file in sorted(set(files)):
-        rows = tx.execute("SELECT DISTINCT landed_commit FROM intents WHERE space = ? AND file = ? AND state = 'released' "
-                          "ORDER BY updated_ms DESC LIMIT ?", (space, file, LANDED_SHOWN)).fetchall()
+        rows = tx.execute("SELECT DISTINCT landed_commit FROM intents WHERE space = ? AND file = ? "
+                          "AND state = 'released' ORDER BY updated_ms DESC LIMIT ?",
+                          (space, file, LANDED_SHOWN)).fetchall()
         out[file] = [row["landed_commit"] for row in rows]
     return out
 
@@ -141,18 +146,18 @@ def check(tx, caller, space: str, edits: List[dict], claims: List[dict], former:
         if row is not None and board.tasks.holds(row, caller.agent, held["claim"]):
             mine.append(row["id"])
     files = [file for file, _ in wanted]
-    blocked = [{"file": file, "region": region, "holder": {
-        "task": row["task"], "agent": row["holder"], "note": row["note"], "region": row["region"], "state": row["state"]}}
-        for file, region, row in _clashes(_live_in(tx, space, files), wanted, mine)]
+    blocked = [{"file": file, "region": region, "holder": _holder(row)}
+               for file, region, row in _clashes(_live_in(tx, space, files), wanted, mine)]
     for task in former:
-        row = tx.execute(f"SELECT {board.tasks.COLUMNS} FROM tasks WHERE id = ? AND space = ?", (task, space)).fetchone()
+        row = tx.execute(f"SELECT {board.tasks.COLUMNS} FROM tasks WHERE id = ? AND space = ?",
+                         (task, space)).fetchone()
         who = moved_to(row, caller.agent) if row is not None else None
         if who is None:
             continue
         worked = tx.execute(f"SELECT {COLUMNS} FROM intents WHERE task = ? ORDER BY since_ms, id", (task,)).fetchall()
         for file, region, held in _clashes(worked, wanted, []):
-            blocked.append({"file": file, "region": region, "moved": f"task {task} moved to {who}", "holder": {
-                "task": task, "agent": who, "note": held["note"], "region": held["region"], "state": "moved"}})
+            blocked.append({"file": file, "region": region, "moved": f"task {task} moved to {who}",
+                            "holder": {**_holder(held), "agent": who, "state": "moved"}})
     return {"blocked": blocked}
 
 
@@ -184,9 +189,9 @@ def follow_task(tx, before, after, event: str) -> None:
         return
     if moved:
         step, states = "NEXT_CONTROLLER", ("parked",)
-    elif after["state"] == task_chart.INITIAL:
-        step, states = "BACK_ON_BOARD", LIVE
-    elif after["state"] in task_chart.FINAL or after["state"] in ("taken", "failed"):
+    elif event == "PARK_DEADLINE":
+        step, states = "BACK_ON_BOARD", ("parked",)
+    elif after["state"] in task_chart.FINAL or after["state"] == "failed":
         step, states = "TASK_ENDED", LIVE
     else:
         step, states = "CONTROLLER_STOPPED", ("held",)
@@ -197,6 +202,14 @@ def follow_task(tx, before, after, event: str) -> None:
             _move(tx, row, step, after["controller"], holder=after["controller"])
         else:
             _move(tx, row, step, "hub")
+
+
+def free_unclaimed(tx, now: int) -> None:
+    rows = tx.execute(f"SELECT i.{', i.'.join(COLUMNS.split(', '))} FROM intents i JOIN tasks t ON t.id = i.task "
+                      "WHERE i.state = 'parked' AND t.state = ? AND i.updated_ms <= ? ORDER BY i.updated_ms",
+                      (task_chart.INITIAL, now - board.tasks.park_ms())).fetchall()
+    for row in rows:
+        _move(tx, row, "BACK_ON_BOARD", "hub")
 
 
 def _label(rows) -> str:

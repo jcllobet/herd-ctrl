@@ -19,7 +19,6 @@ RESCAN_MS = 5 * 1000
 FIRST_RETRY_MS = 5 * 1000
 TROUBLE_MS = 10 * 60 * 1000
 RETRY_MS = 60 * 1000
-SKEW_S = 5
 STOPPED = ("paused", "offered")
 KINDS = {"checkin": "checkin", "complete": "completed", "pause": "paused"}
 WRITES = {"renew": "renew", "checkin": "records", "complete": "records", "pause": "records"}
@@ -102,15 +101,17 @@ class Work:
             return refused.status, refused.payload
 
     def held(self, s: Session):
-        live = [(task, held) for task, held in list(s.claims.items()) if not held.get("paused") and not held.get("moved")]
+        live = [(task, held) for task, held in list(s.claims.items())
+                if not held.get("paused") and not held.get("moved")]
         return sorted(live, key=lambda item: -item[1].get("claimed_ms", 0))
 
     def paused(self, s: Session):
-        stopped = [(task, held) for task, held in list(s.claims.items()) if held.get("paused") and not held.get("moved")]
+        stopped = [(task, held) for task, held in list(s.claims.items())
+                   if held.get("paused") and not held.get("moved")]
         return sorted(stopped, key=lambda item: -item[1].get("claimed_ms", 0))
 
-    def moved(self, s: Session) -> Optional[str]:
-        return next((held["moved"] for held in list(s.claims.values()) if held.get("moved")), None)
+    def former(self, s: Session) -> List[str]:
+        return [task for task, held in list(s.claims.items()) if held.get("moved")]
 
     def claimed(self, s: Session, task: str, body: dict) -> None:
         self.ask(self._claimed, s, task, body)
@@ -118,10 +119,7 @@ class Work:
     def _claimed(self, s: Session, task: str, body: dict) -> None:
         now = now_ms()
         root = self.d.guard.root(s.cwd) if s.cwd else ""
-        for other, kept in list(s.claims.items()):
-            if kept.get("moved"):
-                self.d.state.keep_claim(s, other, None)
-        held = dict(s.claims.get(task) or {})
+        held = {k: v for k, v in (s.claims.get(task) or {}).items() if k != "moved"}
         if root and "baseline" not in held:
             try:
                 held["since"], held["baseline"] = self.snaps.baseline(root)
@@ -363,7 +361,7 @@ class Work:
     def _intents(self, s: Session, task: str) -> List[dict]:
         status, body = self._call(s, f"/v1/intents?task={quote(task, safe='')}", None)
         if status != 200 or not isinstance(body, dict):
-            raise PastorError("hub_unavailable", f"the hub did not list the intents of task {task} ({status})",
+            raise PastorError("invalid_state", f"the hub did not list the intents of task {task} ({status})",
                               "Try again shortly.")
         return [i for i in body["intents"] if i["state"] == "held" and i["task"] == task]
 
@@ -400,14 +398,15 @@ class Work:
         except (PastorError, HubUnreachable):
             return
         waiting = {id(i) for i in self._unlanded(root, ref, mine)}
+        bases = held.setdefault("bases", {})
+        head = (guard.git(root, "rev-parse", "HEAD") or "").strip()
         seen: Dict[Tuple[str, str], List[str]] = {}
         landed: Dict[str, List[dict]] = {}
         for i in mine:
-            if id(i) in waiting:
+            base = bases.setdefault(regions.label(i["file"], i["region"]), head)
+            if id(i) in waiting or base == head:
                 continue
-            base = self.d.guard.bases.get((task, regions.label(i["file"], i["region"])))
-            span = [f"{base}..{ref}"] if base else [f"--since={i['since_ms'] // 1000 - SKEW_S}", ref]
-            listed = guard.git(root, "rev-list", "--max-count=50", *span, "--", i["file"]) or ""
+            listed = guard.git(root, "rev-list", "--max-count=50", f"{base}..{ref}", "--", i["file"]) or ""
             for commit in listed.split():
                 if (commit, i["file"]) not in seen:
                     seen[(commit, i["file"])] = guard.changed_in(root, commit, i["file"])
@@ -415,8 +414,8 @@ class Work:
                     landed.setdefault(commit, []).append({"file": i["file"], "region": i["region"]})
                     break
         for commit, items in landed.items():
-            status, body = self._call(s, "/v1/intents/release", {"task": task, "claim": held["claim"], "commit": commit,
-                                                                 "intents": items})
+            status, _ = self._call(s, "/v1/intents/release", {"task": task, "claim": held["claim"], "commit": commit,
+                                                              "intents": items})
             log_event("intent.released" if status == 200 else "intent.release_refused", agent=s.agent, task=task,
                       commit=commit, intents=[regions.label(i["file"], i["region"]) for i in items], status=status)
         held["landed_at"] = mark

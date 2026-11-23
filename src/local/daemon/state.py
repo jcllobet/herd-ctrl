@@ -53,6 +53,7 @@ class State:
         self.waiters: Dict[str, Waiter] = {}
         self.store = Store(home)
         self._dirty = threading.Event()
+        self._saving = threading.Lock()
         saved = self.store.load("state.json", {})
         self.cursor: Optional[str] = saved.get("cursor")
         self.threads: Dict[str, Dict[str, str]] = saved.get("threads", {})
@@ -312,17 +313,18 @@ class State:
             self._dirty.set()
 
     def flush(self) -> None:
-        if not self._dirty.is_set():
-            return
-        with self.lock:
-            self._dirty.clear()
-            inbox = [{"key": key, **e.as_json()} for key, e in self.inbox.items()]
-            saved = {"cursor": self.cursor, "threads": self.threads, "decisions": self.decisions,
-                     "claims": {agent: held for agent, held in self.claims.items() if held},
-                     "sessions": [s.saved() for s in self.sessions.values() if s.harness]}
-            saved = json.loads(json.dumps(saved))
-        self.store.save("inbox.json", inbox)
-        self.store.save("state.json", saved)
+        with self._saving:
+            if not self._dirty.is_set():
+                return
+            with self.lock:
+                self._dirty.clear()
+                inbox = [{"key": key, **e.as_json()} for key, e in self.inbox.items()]
+                saved = {"cursor": self.cursor, "threads": self.threads, "decisions": self.decisions,
+                         "claims": {agent: held for agent, held in self.claims.items() if held},
+                         "sessions": [s.saved() for s in self.sessions.values() if s.harness]}
+                saved = json.loads(json.dumps(saved))
+            self.store.save("inbox.json", inbox)
+            self.store.save("state.json", saved)
 
 
 def _key(message_id: str, recipient: Optional[str]) -> str:

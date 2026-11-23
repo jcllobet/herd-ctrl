@@ -1,7 +1,7 @@
 from typing import Optional
 
 from contract.platform import PastorError, log_event, now_ms
-from hub import board, delivery
+from hub import board, delivery, intents
 from hub.board import tasks
 from hub.delivery import asks
 from hub.db import transaction
@@ -21,6 +21,7 @@ def watch_tick(db, now: Optional[int] = None) -> None:
     with transaction(db) as tx:
         asks.expire_due(tx, now)
         delivery.watch_wakes(tx, now)
+        intents.free_unclaimed(tx, now)
         for row in tasks.due(tx, USAGE_PAUSES, (now,)):
             delivery.wake_to_resume(tx, row)
     for where, act in RULES:

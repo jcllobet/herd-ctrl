@@ -1,12 +1,18 @@
 import os
 import subprocess
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, NamedTuple, Optional
 
 from local.guard.regions import regions
 from local.guard.tools import APPLY, NotApplied, ReadFile
 
 Wanted = Dict[str, List[str]]
 GIT_S = 5
+UNPUSHED = 50
+
+
+class Edits(NamedTuple):
+    wanted: Wanted
+    unmatched: Optional[str]
 
 
 def read_text(path: str) -> Optional[str]:
@@ -17,10 +23,25 @@ def read_text(path: str) -> Optional[str]:
         return None
 
 
+def _on_disk(top: str, parts: List[str]) -> str:
+    here, found = top, []
+    for part in parts:
+        try:
+            names = os.listdir(here)
+        except OSError:
+            names = []
+        if part not in names:
+            folded = [name for name in names if name.casefold() == part.casefold()]
+            part = folded[0] if len(folded) == 1 else part
+        found.append(part)
+        here = os.path.join(here, part)
+    return "/".join(found)
+
+
 def project_file(path: str, root: str, cwd: str) -> Optional[str]:
-    full = os.path.normpath(os.path.join(cwd, path))
-    rel = os.path.relpath(full, os.path.normpath(root))
-    return None if rel == os.curdir or rel.startswith(os.pardir) else rel.replace(os.sep, "/")
+    top = os.path.realpath(root)
+    rel = os.path.relpath(os.path.realpath(os.path.join(cwd, path)), top)
+    return None if rel == os.curdir or rel.startswith(os.pardir) else _on_disk(top, rel.split(os.sep))
 
 
 def is_edit(tool_name: str) -> bool:
@@ -28,14 +49,15 @@ def is_edit(tool_name: str) -> bool:
 
 
 def edit_regions(tool_name: str, tool_input: dict, *, root: str, cwd: str,
-                 read_file: ReadFile = read_text) -> Wanted:
+                 read_file: ReadFile = read_text) -> Edits:
     apply = APPLY.get(tool_name)
     if apply is None or not isinstance(tool_input, dict):
-        return {}
+        return Edits({}, None)
     try:
         changes = apply(tool_input, lambda path: read_file(os.path.normpath(os.path.join(cwd, path))))
     except NotApplied:
-        return {}
+        named = tool_input.get("file_path") or tool_input.get("notebook_path")
+        return Edits({}, project_file(named, root, cwd) if isinstance(named, str) and named else None)
     wanted: Wanted = {}
     for change in changes:
         file = project_file(change.path, root, cwd)
@@ -43,7 +65,7 @@ def edit_regions(tool_name: str, tool_input: dict, *, root: str, cwd: str,
             found = regions(file, change.before, change.after)
             if found:
                 wanted[file] = sorted(set(wanted.get(file, [])) | set(found))
-    return wanted
+    return Edits(wanted, None)
 
 
 def git(root: str, *args: str) -> Optional[str]:
@@ -82,4 +104,8 @@ def changed_in(root: str, commit: str, file: str) -> List[str]:
 
 
 def pending(root: str, ref: str, file: str) -> List[str]:
-    return regions(file, at(root, ref, file), read_text(os.path.join(root, file)))
+    found = set(regions(file, at(root, ref, file), read_text(os.path.join(root, file))))
+    tips = ["--branches"] + (["refs/stash"] if git(root, "rev-parse", "-q", "--verify", "refs/stash") else [])
+    for commit in (git(root, "rev-list", f"--max-count={UNPUSHED}", *tips, "--not", ref, "--", file) or "").split():
+        found.update(changed_in(root, commit, file))
+    return sorted(found)

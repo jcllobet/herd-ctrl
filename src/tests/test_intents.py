@@ -126,5 +126,22 @@ class WhoGetsWhichRegionTest(IntentCase):
             self.assertEqual(self.ask(JAN, {**jesus, "claim": moved["claim"]}, FILE, "export")[1]["granted"], True)
 
 
+class WaitingForAPersonTest(IntentCase):
+    def test_a_task_waiting_for_a_person_keeps_its_regions_parked_for_its_next_controller(self):
+        held, other = self.claimed(JESUS), self.claimed(JAN)
+        self.ask(JESUS, held, FILE, "refund")
+        self.ok(f"/v1/tasks/{held['task']}/ask", {"claim": held["claim"], "question": "Refund in cents?"},
+                self.tokens[JESUS])
+        self.ok(f"/v1/tasks/{held['task']}/answer", {"text": "yes"}, self.hub.owner_tokens["jesus"])
+        self.assertEqual(self.ask(JAN, other, FILE, "refund")[1]["granted"], False)
+        taken = self.ok(f"/v1/tasks/{held['task']}/claim", {}, self.tokens[JAN])
+        self.assertEqual([(i["region"], i["state"], i["holder"]) for i in self.live()], [("refund", "held", JAN)])
+        self.ok(f"/v1/tasks/{held['task']}/ask", {"claim": taken["claim"], "question": "And in euros?"},
+                self.tokens[JAN])
+        self.ok(f"/v1/tasks/{held['task']}/answer", {"text": "yes"}, self.hub.owner_tokens["jesus"])
+        self.past_park_deadline()
+        self.assertEqual(self.live(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
