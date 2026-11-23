@@ -259,7 +259,7 @@ cases = [
  ("a restarted daemon does not announce its sessions again", "local/daemon/state.py",
   "presence_step(s.activity if s.announced else \"offline\", s.tools, event)",
   "presence_step(s.activity, s.tools, event)",
-  "tests.test_daemon.DeliveryTest.test_a_queued_message_survives_a_daemon_restart"),
+  "tests.test_daemon.DeliveryTest.test_a_queued_message_survives_a_daemon_restart_and_the_session_announces_itself_at_its_next_hook"),
  ("an accepted thread delivers the text Board has now, not the text the reader saw", "hub/board/suggestions.py",
   "delivery.deliver_board(tx, row[\"space\"], thread, {**root, \"text\": row[\"text\"]}, person,",
   "delivery.deliver_board(tx, row[\"space\"], thread, root, person,", DECIDE),

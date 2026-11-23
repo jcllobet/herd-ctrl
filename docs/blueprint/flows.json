@@ -5841,6 +5841,172 @@
    "why": "Suggestions need the middle kind",
    "by": "phases 1 and 2 fixer, 2026-11-23",
    "reconsider_when": "Never"
+  },
+  {
+   "id": "D184",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "guard"
+   ],
+   "question": "Which regions does an edit claim?",
+   "decision": "The unit is as D152 (a Python symbol, <module>, or * for the whole file; any identifier; overloads are one region; more than 50 changed parts or a part with no valid name claims *; the file named by its path on disk). An edit claims the regions of every line it changes or adds, and the symbol on the line just above and just below each change. A change is placed by a line diff of the file before and after with line endings kept, and widened over every place git's diff could equally put it. The symbol next to a change is not added when it contains or is contained in a region the change already claims, so a method's change claims the method, not its class. A line ending that is a lone carriage return claims the whole file. An edit the daemon cannot match is D189",
+   "why": "Git's merge conflicts when two changes overlap or touch, so a move or a line ending rewrite of a held function was granted as <module> and then conflicted in the rebase",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "supersedes": "D152",
+   "reconsider_when": "A rebase conflict shows up between two granted edits"
+  },
+  {
+   "id": "D185",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "guard"
+   ],
+   "question": "How is the region rule checked against git?",
+   "decision": "A table test of 13 pairs of edits, each with what real git rebase does and whether the two claims overlap: every pair git conflicts on overlaps, and two pairs git merges cleanly are denied. Random pairs outside the suite found none granted to both on the default merge, myers, minimal and histogram; patience granted 1 of 330 conflicts to both, a known limit",
+   "why": "The rule exists to prevent rebase conflicts, so git itself is the oracle",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "reconsider_when": "People use patience for rebases"
+  },
+  {
+   "id": "D186",
+   "date": "2026-11-23",
+   "about": [
+    "guard"
+   ],
+   "question": "What does the pre-push check compare, and what else may stop a push to main?",
+   "decision": "What main would gain: the regions changed between origin's tip and the pushed tip, read with one diff-tree and one cat-file --batch, with no commit cap (refines D143, which read each pushed commit). A hub answer other than success or unreachable refuses the push with the hub's message. A completion is refused while a held region has changes in the working tree, in a stash or on a local branch that origin/main lacks",
+   "why": "Reading each new commit misses what a push removes, and the 200 commit cap existed only for that walk",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "supersedes": "D155",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D187",
+   "date": "2026-11-23",
+   "about": [
+    "guard"
+   ],
+   "question": "May a push to main remove commits from origin/main?",
+   "decision": "No. A push to main that is not a fast-forward, or deletes main, is always refused by the hook, whatever regions it touches and whether or not an agent session ran in the checkout. When origin's tip is not in the checkout the push is refused with the same words (pull first). Rewriting main needs --no-verify",
+   "why": "A force push undid another task's released change, which no held region protects any more",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "reconsider_when": "The team wants force pushes to main"
+  },
+  {
+   "id": "D188",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "daemon"
+   ],
+   "question": "How are a former controller's edits and pushes refused?",
+   "decision": "As D154, and: the hub's check reads a claim that is no longer live as a former controller's. When another agent controls or paused the task, every region the task ever held is refused as task <id> moved to <agent>, whatever the daemon knows; the push check asks the hub at push time with the claims it has",
+   "why": "A former controller's push went through in the moment after its daemon started, before the daemon noticed the move",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "supersedes": "D154",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D189",
+   "date": "2026-11-23",
+   "about": [
+    "guard",
+    "intents"
+   ],
+   "question": "What does an edit the daemon cannot match to the file's text claim?",
+   "decision": "The whole file: under a task it asks for * for that task, without a task it is checked against *. A file that does not exist gives no region, unless the edit creates it",
+   "why": "Claude Code may still apply an unmatched edit after normalizing it, and checking without an intent left the task holding nothing for an edit that landed",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "reconsider_when": "Claude Code reports the applied text before the edit"
+  },
+  {
+   "id": "D190",
+   "date": "2026-11-23",
+   "about": [
+    "intents"
+   ],
+   "question": "How many regions may one task hold?",
+   "decision": "At most 500 at once and 200 new ones a minute; past either the request is refused with invalid_state and what to do. The hub cannot see the checkout, so it trusts the daemon to name only files inside it",
+   "why": "One task took 1,000 * regions on files that do not exist",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "reconsider_when": "Real tasks reach the cap"
+  },
+  {
+   "id": "D191",
+   "date": "2026-11-23",
+   "about": [
+    "guard",
+    "daemon"
+   ],
+   "question": "What does the edit hook do when the hub is unreachable or slow?",
+   "decision": "It fails open: past PASTOR_INTENT_S (default 0.9 s, at most 1.5 s, since Claude Code ends the hook at 2 s) the edit goes ahead unchecked and the daemon logs intent.unchecked. The pre-push check and the rebase still stop such an edit reaching main unseen",
+   "why": "Failing closed stops every agent when the hub is slow",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "reconsider_when": "The hub is hosted close to the laptops"
+  },
+  {
+   "id": "D192",
+   "date": "2026-11-23",
+   "about": [
+    "intents"
+   ],
+   "question": "What happens to a task's intents when its controller stops, and after?",
+   "decision": "As D153, with one clock, the task's: parked regions of a paused or offered task free at its park deadline; those of a ready, blocked or taken task free once the task has sat in that state for the park time, counted from its last move, and the owner of the agent that held them is told which parts are free. A suggested or declined task never held regions; a move not applied puts the task on a new card and leaves its intents as they were",
+   "why": "A blocked task kept its regions forever, and a count from the parking freed a just-answered task's regions at once",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "supersedes": "D153",
+   "reconsider_when": "Blocked tasks wait long"
+  },
+  {
+   "id": "D193",
+   "date": "2026-11-23",
+   "about": [
+    "intents"
+   ],
+   "question": "Does a Board-driven return to ready free a task's held intents?",
+   "decision": "No: it parks them (CONTROLLER_STOPPED) like any stop; only an end frees held intents (TASK_ENDED)",
+   "why": "Corrects the paragraph under the phase 5 table, which said a return to ready frees them",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D194",
+   "date": "2026-11-23",
+   "about": [
+    "install",
+    "guard"
+   ],
+   "question": "How is Pastor's pre-push hook removed?",
+   "decision": "pastor install claude --no-pre-push removes it and moves the hook it chained back to pre-push",
+   "why": "A manual step would leave the person's own hook aside",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "reconsider_when": "A pastor uninstall command exists"
+  },
+  {
+   "id": "D195",
+   "date": "2026-11-23",
+   "about": [
+    "daemon"
+   ],
+   "question": "How does a session restored from the daemon's state reach the hub after a restart?",
+   "decision": "It is announced once: when the daemon starts, each restored session that is still alive sends session_start, so it is registered and online at once; a restored session that is not alive then announces itself at its next hook, stepping from offline. Heartbeats then run every 20 s",
+   "why": "The hub had marked the agent offline, so the first hook's prompt was ignored and its delivery receipt refused, and a restored session waited a full heartbeat before the hub knew it",
+   "by": "phase 5 fixer, 2026-11-23",
+   "source": "docs/DECISIONS.md (Phase 5, fix round 1)",
+   "reconsider_when": "Never"
   }
  ],
  "build_first": [

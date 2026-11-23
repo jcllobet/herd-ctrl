@@ -131,6 +131,13 @@ class State:
             sessions = [s for s in self.sessions.values() if s.harness]
         return [s for s in sessions if self.alive(s)]
 
+    def announce(self) -> List[Session]:
+        with self.lock:
+            restored = [s for s in self.sessions.values() if s.harness and not s.announced and self.alive(s)]
+            for s in restored:
+                s.announced = True
+            return restored
+
     def with_claims(self) -> List[Session]:
         with self.lock:
             return [s for s in self.sessions.values() if s.harness and s.claims]

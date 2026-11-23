@@ -21,7 +21,7 @@ REGION = "tests.test_flow_file_intent.RegionTest.test_an_edit_claims_the_parts_o
 GIT = ("tests.test_flow_file_intent.RegionsAgreeWithGitTest."
        "test_two_edits_claim_overlapping_regions_whenever_git_conflicts_on_them")
 RESTART = ("tests.test_daemon.HubLinkTest."
-           "test_a_restarted_daemon_heartbeats_its_open_idle_session_at_once_even_past_30_minutes")
+           "test_a_restarted_daemon_announces_its_open_idle_session_at_once_even_past_30_minutes")
 REGIONS, INTENTS, SEAMS, WORK = "contract/regions.py", "hub/intents/__init__.py", "local/daemon/seams.py", "local/daemon/work.py"
 GUARD, MAPPING = "local/guard/__init__.py", "local/guard/regions.py"
 cases = [
@@ -123,15 +123,14 @@ cases = [
     ("a ready task's parked regions free on the clock of their parking", INTENTS, "AND t.updated_ms <= ?",
      "AND i.updated_ms <= ?", WAITING),
     ("a task waiting for a person keeps its regions parked forever", INTENTS,
-     "WHERE i.state = 'parked' AND t.state NOT IN \"", "WHERE i.state = 'parked' AND t.state != 'blocked' AND t.state NOT IN \"",
+     "WHERE i.state = 'parked' AND t.state IN (", "WHERE i.state = 'parked' AND t.state != 'blocked' AND t.state IN (",
      WAITING),
     ("the owner is not told the waiting task's regions are free", INTENTS, "        if network.member_of(tx, owner):\n"
      "            delivery.notify", "        if False:\n            delivery.notify", WAITING),
     ("removing the hook leaves the person's own hook aside", "local/install/__init__.py", "        os.rename(chained, path)",
      "        os.remove(chained)", PUSH),
-    ("a restarted daemon waits a full beat before it announces its sessions", "local/daemon/runtime.py",
-     "            self._beat()\n            self.stop.wait(HEARTBEAT_S)", "            self.stop.wait(HEARTBEAT_S)\n            self._beat()",
-     RESTART),
+    ("a restarted daemon waits for a hook before it announces its sessions", "local/daemon/runtime.py",
+     "        for s in self.state.announce():\n            self.signal(s, \"session_start\")\n", "", RESTART),
     ("install replaces the existing pre-push hook", "local/install/__init__.py", "        os.rename(path, chained)",
      "        os.remove(path)", PUSH),
 ]

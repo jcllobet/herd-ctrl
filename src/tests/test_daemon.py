@@ -156,18 +156,20 @@ class DeliveryTest(DaemonCase):
         self.assertEqual(text.count("PASTOR_DATA>>>"), 1)
         self.assertEqual(text.count("<<<PASTOR_DATA"), 1)
 
-    def test_a_queued_message_survives_a_daemon_restart(self):
-        agent = self.agent()
-        home = self.daemon.home
-        sent = self.send_to(agent, "still here after a restart?")
-        self.until_queued(sent["id"])
-        time.sleep(0.4)
-        self.daemon.close()
-        calls = len(self.hub.calls)
-        self.daemon = self.start_daemon(home=home)
-        self.assertIn(sent["id"], self.post_tool()["hookSpecificOutput"]["additionalContext"])
-        self.hub.wait_for(lambda: [c for c in self.hub.calls[calls:] if c["agent"] == agent
-                                   and c["body"].get("signal") == "session_start"])
+    def test_a_queued_message_survives_a_daemon_restart_and_the_session_announces_itself_at_its_next_hook(self):
+        with fake_clock(time.time_ns() // 1_000_000) as clock:
+            agent = self.agent()
+            home = self.daemon.home
+            sent = self.send_to(agent, "still here after a restart?")
+            self.until_queued(sent["id"])
+            time.sleep(0.4)
+            self.daemon.close()
+            clock.advance(31 * 60 * 1000)
+            calls = len(self.hub.calls)
+            self.daemon = self.start_daemon(home=home)
+            self.assertIn(sent["id"], self.post_tool()["hookSpecificOutput"]["additionalContext"])
+            self.hub.wait_for(lambda: [c for c in self.hub.calls[calls:] if c["agent"] == agent
+                                       and c["body"].get("signal") == "session_start"])
 
 
 class WaiterTest(DaemonCase):
@@ -446,7 +448,7 @@ class HubLinkTest(DaemonCase):
         delivered = len(calls) - 1 - calls[::-1].index(("/v1/receipts", None))
         self.assertIn(("/v1/agents/signal", "heartbeat"), calls[failed:delivered])
 
-    def test_a_restarted_daemon_heartbeats_its_open_idle_session_at_once_even_past_30_minutes(self):
+    def test_a_restarted_daemon_announces_its_open_idle_session_at_once_even_past_30_minutes(self):
         with fake_clock() as clock, mock.patch.object(runtime, "HEARTBEAT_S", 60):
             self.daemon.hook("/hook/session", self.body("SessionStart"), ppid=str(os.getpid()))
             agent = self.hub.wait_for(lambda: next(iter(self.hub.cards), None))
@@ -455,7 +457,7 @@ class HubLinkTest(DaemonCase):
             calls = len(self.hub.calls)
             self.daemon = self.start_daemon(home=self.daemon.home)
             self.hub.wait_for(lambda: [c for c in self.hub.calls[calls:] if c["agent"] == agent
-                                       and c["body"].get("signal") == "heartbeat"])
+                                       and c["body"].get("signal") == "session_start"])
 
     def test_a_job_the_hub_keeps_refusing_is_parked_and_the_queue_moves_on(self):
         agent = self.agent()

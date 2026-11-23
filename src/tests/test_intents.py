@@ -6,7 +6,7 @@ from unittest import mock
 
 from contract.platform import now_ms
 from hub import intents
-from hub.board import follow_task
+from hub.board import follow_step
 from hub.db import transaction
 from hub.watcher import watch_tick
 from tests.task_support import JAN, JESUS, SPACE, TaskHubCase, record
@@ -71,8 +71,13 @@ class IntentChartTest(IntentCase):
         self.assertNotIn("pastor.intent", self.board.message(other["board_task"])["labels"])
         dropped = self.claimed(JAN)
         self.ask(JAN, dropped, FILE, "refund")
-        self.board._call("POST", f"/tasks/{dropped['board_task']}/cancel", {"reason": "not needed"})
-        follow_task(self.hub.db, dropped["task"])
+        follow_step(self.hub.db)
+        self.board._call("POST", f"/tasks/{dropped['board_task']}/cancel", {"reason": "not needed"}, profile="herdctrl")
+        follow_step(self.hub.db)
+        self.assertEqual([(i["region"], i["state"]) for i in self.live()], [("refund", "held")])
+        card = self.get(f"/v1/tasks/{dropped['task']}", self.tokens[JAN])["board_task"]
+        self.board._call("POST", f"/tasks/{card}/cancel", {"reason": "not needed"}, profile="jan")
+        follow_step(self.hub.db)
         self.assertEqual(self.live(), [])
         walked = [(kind, data["region"], data["state"]) for kind, data in self.events()]
         self.assertEqual(walked, [

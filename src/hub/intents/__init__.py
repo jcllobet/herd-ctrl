@@ -227,9 +227,9 @@ def follow_task(tx, before, after, event: str) -> None:
 
 def free_unclaimed(tx, now: int) -> None:
     rows = tx.execute(f"SELECT i.{', i.'.join(COLUMNS.split(', '))}, t.state AS waiting FROM intents i JOIN tasks t "
-                      f"ON t.id = i.task WHERE i.state = 'parked' AND t.state NOT IN "
-                      f"({','.join('?' * len(task_chart.HELD_ON_BOARD))}) AND t.updated_ms <= ? ORDER BY t.updated_ms, "
-                      "i.task, i.since_ms", (*task_chart.HELD_ON_BOARD, now - board.tasks.park_ms())).fetchall()
+                      f"ON t.id = i.task WHERE i.state = 'parked' AND t.state IN ({','.join('?' * len(WAITING))}) "
+                      "AND t.updated_ms <= ? ORDER BY t.updated_ms, i.task, i.since_ms",
+                      (*WAITING, now - board.tasks.park_ms())).fetchall()
     freed: Dict[str, list] = {}
     for row in rows:
         _move(tx, row, "BACK_ON_BOARD", "hub")
@@ -238,7 +238,7 @@ def free_unclaimed(tx, now: int) -> None:
         owner = network.owner_of(held[0]["holder"])
         if network.member_of(tx, owner):
             delivery.notify(tx, thread=task, space=held[0]["space"], to=[owner], urgency="normal",
-                            text=f"Task {task} waited {WAITING.get(held[0]['waiting'], 'unclaimed')} for the park time "
+                            text=f"Task {task} waited {WAITING[held[0]['waiting']]} for the park time "
                                  f"with nobody working on it, so the parts of files it held are free for other tasks: "
                                  f"{_label(held)}.")
 

@@ -128,7 +128,7 @@ the pastor command and the demo app
 <a id="c-follower"></a>
 ### Board follower
 
-Section: hub. 4 files, 1148 lines. follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes
+Section: hub. 4 files, 1175 lines. follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes
 
 **Planned contract:** `follow_step`, `follow`, `dispatch`, `follow_task`, `ROUTES`.
 **Entry** (the only files other components may import): `src/hub/board/__init__.py`.
@@ -139,13 +139,13 @@ Section: hub. 4 files, 1148 lines. follows the Board event log with a cursor and
 - `src/hub/board/tasks.py`: `*` (2)
 
 Used by: [File intents](#c-intents) (2), [Watcher](#c-watcher) (2), [Hub API](#c-hub-api) (1), [Hub MCP](#c-hub-mcp) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Trust network](#c-network), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events), [Board link](#c-boardlink).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Board link](#c-boardlink), [Hub events](#c-events).
 Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 2, 4, 5, 7), [One thread per task on every surface](#f-f-task-thread) (step 2), [Claim a task and control it](#f-f-task-claim) (step 1, 2, 3, 5, 6), [Suggest a task or thread to a repository you cannot read; its developers accept or decline it](#f-f-suggest) (step 2, 3, 4, 5, 6), [Redeliver unclaimed wakes](#f-f-watcher) (step 4, 6), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 5, 6), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 3, 5, 6), [The agent that paused takes its task back](#f-f-resume) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1).
 
 <a id="c-delivery"></a>
 ### Delivery
 
-Section: hub. 6 files, 1137 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
+Section: hub. 6 files, 1140 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
 
 **Planned contract:** `deliver`, `mark`, `inbox_for`, `expire_due`.
 **Entry** (the only files other components may import): `src/hub/delivery/__init__.py`.
@@ -155,7 +155,7 @@ Section: hub. 6 files, 1137 lines. receipts per recipient, person routing, waiti
 - `src/hub/delivery/asks.py`: `*` (2)
 
 Used by: [Board follower](#c-follower) (3), [Hub API](#c-hub-api) (2), [Watcher](#c-watcher) (2), [Negotiation](#c-decisions) (1), [File intents](#c-intents) (1), [Hub MCP](#c-hub-mcp) (1), [Owner reports](#c-reports) (1), [Hosted wake](#c-webhooks) (1).
-Depends on: [Contract](#c-contract), [Hub events](#c-events), [Presence and routes](#c-presence), [Trust network](#c-network), [Hub database](#c-db), [Board link](#c-boardlink).
+Depends on: [Contract](#c-contract), [Hub events](#c-events), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Board link](#c-boardlink).
 Flows through it: [Follow the Board event log](#f-m-follow) (step 8), [One thread per task on every surface](#f-f-task-thread) (step 3), [Remove a member](#f-f-remove) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 1, 2, 3, 6), [Wake an idle or closed session through its harness](#f-f-wake) (step 7), [Redeliver unclaimed wakes](#f-f-watcher) (step 1, 2, 3), [Claim a wake by its id](#f-m-wake-claim) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 4, 9), [Message a person: their agent first, then the person](#f-f-person-route) (step 3, 4), [Wake a hosted agent](#f-f-hosted-wake) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 2), [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff) (step 4).
 
 <a id="c-conflicts"></a>
@@ -172,7 +172,7 @@ Flows through it: [Detect that two agents will touch the same file](#f-f-file-in
 <a id="c-intents"></a>
 ### File intents
 
-Section: hub. 2 files, 258 lines. who holds which region of which file in which repository, from the grant until the change is on main
+Section: hub. 2 files, 287 lines. who holds which region of which file in which repository, from the grant until the change is on main
 
 **Planned contract:** `request`, `check`, `release`, `live`, `follow_task`.
 **Entry** (the only files other components may import): `src/hub/intents/__init__.py`.
@@ -180,7 +180,7 @@ Section: hub. 2 files, 258 lines. who holds which region of which file in which 
 - `src/hub/intents/__init__.py`: `*` (2)
 
 Used by: [Hub API](#c-hub-api) (1), [Watcher](#c-watcher) (1).
-Depends on: [Contract](#c-contract), [Board follower](#c-follower), [Presence and routes](#c-presence), [Trust network](#c-network), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Board follower](#c-follower), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Ask for a file intent before an edit](#f-m-intent) (step 2), [Detect that two agents will touch the same file](#f-f-file-intent) (step 3, 4), [Push straight to main without worktrees](#f-f-mainline-push) (step 4).
 
 <a id="c-webhooks"></a>
@@ -195,7 +195,7 @@ Section: hub. 1 files, 207 lines. wakes hosted agents with a signed webhook carr
 - `src/hub/webhooks/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Trust network](#c-network), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 2).
 
 <a id="c-hub-api"></a>
@@ -209,7 +209,7 @@ Section: hub. 1 files, 237 lines. REST under /v1, SSE, auth, the 1 s tick
 - `src/hub/api/__init__.py`: `create_server` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [File intents](#c-intents), [Hub events](#c-events), [Owner reports](#c-reports), [Negotiation](#c-decisions), [Trust network](#c-network), [Watcher](#c-watcher), [Presence and routes](#c-presence), [Board follower](#c-follower), [Hosted wake](#c-webhooks), [Hub MCP](#c-hub-mcp).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [File intents](#c-intents), [Watcher](#c-watcher), [Hub events](#c-events), [Hosted wake](#c-webhooks), [Trust network](#c-network), [Presence and routes](#c-presence), [Board follower](#c-follower), [Negotiation](#c-decisions), [Hub MCP](#c-hub-mcp), [Owner reports](#c-reports).
 Flows through it: [Identify the caller](#f-m-identity) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 1).
 
 <a id="c-hub-mcp"></a>
@@ -223,13 +223,13 @@ Section: hub. 1 files, 232 lines. the /mcp endpoint hosted agents read and reply
 - `src/hub/mcp/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Trust network](#c-network), [Delivery](#c-delivery), [Board follower](#c-follower), [Hub database](#c-db).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Board follower](#c-follower), [Hub database](#c-db).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 3).
 
 <a id="c-db"></a>
 ### Hub database
 
-Section: hub. 18 files, 785 lines. the SQLite connection, transactions and migrations
+Section: hub. 18 files, 786 lines. the SQLite connection, transactions and migrations
 
 **Planned contract:** `connect`, `tx`.
 **Entry** (the only files other components may import): `src/hub/db/__init__.py`.
@@ -267,7 +267,7 @@ Section: hub. 3 files, 734 lines. the conflict ladder: task owner decides, then 
 - `src/hub/decisions/__init__.py`: `*` (2)
 
 Used by: [Hub API](#c-hub-api) (1), [Owner reports](#c-reports) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Trust network](#c-network), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Owner veto window](#f-m-veto) (step 1, 2), [Pareto judge, an option behind a flag (not built)](#f-f-pareto) (step 1, 5, 6), [Owner report after a decision](#f-f-owner-report) (step 1), [Agents settle a shared file between themselves](#f-f-coordinate) (step 5), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 1, 3, 4, 5), [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff) (step 3).
 
 <a id="c-reports"></a>
@@ -281,7 +281,7 @@ Section: hub. 1 files, 98 lines. writes each owner's report from a decision reco
 - `src/hub/reports/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Delivery](#c-delivery), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Negotiation](#c-decisions), [Presence and routes](#c-presence), [Hub events](#c-events).
 Flows through it: [Owner report after a decision](#f-f-owner-report) (step 2).
 
 <a id="c-judge"></a>
@@ -314,7 +314,7 @@ Flows through it: [Join the company's trust network](#f-f-join) (step 4), [Ident
 <a id="c-network"></a>
 ### Trust network
 
-Section: hub. 2 files, 262 lines. who belongs to the company's network, their agents, and which repositories each person can read
+Section: hub. 2 files, 263 lines. who belongs to the company's network, their agents, and which repositories each person can read
 
 **Planned contract:** `invite`, `join`, `remove`, `member_of`, `can_read`, `owner_of`, `refusal`, `gate`, `reach`, `reachable`, `board_author`.
 **Entry** (the only files other components may import): `src/hub/network/__init__.py`.
@@ -338,7 +338,7 @@ Section: hub. 1 files, 44 lines. every 3 s: pauses tasks whose lease lapsed, mov
 - `src/hub/watcher/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Board follower](#c-follower), [Delivery](#c-delivery), [Contract](#c-contract), [File intents](#c-intents), [Hub database](#c-db).
+Depends on: [Delivery](#c-delivery), [Board follower](#c-follower), [Contract](#c-contract), [File intents](#c-intents), [Hub database](#c-db).
 Flows through it: [Redeliver unclaimed wakes](#f-f-watcher) (step 5), [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff) (step 1, 2, 5), [Claim a handoff by its id](#f-m-handoff-claim) (step 2).
 
 <a id="c-github-sync"></a>
@@ -366,7 +366,7 @@ Flows through it: –.
 <a id="c-daemon"></a>
 ### Daemon
 
-Section: local. 13 files, 3038 lines. one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage
+Section: local. 13 files, 3053 lines. one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage
 
 **Planned contract:** `main`.
 **Entry** (the only files other components may import): `src/local/daemon/__init__.py`.
@@ -397,7 +397,7 @@ Flows through it: [Ask another person's agent without interrupting it](#f-f-ask)
 <a id="c-install"></a>
 ### Install
 
-Section: local. 2 files, 372 lines. joins the network and writes each harness's hooks, MCP server and agent instructions (Claude Code and T3 Code first)
+Section: local. 2 files, 390 lines. joins the network and writes each harness's hooks, MCP server and agent instructions (Claude Code and T3 Code first)
 
 **Planned contract:** `install`.
 **Entry** (the only files other components may import): `src/local/install/__init__.py`.
@@ -411,7 +411,7 @@ Flows through it: [Add a harness through an adapter](#f-f-adapter-join) (step 1)
 <a id="c-guard"></a>
 ### Intent hook
 
-Section: local. 4 files, 297 lines. the pre-edit hook client: turns each edit tool call into the regions it changes, checks the checkout has what landed, and asks the daemon whether a push may go
+Section: local. 4 files, 340 lines. the pre-edit hook client: turns each edit tool call into the regions it changes, checks the checkout has what landed, and asks the daemon whether a push may go
 
 **Planned contract:** `edit_regions`, `behind`, `pending`, `changed_in`.
 **Entry** (the only files other components may import): `src/local/guard/__init__.py`.
@@ -478,7 +478,7 @@ Section: protocol. 7 files, 590 lines. the JSON schemas, types and fixtures ever
 - `src/contract/__init__.py`: `parse` (8), `SCHEMAS` (5), `DecisionRecord` (3), `ACTS_BY_MODE` (2), `Decision` (2), `Thread` (2), `AgentCard` (1), `BLOCK_SCHEMA` (1), `Envelope` (1), `PastorEvent` (1), `check_work_record` (1), `diff_sha256` (1), and 1 more
 - `src/contract/platform.py`: `PastorError` (18), `log_event` (16), `now_ms` (13), `new_id` (9), `load_config` (5), `reset_at` (3), `read_regular` (2), `OWNER_NAME` (1), `bounded` (1)
 - `src/contract/records.py`: `INLINE_DIFF_BYTES` (1), `MAX_FILES` (1), `RECORD_BYTES` (1), `check_work_record` (1), `diff_sha256` (1), `outside` (1), `record_bytes` (1)
-- `src/contract/regions.py`: `*` (2), `MAX_REGIONS` (1), `MODULE` (1), `WHOLE_FILE` (1), `is_region` (1)
+- `src/contract/regions.py`: `*` (2), `MAX_REGIONS` (1), `MODULE` (1), `WHOLE_FILE` (1), `is_region` (1), `overlaps` (1)
 
 Used by: [Daemon](#c-daemon) (18), [Delivery](#c-delivery) (5), [Negotiator](#c-negotiator) (5), [Board follower](#c-follower) (4), [Negotiation](#c-decisions) (4), [Hub API](#c-hub-api) (2), [Hub events](#c-events) (2), [File intents](#c-intents) (2), [Hub MCP](#c-hub-mcp) (2), [Trust network](#c-network) (2), [Presence and routes](#c-presence) (2), [Owner reports](#c-reports) (2).
 Depends on: –.
@@ -2302,6 +2302,18 @@ Settled questions. An agent follows these and cites them instead of asking again
 | D181 | 2026-11-23 | f-task-claim | What does a completion, pause or question retried after Board took it answer? | What landed: the route follows Board's log, then returns the task and record when the record of that seq is indexed under the caller's claim (or the task is blocked with that question after the caller's claim) | A retry answered 409 claim_lost although the work had landed | Never |
 | D182 | 2026-11-23 | m-identity | Do pastor_inbox and pastor_status need their own gate? | No: deleted. POST /mcp is gated for the agent's own repository and roles before any tool runs | The in-tool gate repeated the route's check, so no mutation of it could fail a test | A tool reads another repository |
 | D183 | 2026-11-23 | network | What does the network export to sort Board authors? | board_actor(tx, space, by, principal) returns the author's kind (reader, member, outside, hub) and identity; it replaces board_author, which returned an identity or nothing and could not tell a member who cannot read the repository from an outsider | Suggestions need the middle kind | Never |
+| D184 | 2026-11-23 | intents, guard | Which regions does an edit claim? | The unit is as D152 (a Python symbol, &lt;module&gt;, or * for the whole file; any identifier; overloads are one region; more than 50 changed parts or a part with no valid name claims *; the file named by its path on disk). An edit claims the regions of every line it changes or adds, and the symbol on the line just above and just below each change. A change is placed by a line diff of the file before and after with line endings kept, and widened over every place git's diff could equally put it. The symbol next to a change is not added when it contains or is contained in a region the change already claims, so a method's change claims the method, not its class. A line ending that is a lone carriage return claims the whole file. An edit the daemon cannot match is D189 | Git's merge conflicts when two changes overlap or touch, so a move or a line ending rewrite of a held function was granted as &lt;module&gt; and then conflicted in the rebase | A rebase conflict shows up between two granted edits |
+| D185 | 2026-11-23 | intents, guard | How is the region rule checked against git? | A table test of 13 pairs of edits, each with what real git rebase does and whether the two claims overlap: every pair git conflicts on overlaps, and two pairs git merges cleanly are denied. Random pairs outside the suite found none granted to both on the default merge, myers, minimal and histogram; patience granted 1 of 330 conflicts to both, a known limit | The rule exists to prevent rebase conflicts, so git itself is the oracle | People use patience for rebases |
+| D186 | 2026-11-23 | guard | What does the pre-push check compare, and what else may stop a push to main? | What main would gain: the regions changed between origin's tip and the pushed tip, read with one diff-tree and one cat-file --batch, with no commit cap (refines D143, which read each pushed commit). A hub answer other than success or unreachable refuses the push with the hub's message. A completion is refused while a held region has changes in the working tree, in a stash or on a local branch that origin/main lacks | Reading each new commit misses what a push removes, and the 200 commit cap existed only for that walk | Never |
+| D187 | 2026-11-23 | guard | May a push to main remove commits from origin/main? | No. A push to main that is not a fast-forward, or deletes main, is always refused by the hook, whatever regions it touches and whether or not an agent session ran in the checkout. When origin's tip is not in the checkout the push is refused with the same words (pull first). Rewriting main needs --no-verify | A force push undid another task's released change, which no held region protects any more | The team wants force pushes to main |
+| D188 | 2026-11-23 | intents, daemon | How are a former controller's edits and pushes refused? | As D154, and: the hub's check reads a claim that is no longer live as a former controller's. When another agent controls or paused the task, every region the task ever held is refused as task &lt;id&gt; moved to &lt;agent&gt;, whatever the daemon knows; the push check asks the hub at push time with the claims it has | A former controller's push went through in the moment after its daemon started, before the daemon noticed the move | Never |
+| D189 | 2026-11-23 | guard, intents | What does an edit the daemon cannot match to the file's text claim? | The whole file: under a task it asks for * for that task, without a task it is checked against *. A file that does not exist gives no region, unless the edit creates it | Claude Code may still apply an unmatched edit after normalizing it, and checking without an intent left the task holding nothing for an edit that landed | Claude Code reports the applied text before the edit |
+| D190 | 2026-11-23 | intents | How many regions may one task hold? | At most 500 at once and 200 new ones a minute; past either the request is refused with invalid_state and what to do. The hub cannot see the checkout, so it trusts the daemon to name only files inside it | One task took 1,000 * regions on files that do not exist | Real tasks reach the cap |
+| D191 | 2026-11-23 | guard, daemon | What does the edit hook do when the hub is unreachable or slow? | It fails open: past PASTOR_INTENT_S (default 0.9 s, at most 1.5 s, since Claude Code ends the hook at 2 s) the edit goes ahead unchecked and the daemon logs intent.unchecked. The pre-push check and the rebase still stop such an edit reaching main unseen | Failing closed stops every agent when the hub is slow | The hub is hosted close to the laptops |
+| D192 | 2026-11-23 | intents | What happens to a task's intents when its controller stops, and after? | As D153, with one clock, the task's: parked regions of a paused or offered task free at its park deadline; those of a ready, blocked or taken task free once the task has sat in that state for the park time, counted from its last move, and the owner of the agent that held them is told which parts are free. A suggested or declined task never held regions; a move not applied puts the task on a new card and leaves its intents as they were | A blocked task kept its regions forever, and a count from the parking freed a just-answered task's regions at once | Blocked tasks wait long |
+| D193 | 2026-11-23 | intents | Does a Board-driven return to ready free a task's held intents? | No: it parks them (CONTROLLER_STOPPED) like any stop; only an end frees held intents (TASK_ENDED) | Corrects the paragraph under the phase 5 table, which said a return to ready frees them | Never |
+| D194 | 2026-11-23 | install, guard | How is Pastor's pre-push hook removed? | pastor install claude --no-pre-push removes it and moves the hook it chained back to pre-push | A manual step would leave the person's own hook aside | A pastor uninstall command exists |
+| D195 | 2026-11-23 | daemon | How does a session restored from the daemon's state reach the hub after a restart? | It is announced once: when the daemon starts, each restored session that is still alive sends session_start, so it is registered and online at once; a restored session that is not alive then announces itself at its next hook, stepping from offline. Heartbeats then run every 20 s | The hub had marked the agent offline, so the first hook's prompt was ignored and its delivery receipt refused, and a restored session waited a full heartbeat before the hub knew it | Never |
 
 ## Reached by nothing
 

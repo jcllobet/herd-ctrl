@@ -51,6 +51,8 @@ class Daemon:
         }
 
     def start(self) -> None:
+        for s in self.state.announce():
+            self.signal(s, "session_start")
         jobs = [("pastor-hub-queue", self.hub.run_queue), ("pastor-stream", lambda: self.hub.stream(self.on_event)),
                 ("pastor-negotiator", lambda: self.negotiator.run(self.stop)), ("pastor-flush", self._flush),
                 ("pastor-work", lambda: self.work.run(self.stop)),
@@ -71,19 +73,15 @@ class Daemon:
                 log_event("daemon.flush_failed", error=repr(exc))
 
     def _heartbeat(self) -> None:
-        while not self.stop.is_set():
-            self._beat()
-            self.stop.wait(HEARTBEAT_S)
-
-    def _beat(self) -> None:
-        for s in self.state.beating():
-            try:
-                self.hub.call_as(s, "/v1/agents/signal", {"signal": "heartbeat"})
-            except Refused as exc:
-                log_event("daemon.heartbeat_refused", agent=s.agent, status=exc.status)
-            except HubUnreachable as exc:
-                log_event("daemon.heartbeat_failed", error=str(exc))
-                return
+        while not self.stop.wait(HEARTBEAT_S):
+            for s in self.state.beating():
+                try:
+                    self.hub.call_as(s, "/v1/agents/signal", {"signal": "heartbeat"})
+                except Refused as exc:
+                    log_event("daemon.heartbeat_refused", agent=s.agent, status=exc.status)
+                except HubUnreachable as exc:
+                    log_event("daemon.heartbeat_failed", error=str(exc))
+                    break
 
     def signal(self, s: Session, *names: str) -> None:
         for name in names:

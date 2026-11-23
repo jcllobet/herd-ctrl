@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -317,12 +318,15 @@ def board_ingress(stack: Stack, steps: Steps) -> None:
                     status == 200 and "token" in hosted and not woken, f"send {status}, wakes with messages {woken}")
     finally:
         receiver.close()
-    stack.agent_token(stack.jesus_token, "jesus/live#foo-bar", "github.com/acme/foo-bar")
-    status, body = stack.api("/v1/agents/register", {"agent": "jesus/live#foo.bar", "owner": "jesus",
-                                                     "space": "github.com/acme/foo.bar", "kind": "local_harness"},
-                             stack.jesus_token)
-    steps.check("N2: a repository whose Board channel another repository holds is refused at registration",
-                status == 409 and "repo/acme/foo-bar" in str(body.get("message")), f"status {status}, {body}")
+    channels = []
+    for name in ("foo-bar", "foo.bar"):
+        token = stack.agent_token(stack.jesus_token, f"jesus/live#{name}", f"github.com/acme/{name}")
+        status, task = stack.api("/v1/tasks", {"text": f"a task in {name}"}, token)
+        channels.append(board.message(task["board_task"])["channel"] if status == 200 else None)
+    steps.check("N2: a repository whose Board channel name another repository holds gets its own channel with a suffix",
+                channels[0] == "repo/acme/foo-bar"
+                and re.fullmatch(r"repo/acme/foo-bar-[0-9a-f]{8}", channels[1] or "") is not None,
+                f"channels {channels}")
 
 
 def run(stack: Stack, steps: Steps) -> None:
