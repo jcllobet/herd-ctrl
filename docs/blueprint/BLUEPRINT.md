@@ -127,9 +127,9 @@ Steps, failures and edge cases for each are in `flows.json` and drawn in `flows.
 ### f-file-intent and f-coordinate, end to end
 
 1. Jesús's agent holds task 12 and `deliver()` in `src/hub/delivery/__init__.py`.
-2. Jan's agent, on task 15, reads that file. The hook records interest. Nothing else happens.
-3. Jan's agent is about to edit `expire_due()` in the same file. The hook asks the hub. Different region: granted, and Jan's agent pulls main first. One note goes each way in task 12's thread.
-4. Later Jan's agent is about to edit `deliver()`. The hook asks; Jesús's agent holds it. The edit is denied with Jesús's agent's note ("holds `deliver()` for task 12, changing its signature"). The hub opens a coordination in task 12's thread mentioning both agents.
+2. Jan's agent, on task 15, reads that file. A read never asks the hub and is never blocked.
+3. Jan's agent is about to edit `expire_due()` in the same file. The hook asks the hub. Different region: granted, and if origin/main has a change to that file its checkout lacks, Jan's agent is told to pull first.
+4. Later Jan's agent is about to edit `deliver()`. The hook asks; Jesús's agent holds it. The edit is denied with one line naming task 12, Jesús's agent and the task's note. The hub records `intent.denied` with both tasks; from phase 7 it opens a coordination in task 12's thread mentioning both agents.
 5. Each agent reads the other's plan at its next tool boundary and replies. If the plans fit, they agree one shape, Jan's agent waits for Jesús's push, then edits on top. If they clash, the ladder runs.
 6. Jesús's agent commits, pulls with rebase, pushes. The hub releases its intent only when the commit is on origin/main. Jan's waiting request is granted, and Jan's agent pulls before editing.
 
@@ -160,14 +160,14 @@ The full story, the table of where work sits at each kind of stop, and the failu
 | protocol | contract | schemas, types, fixtures, mock | validate, PastorError | nothing |
 | protocol | boardlink (new) | the only Board client | post, read_thread, follow_events, claim, renew, complete, release | nothing |
 | hub | network (new) | members, invites, their agents, repository access | invite, join, remove, member_of, can_read, owner_of | protocol |
-| hub | intents (new) | who holds which region, until it is on main | request, release_on_main, holder, note_interest | protocol |
+| hub | intents | who holds which region, until it is on main | request, check, release, live, follow_task | protocol |
 | hub | watcher (new, in the pattern of Jan's shepherd) | requeues unclaimed wakes, expires them; pauses tasks whose lease lapsed; offers paused tasks to one eligible agent; parks them back on the board at the deadline | watch_tick, claim_handoff, veto_handoff, resume | protocol |
 | hub | conflicts | overlapping intents to a coordination thread or a ladder decision | as today, plus open_coordination | protocol |
 | hub | decisions | the ladder: owner decides, debate, Pareto flag, owners | open_decision, act, override, hub_step | protocol |
 | hub | hub-api, hub-mcp, follower, delivery, presence, judge, reports, webhooks, events, db | as revision 1 | as revision 1 | protocol |
 | hub | retiring | today's threads and parts | deleted in phase 2 | protocol |
 | local | adapters (was wake) | the eight verbs per harness: Claude Code, T3 Code, Codex | identify, presence, intent, inject, wake, resume, fork_ask, board_verbs | protocol |
-| local | guard (the intent hook) | asks for an intent before every edit | check_edit, note_read | protocol |
+| local | guard (the intent hook) | turns every edit into the regions it changes; the pre-push check's client | edit_regions, behind, pending, changed_in | protocol |
 | local | daemon, negotiator, install, local-mcp | laptop side | as today; install joins the network; the daemon snapshots edits, posts work records and late work, and reports usage | protocol |
 | ui | board-ui (Jan) | herdctrl: per-repository boards, task threads, network page | HTTP only | nothing |
 | integrations | slack-sync, github-sync (Jan) | sync and CI scores | HTTP only | nothing |
@@ -195,10 +195,10 @@ Jesús: "we can kill work trees". The model in `statecharts/mainline` says it is
 1. **No edit without an intent.** The pre-edit hook asks for the region before the edit lands (`m-intent`).
 2. **Pull at grant.** An agent pulls main when it is granted an intent, so it edits on the latest version of that region.
 3. **Hold until on main.** An intent is released when the commit is on origin/main, not at commit. Each half alone gave a rebase conflict in 8 steps. If the holder stops first, the intent stays parked on the task until another agent takes it on or the park deadline passes (`statecharts/workrecord`).
-4. **Commit only what you hold.** A commit includes only hunks in regions the agent holds, which also covers two agents sharing one checkout.
+4. **Push nothing another task holds.** The pre-push hook refuses a push to main whose commits change a region another task holds or parked, or a moved task's work. It treats every live task of the sessions in one checkout as that checkout's own, so two agents sharing one checkout are not kept apart.
 5. **Push small.** Each slice ends with a push, so intents are held for minutes, not hours.
 
-What we give up: the isolation of a worktree. A test run in a shared checkout can see another agent's unfinished edit, and an agent waiting on a region waits until the holder's push lands. A hook timeout lets an edit through unchecked, so the pre-push check compares the pushed hunks with held intents and reports any it did not hold.
+What we give up: the isolation of a worktree. A test run in a shared checkout can see another agent's unfinished edit, and an agent waiting on a region waits until the holder's push lands. A hook timeout, or an edit made through a shell command, lets an edit through unchecked, so the pre-push check compares the regions of the pushed commits with the held intents and refuses the push when another task holds one.
 
 ## Agentic structure
 

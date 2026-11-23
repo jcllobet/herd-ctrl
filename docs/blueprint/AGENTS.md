@@ -16,7 +16,7 @@ Run `python3 -I tools/flows/flows.py brief docs/blueprint/flows.json <file>`. It
 | A decision mode or rule | `src/hub/decisions` | `src/hub/decisions/rules.py` |
 | A harness verb (identify, presence, intent, inject, wake, resume, fork_ask, board verbs) | `src/local/adapters/<harness>.py` | `src/local/hooks/rewake.sh`, and `taskboard/taskboard_core/notifications.py#listen` for T3 Code |
 | A membership or repository-access rule | `src/hub/network` | none yet: the first one sets the pattern |
-| A file intent rule | `src/hub/intents` | `src/hub/conflicts/__init__.py` |
+| A file intent rule | `src/hub/intents` | `src/hub/intents/__init__.py` |
 | Redelivery or expiry of a wake | `src/hub/watcher` | `taskboard/taskboard_core/shepherd.py` (read it; do not edit it) |
 | A pause, resume or handoff rule | `src/hub/watcher` | the wake redelivery in `src/hub/watcher` once built; the shepherd's 3 s loop until then |
 | A snapshot or work record | `src/local/daemon`, with its schema `src/contract/schemas/work_record.json` and a fixture | `src/contract/fixtures` |

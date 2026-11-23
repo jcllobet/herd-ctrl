@@ -159,15 +159,15 @@ Everyone works on main in their own checkout. Before an agent's edit tool call l
 stateDiagram-v2
     [*] --> held: granted under the task's live claim
     held --> released: its commit is on origin/main
-    held --> parked: the controller stops (pause, lapsed lease, removal, a question)
+    held --> parked: the controller stops (pause, lapsed lease, removal, a question to a person)
     parked --> held: the task's next controller resumes or claims it
-    held --> freed: the task goes back on the board, or ends
+    held --> freed: the task ends
     parked --> freed: the park deadline, or the task ends
     released --> [*]
     freed --> [*]
 ```
 
-A former controller whose task moved to another agent has its edits refused with "task 12 moved to jan/claude", and so is its push of that task's work.
+A former controller whose task moved to another agent has its edits in that task's parts of files refused with "task 12 moved to jan/claude", and so is its push of that task's work.
 
 ## Start a hub
 

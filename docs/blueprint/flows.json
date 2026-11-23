@@ -460,10 +460,12 @@
     "src/local/guard"
    ],
    "entry": "src/local/guard/__init__.py",
-   "purpose": "the pre-edit hook client: asks the hub for a file intent before an edit, and denies the edit with the holder's note while another agent holds the region",
+   "purpose": "the pre-edit hook client: turns each edit tool call into the regions it changes, checks the checkout has what landed, and asks the daemon whether a push may go",
    "contract": [
-    "check_edit",
-    "note_read"
+    "edit_regions",
+    "behind",
+    "pending",
+    "changed_in"
    ]
   },
   {
@@ -602,9 +604,10 @@
    "purpose": "who holds which region of which file in which repository, from the grant until the change is on main",
    "contract": [
     "request",
-    "release_on_main",
-    "holder",
-    "note_interest"
+    "check",
+    "release",
+    "live",
+    "follow_task"
    ]
   },
   {
@@ -881,7 +884,7 @@
     "G-02",
     "G-07"
    ],
-   "trigger": "every edit tool call in every harness",
+   "trigger": "every edit tool call (Edit, Write, MultiEdit, NotebookEdit, apply_patch) in every harness; reads and shell commands never ask",
    "mechanisms": [
     "m-identity"
    ],
@@ -892,32 +895,43 @@
     {
      "section": "local",
      "component": "guard",
-     "what": "the harness's pre-edit hook sends repo, file, the text being replaced and the task id",
-     "event": "intent.request"
+     "what": "the pre-edit hook turns the edit into the regions it changes (a Python symbol, the code outside any symbol, or the whole file) and asks under the session's held task; a session with no task checks them without taking an intent",
+     "event": "intent.request",
+     "at": "src/local/daemon/seams.py#Guard.pre_tool"
     },
     {
      "section": "hub",
      "component": "intents",
-     "what": "grant when nobody holds an overlapping region; otherwise name the holder and its task",
-     "event": "intent.decided"
+     "what": "grant under the task's live claim when no other task holds or parked an overlapping region; otherwise deny with the holder's task, agent and note, and record intent.denied with both tasks",
+     "event": "intent.granted",
+     "at": "src/hub/intents/__init__.py#request"
     },
     {
      "section": "local",
      "component": "guard",
-     "what": "allow, or deny with the holder's note so the agent edits elsewhere or waits",
-     "event": "intent.reply"
+     "what": "allow, or deny with one line naming the holder, its note and what to do; at the grant, deny with pull first while the checkout lacks a commit that released a region of that file",
+     "event": "intent.reply",
+     "at": "src/local/daemon/seams.py#Guard._ask"
     }
    ],
    "failures": [
     {
      "step": 2,
-     "what": "hub unreachable: allow, log intent.unchecked, and check again at push"
+     "what": "hub unreachable or slower than the hook: allow, log intent.unchecked; the pre-push hook checks the pushed regions"
+    },
+    {
+     "step": 2,
+     "what": "the claim is not live: refuse the edit with task <id> moved to <agent>, or with the task's state; the daemon posts its unsaved edits as late work"
     }
    ],
    "edge_cases": [
     {
-     "condition": "the same agent asks again for a region it holds",
-     "expected": "granted at once, no message"
+     "condition": "the same task asks again for a region it holds",
+     "expected": "granted at once, nothing added"
+    },
+    {
+     "condition": "an edit through a shell command",
+     "expected": "not seen before it lands; the pre-push hook refuses the push when it changed a region another task holds"
     }
    ],
    "critical": true
@@ -1885,7 +1899,7 @@
     "G-02",
     "G-07"
    ],
-   "trigger": "an agent's harness is about to read or edit a file",
+   "trigger": "an agent's harness is about to edit a file",
    "mechanisms": [
     "m-intent",
     "m-identity"
@@ -1897,49 +1911,63 @@
     {
      "section": "local",
      "component": "guard",
-     "what": "a read records interest in the file, silently",
-     "event": "intent.interest"
+     "what": "a read or a shell command never asks for an intent and is never blocked",
+     "event": "intent.unchecked",
+     "at": "src/local/daemon/seams.py#Guard.pre_tool"
     },
     {
      "section": "local",
      "component": "guard",
-     "what": "an edit asks for the region it replaces before the edit lands",
-     "event": "intent.request"
+     "what": "an edit asks for the regions it changes before the edit lands",
+     "event": "intent.request",
+     "at": "src/local/daemon/seams.py#Guard._ask"
     },
     {
      "section": "hub",
      "component": "intents",
-     "what": "free: grant, and the agent pulls main before editing",
-     "event": "intent.granted"
+     "what": "free: grant, and the agent pulls main first when the checkout lacks a commit that released a region of that file",
+     "event": "intent.granted",
+     "at": "src/hub/intents/__init__.py#request"
+    },
+    {
+     "section": "hub",
+     "component": "intents",
+     "what": "held or parked by another task: deny with the holder's task, agent and note, and record intent.denied with both tasks",
+     "event": "intent.denied",
+     "at": "src/hub/intents/__init__.py#_deny"
     },
     {
      "section": "hub",
      "component": "conflicts",
-     "what": "held by another agent: open a coordination thread on the holder's task and deny with the holder's note",
+     "what": "open a coordination thread on the holder's task from intent.denied (phase 7)",
      "event": "intent.overlap"
     },
     {
      "section": "local",
      "component": "adapters",
-     "what": "the denied agent edits elsewhere or waits for the thread to settle",
+     "what": "the denied agent edits elsewhere or waits and asks again",
      "event": "intent.waiting",
-     "waits": "the coordination thread to settle"
+     "waits": "the holder's change to reach origin/main"
     }
    ],
    "failures": [
     {
      "step": 2,
-     "what": "hook timeout over 1 s: allow and record intent.unchecked; the pre-push check catches it"
+     "what": "hook timeout or hub unreachable: allow and record intent.unchecked; the pre-push hook catches it"
     }
    ],
    "edge_cases": [
     {
      "condition": "both agents edit different functions of one file",
-     "expected": "both granted; one note each way, no wait"
+     "expected": "both granted; no wait"
     },
     {
      "condition": "the holder's session dies",
-     "expected": "the intent lapses with its lease and the waiter is granted"
+     "expected": "its lease lapses, the task pauses and the intent is parked on it until the task's next controller takes it or the park deadline frees it"
+    },
+    {
+     "condition": "a session that holds no task edits",
+     "expected": "the person's own work: allowed without an intent unless another task holds or parked that region"
     }
    ],
    "critical": true,
@@ -2509,8 +2537,9 @@
     {
      "section": "local",
      "component": "guard",
-     "what": "the commit contains only regions the agent holds",
-     "event": "main.commit"
+     "what": "the pre-push hook refuses a push to main whose commits change a region another task holds or parked, or a task's work after the task moved",
+     "event": "main.push_checked",
+     "at": "src/local/daemon/seams.py#Guard.pre_push"
     },
     {
      "section": "local",
@@ -2527,8 +2556,9 @@
     {
      "section": "hub",
      "component": "intents",
-     "what": "release the intent once the commit is on origin/main",
-     "event": "intent.released"
+     "what": "release the intent once the commit that changed its region is on origin/main and the checkout has no further change in it",
+     "event": "intent.released",
+     "at": "src/hub/intents/__init__.py#release"
     }
    ],
    "failures": [
@@ -2539,16 +2569,24 @@
     {
      "step": 2,
      "what": "rebase conflict outside held regions: the agent resolves it and notes it in its task thread"
+    },
+    {
+     "step": 1,
+     "what": "daemon or hub unreachable: the push goes ahead unchecked, with one line saying so"
     }
    ],
    "edge_cases": [
     {
      "condition": "two agents share one checkout on one laptop",
-     "expected": "each commits only its own held hunks"
+     "expected": "the pre-push hook treats the live tasks of every session in that checkout as its own"
     },
     {
      "condition": "the agent's laptop sleeps before pushing",
-     "expected": "the intent lapses with the lease; the next holder pulls first"
+     "expected": "the intent is parked on the task; nobody else takes the region until the task's next controller or the park deadline"
+    },
+    {
+     "condition": "the task is completed with changes not on origin/main",
+     "expected": "the daemon refuses the completion until they are pushed"
     }
    ],
    "critical": true,
@@ -4992,6 +5030,239 @@
    "source": "DECISIONS.md, Phase 4 fix round 2",
    "supersedes": "D128",
    "reconsider_when": "A key file with another name is common"
+  },
+  {
+   "id": "D139",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "guard"
+   ],
+   "question": "What is the unit of a file intent?",
+   "decision": "A Python symbol where the file parses (deliver, Cart.total), <module> for the lines outside every top-level function and class, and * for the whole file: any file that is not Python or does not parse, and any file created or deleted. An edit claims every symbol whose own lines changed (a method's change claims the method, not its class) and <module> when the lines outside the symbols changed, which includes the blank lines a new function adds",
+   "why": "Symbols are stable across checkouts; line ranges shift under each laptop's uncommitted edits, so the hub cannot compare two laptops' line numbers. Claiming <module> for an added function makes two agents that both append at the same spot take turns instead of meeting in a rebase",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "A second language needs symbols, or <module> is contended in practice"
+  },
+  {
+   "id": "D140",
+   "date": "2026-11-23",
+   "about": [
+    "intents"
+   ],
+   "question": "When do two regions overlap?",
+   "decision": "One function, contract.regions.overlaps: either is *, or they are equal, or one is a symbol inside the other (Cart and Cart.total). <module> overlaps only itself and *",
+   "why": "The hub and the daemon (release, pre-push) must agree on one rule",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "Regions gain line ranges"
+  },
+  {
+   "id": "D141",
+   "date": "2026-11-23",
+   "about": [
+    "guard",
+    "intents"
+   ],
+   "question": "How does an agent pull main at the moment its intent is granted, without touching the person's work?",
+   "decision": "The grant names the newest commits (up to 10 per file) that released a region of each file. The daemon checks the checkout has them and that HEAD has every commit of its origin/main ref touching the file; if not, the edit is denied with: pull first with git pull --rebase --autostash, then edit again. The intent stays held meanwhile. Pastor never runs a fetch, merge or rebase on the person's checkout",
+   "why": "Mainline.tla needs the pull at grant; running git pull behind the person's back could rebase their uncommitted work",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "Agents ignore the instruction in practice"
+  },
+  {
+   "id": "D142",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "daemon"
+   ],
+   "question": "What releases an intent, and what does the hub check?",
+   "decision": "The daemon releases a held region when a commit on origin/main, made after the grant, changed that region and the checkout has no further change in it against origin/main; it reports the commit with POST /v1/intents/release. The hub accepts it only under the task's live claim, only for intents the task holds, and only with a full hex commit id. A commit only on the laptop releases nothing",
+   "why": "The hub cannot read git; the daemon of the task's controller is the one place that can see origin/main and the checkout. Requiring no further change keeps a half-pushed region held",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "The hub reads the git host (GitHub API) itself"
+  },
+  {
+   "id": "D143",
+   "date": "2026-11-23",
+   "about": [
+    "guard"
+   ],
+   "question": "What happens to an edit made through a shell command?",
+   "decision": "The pre-edit hook cannot see it before it lands, so it is not checked there. The pre-push hook computes the regions every pushed commit changed and refuses the push when another task holds or parked one of them",
+   "why": "Parsing arbitrary shell commands for writes is unbounded; the commit is where the change becomes visible",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "A harness reports file writes of shell commands before they happen"
+  },
+  {
+   "id": "D144",
+   "date": "2026-11-23",
+   "about": [
+    "guard"
+   ],
+   "question": "Is an edit by a session that holds no task allowed?",
+   "decision": "Yes: it is the person's own work, allowed without an intent, unless another task holds or parked an overlapping region, which denies it with that task's note",
+   "why": "People keep working on main normally; a region another task holds is still not theirs to change behind it",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "People want their own sessions to take intents"
+  },
+  {
+   "id": "D145",
+   "date": "2026-11-23",
+   "about": [
+    "guard",
+    "install"
+   ],
+   "question": "How is a push to main checked?",
+   "decision": "pastor install claude --pre-push (the owner's consent at install) writes a git pre-push hook that runs pastor pre-push, which asks the daemon. An existing pre-push hook is moved to pre-push.pastor-chained and runs first; a repository with core.hooksPath gets no hook and is told the line to add. An unreachable daemon lets the push go with one line saying it was not checked",
+   "why": "Only a git hook can stop a push; the daemon sees a push only after it happened",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "A harness exposes a pre-push signal of its own"
+  },
+  {
+   "id": "D146",
+   "date": "2026-11-23",
+   "about": [
+    "guard",
+    "intents"
+   ],
+   "question": "Does a read record interest in a file?",
+   "decision": "No. A read, and a shell command, never ask the hub and are never blocked; only Edit, Write, MultiEdit, NotebookEdit and apply_patch ask",
+   "why": "Interest had no reader until phase 7, and every hub call on a read costs hook time",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "Phase 7's coordination needs to know who read what"
+  },
+  {
+   "id": "D147",
+   "date": "2026-11-23",
+   "about": [
+    "intents"
+   ],
+   "question": "What happens to a task's intents when its controller stops, and after?",
+   "decision": "Parked on any move out of working or checkin that does not finish the task (pause of any reason, lapsed lease, member removed, access lost, a question to a person). Moved to whoever next controls the task (resume, claim, handoff claim). Freed when the task goes back to ready (the park deadline, a person's answer, Board) or ends (completed, canceled, failed, taken outside Pastor). The task's own park timer frees them; there is no second timer",
+   "why": "WorkRecord.tla: intents follow the task; the lapse and agentintent configurations break",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "Blocked tasks wait long for people in practice"
+  },
+  {
+   "id": "D148",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "daemon"
+   ],
+   "question": "How are a former controller's edits and pushes refused?",
+   "decision": "An intent route asked under a dead claim answers 409 task_moved, task <id> moved to <agent>, when another agent controls or paused the task. The daemon then keeps that note for the session and refuses every edit of that session until it claims or resumes a task, and the pre-push check refuses a push changing any region the moved task ever held",
+   "why": "The session believes it still works on the task; the regions may have been freed at the deadline before the next controller took any",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "Sessions often switch tasks without claiming"
+  },
+  {
+   "id": "D149",
+   "date": "2026-11-23",
+   "about": [
+    "daemon"
+   ],
+   "question": "May a task complete while its changes are not on main?",
+   "decision": "No. The daemon refuses a completion while any region the task holds has changes not on origin/main, with the regions named; the hub frees a completed task's intents",
+   "why": "Freeing them at completion with the change still on the laptop lets another task edit the region on an old base",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "Tasks are completed by people on the board"
+  },
+  {
+   "id": "D150",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "conflicts"
+   ],
+   "question": "What happens to the touch guard, holds and conflicts?",
+   "decision": "Deleted: touches, the hold state, the 15 minute touch window, the signature-only verdict and the conflict detector built on them, with their routes, schemas, tables and tests. A denied intent is the seam: the intent.denied event carries both tasks, agents and notes, the file and both regions, and its thread is the holder's task. Decisions (the ladder) stay as they are",
+   "why": "Two mechanisms for one rule would drift; phase 7 builds coordination threads on denied intents",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "Phase 7"
+  },
+  {
+   "id": "D151",
+   "date": "2026-11-23",
+   "about": [
+    "intents"
+   ],
+   "question": "How does the board see intents?",
+   "decision": "GET /v1/intents?repo= lists held and parked intents, and the hub labels each task's Board root pastor.intent=<file>#<region>, the task's regions joined by comma and space, cut at 256 characters with +N more. The label is synced by the hub's tick, never in the hook's request",
+   "why": "A Board label holds one value of at most 256 characters, and a Board write in the hook's path would add its latency",
+   "by": "phase 5",
+   "source": "DECISIONS.md, Phase 5",
+   "reconsider_when": "Board gains multi-valued labels"
+  },
+  {
+   "id": "D152",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "guard"
+   ],
+   "question": "What is the unit of a file intent?",
+   "decision": "As D139, and: a name is any Python identifier, non-ASCII included; a file with more than 50 changed parts, or a part with no valid name, is claimed whole (*); same-named definitions (overloads) are one region; the file is named by its path on disk, resolved through links and the disk's own letter case; an edit the daemon cannot match to the file's text takes no intent and is checked against the whole file, denied when another task holds any part of it",
+   "why": "The red team made a case-variant path, an overload, a non-ASCII name and a 51-function edit each slip past the check",
+   "by": "phase 5 red team",
+   "source": "DECISIONS.md, Phase 5 red team",
+   "supersedes": "D139",
+   "reconsider_when": "A second language needs symbols"
+  },
+  {
+   "id": "D153",
+   "date": "2026-11-23",
+   "about": [
+    "intents"
+   ],
+   "question": "What happens to a task's intents when its controller stops, and after?",
+   "decision": "Parked whenever the task leaves working or checkin without ending (pause of any reason, lapsed lease, removal, access lost, a question to a person, taken by a Board client outside Pastor, a return to ready other than the park deadline). Moved to the task's next controller. Freed at the park deadline, after the park time on a ready task nobody claimed (the watcher's tick), or when the task ends (completed, canceled, failed)",
+   "why": "The red team showed a person's answer to a task's question freed its regions while the work sat only in the checkout",
+   "by": "phase 5 red team",
+   "source": "DECISIONS.md, Phase 5 red team",
+   "supersedes": "D147",
+   "reconsider_when": "Blocked tasks get their own deadline"
+  },
+  {
+   "id": "D154",
+   "date": "2026-11-23",
+   "about": [
+    "intents",
+    "daemon"
+   ],
+   "question": "How are a former controller's edits and pushes refused?",
+   "decision": "A request under a dead claim answers 409 task_moved. The daemon keeps a moved note per task for the session, also after the session claims another task. Edits of that session, without a live task, that overlap any region the moved task ever held are refused with the note; its other edits are the person's own work. A push from that checkout changing a region the moved task ever held is refused with the note while another agent controls or paused the task",
+   "why": "The red team showed claiming another task dropped the note and let the old work be pushed, and a blanket refusal blocked the person's own work in free regions",
+   "by": "phase 5 red team",
+   "source": "DECISIONS.md, Phase 5 red team",
+   "supersedes": "D148",
+   "reconsider_when": "Sessions switch tasks without claiming"
+  },
+  {
+   "id": "D155",
+   "date": "2026-11-23",
+   "about": [
+    "guard"
+   ],
+   "question": "What else may stop a push to main?",
+   "decision": "A push carrying more than 200 commits is refused as unchecked; merge commits are read against their first parent; a hub answer other than success or unreachable refuses the push with the hub's message. A completion is refused while a held region has changes in the working tree, in a stash or on a local branch that origin/main lacks",
+   "why": "The red team pushed a held region behind 200 commits, and completed a task with its work in a stash",
+   "by": "phase 5 red team",
+   "source": "DECISIONS.md, Phase 5 red team",
+   "reconsider_when": "Pushes of more than 200 commits are common"
   }
  ],
  "build_first": [
@@ -5533,7 +5804,7 @@
     "an intent belongs to a task and is granted only under that task's live claim; the same task asking again is granted",
     "the holder pulls main when the intent is granted: an edit waits until the checkout has every commit that released a region of that file (statecharts/mainline)",
     "an intent is released only when the commit that changed its region is on origin/main and the checkout has no further change in it (statecharts/mainline)",
-    "when the task's controller stops it is parked on the task and moved to the next controller of the task; it is freed when the task goes back on the board (the park deadline) or ends (statecharts/workrecord)",
+    "when the task's controller stops, or the task returns to ready unclaimed, it is parked on the task and moved to the task's next controller; it is freed at the park deadline, after the park time on a ready task nobody claimed, or when the task ends (statecharts/workrecord)",
     "a read never asks for an intent and is never blocked"
    ],
    "states": {
@@ -5545,7 +5816,6 @@
       "on": {
        "ON_MAIN": "released",
        "CONTROLLER_STOPPED": "parked",
-       "BACK_ON_BOARD": "freed",
        "TASK_ENDED": "freed"
       }
      },
