@@ -26,6 +26,7 @@ def denied(reply: dict) -> bool:
 
 
 HOOK_S = 0.9
+HOOK_MAX_S = 1.5
 PULL = ("Pastor: origin/main has a change to {files} that this checkout does not have yet (commit {commit}). The part "
         "you are editing is yours now, so nobody else will change it: pull first with git pull --rebase --autostash, "
         "then make this edit again.")
@@ -35,16 +36,28 @@ LOST = ("Pastor: {why}, so this session no longer controls it, and this part of 
 PAUSED = ("Pastor: {why}. Pastor takes the task back for this session if this session paused it; otherwise claim "
           "or resume a task with pastor_task before you edit again.")
 PUSH_S = 10.0
-PUSH_COMMITS = 200
 PUSH_FILES = 50
 PUSH_HELD = ("Pastor refused this push: {wanted} is {how} task {task} \"{note}\" ({agent}) until its change is on "
              "origin/main. Take that change out of your commits, or wait for it to land and rebase, then push again.")
 PUSH_MOVED = "Pastor refused this push: {moved}, and {wanted} is that task's work. Its new controller carries it on."
-TOO_MANY = ("Pastor refused this push: it carries more than {limit} commits, more than Pastor checks. Push them to "
-            "main in smaller pieces.")
+DROPS = ("Pastor refused this push: it would remove commits that are on {remote}'s main, and with them other "
+         "people's work. Pull them with git pull --rebase, then push without --force.")
+UNREAD = "Pastor refused this push: git could not compare it with {remote}'s main."
 UNCHECKED = "Pastor refused this push: the hub refused to check it ({why})."
 HELD = ("Pastor: {wanted} is {how} task {task} \"{note}\" ({agent}) until its change is on origin/main. Edit another "
         "part of the file, or wait and try again later.")
+
+
+def hook_seconds() -> float:
+    text = os.environ.get("PASTOR_INTENT_S", "")
+    try:
+        value = float(text) if text else HOOK_S
+    except ValueError:
+        value = 0.0
+    if not 0 < value <= HOOK_MAX_S:
+        raise PastorError("invalid_input", f"PASTOR_INTENT_S must be more than 0 and at most {HOOK_MAX_S} seconds, got "
+                          f"{text!r}", f"Unset it for the default of {HOOK_S} s: Claude Code stops the edit hook at 2 s.")
+    return value
 
 
 def _parts(edits: List[dict]) -> List[List[dict]]:
@@ -58,6 +71,7 @@ def _how(blocked: dict) -> str:
 class Guard:
     def __init__(self, d):
         self.d = d
+        self.hook_s = hook_seconds()
         self._roots: Dict[str, str] = {}
 
     def root(self, cwd: str) -> str:
@@ -74,26 +88,21 @@ class Guard:
         except Exception as exc:
             log_event("intent.unchecked", agent=s.agent, tool=tool_name, error=repr(exc))
             return {}
-        edits = [{"file": file, "regions": wanted} for file, wanted in found.wanted.items()]
-        if not edits and not found.unmatched:
+        edits = [{"file": file, "regions": wanted} for file, wanted in found.items()]
+        if not edits:
             return {}
         claims = self.d.work.held(s) or self.d.work.paused(s)
         try:
-            if found.unmatched:
-                reason = self._check(s, [{"file": found.unmatched, "regions": [regions.WHOLE_FILE]}], claims)
-            elif claims:
-                reason = self._ask(s, root, *claims[0], edits)
-            else:
-                reason = self._check(s, edits, [])
+            reason = self._ask(s, root, *claims[0], edits) if claims else self._check(s, edits, [])
         except HubUnreachable:
-            log_event("intent.unchecked", agent=s.agent, files=sorted(found.wanted))
+            log_event("intent.unchecked", agent=s.agent, files=sorted(found))
             return {}
-        log_event("intent.reply", agent=s.agent, files=sorted(found.wanted), denied=bool(reason))
+        log_event("intent.reply", agent=s.agent, files=sorted(found), denied=bool(reason))
         return adapters.verb(s.harness or "", "intent")(reason)
 
-    def _call(self, s: Session, path: str, body: dict, timeout: float = HOOK_S) -> Tuple[int, dict]:
+    def _call(self, s: Session, path: str, body: dict, timeout: Optional[float] = None) -> Tuple[int, dict]:
         try:
-            status, answer = self.d.hub.call_as(s, path, body, timeout=timeout)
+            status, answer = self.d.hub.call_as(s, path, body, timeout=timeout or self.hook_s)
         except Refused as refused:
             status, answer = refused.status, refused.payload
         return status, answer if isinstance(answer, dict) else {}
@@ -152,19 +161,17 @@ class Guard:
         target = "refs/heads/" + target.rsplit("/", 1)[1] if target else "refs/heads/main"
         wanted: Dict[str, set] = {}
         for update in updates:
-            if update.get("remote_ref") != target or not update.get("local_sha", "").strip("0"):
+            if update.get("remote_ref") != target:
                 continue
-            known = update.get("remote_sha", "").strip("0")
-            span = [update["local_sha"], f"^{update['remote_sha']}"] if known else \
-                [update["local_sha"], "--not", f"--remotes={remote}"]
-            commits = (guard.git(root, "rev-list", f"--max-count={PUSH_COMMITS + 1}", *span) or "").split()
-            if len(commits) > PUSH_COMMITS:
-                return {"refused": [TOO_MANY.format(limit=PUSH_COMMITS)]}
-            for commit in commits:
-                listed = guard.git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", "-m",
-                                   "--first-parent", "-z", commit)
-                for file in filter(None, (listed or "").split("\0")):
-                    wanted.setdefault(file, set()).update(guard.changed_in(root, commit, file))
+            tip, there = (sha if sha.strip("0") else None for sha in (update.get("local_sha", ""),
+                                                                      update.get("remote_sha", "")))
+            if there and (tip is None or guard.git(root, "merge-base", "--is-ancestor", there, tip) is None):
+                return {"refused": [DROPS.format(remote=remote)]}
+            found = guard.pushed(root, there, tip) if tip else {}
+            if found is None:
+                return {"refused": [UNREAD.format(remote=remote)]}
+            for file, names in found.items():
+                wanted.setdefault(file, set()).update(names)
         sessions = [s for s in list(self.d.state.sessions.values())
                     if s.harness and s.cwd and os.path.realpath(self.root(s.cwd)) == root]
         if not wanted or not sessions:

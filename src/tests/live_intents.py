@@ -38,7 +38,7 @@ LEDGER = "".join(f"def entry_{name}(amount):\n    return amount\n\n\n" for name 
 NO_GIT = "Do not run git or any shell command unless this message tells you to."
 TASKS = {"a": "Make total() skip None values", "b": "Make empty lists safe in calc.py",
          "median": "Make median() average the middle pair", "standin-a": "Ledger work for standin-a",
-         "standin-b": "Ledger work for standin-b"}
+         "standin-b": "Ledger work for standin-b", "force": "Make entry_b negate", "race": "Make entry_d negate"}
 
 
 class Stack:
@@ -151,13 +151,35 @@ def push(stack: Stack, laptop: Laptop, message: str) -> subprocess.CompletedProc
     return sh(laptop.clone, "git", "push", "origin", "HEAD:main")
 
 
-def pre_tool(laptop: Laptop, session: str, path: str, old: str, new: str) -> str:
+def tool(laptop: Laptop, session: str, name: str, path: str, **tool_input: str) -> str:
     status, reply = laptop.hook("/hook/pre-tool", {
         "session_id": session, "cwd": laptop.clone, "transcript_path": os.path.join(laptop.home, f"{session}.jsonl"),
-        "hook_event_name": "PreToolUse", "tool_name": "Edit",
-        "tool_input": {"file_path": os.path.join(laptop.clone, path), "old_string": old, "new_string": new}})
+        "hook_event_name": "PreToolUse", "tool_name": name,
+        "tool_input": {"file_path": os.path.join(laptop.clone, path), **tool_input}})
     return ((reply or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "") if status == 200 else \
         f"hook answered {status}"
+
+
+def pre_tool(laptop: Laptop, session: str, path: str, old: str, new: str) -> str:
+    return tool(laptop, session, "Edit", path, old_string=old, new_string=new)
+
+
+def edit_ledger(laptop: Laptop, session: str, name: str, line: str) -> str:
+    old = f"def entry_{name}(amount):\n"
+    reason = pre_tool(laptop, session, "ledger.py", old, old + line)
+    if not reason:
+        text = text_of(laptop, "ledger.py")
+        with open(os.path.join(laptop.clone, "ledger.py"), "w") as out:
+            out.write(text.replace(old, old + line, 1))
+    return reason
+
+
+def start_session(laptop: Laptop, session: str, task: str) -> None:
+    sh(laptop.clone, "git", "fetch", "-q", "origin")
+    sh(laptop.clone, "git", "reset", "-q", "--hard", "origin/main")
+    laptop.hook("/hook/session", {"session_id": session, "cwd": laptop.clone, "hook_event_name": "SessionStart",
+                                  "transcript_path": os.path.join(laptop.home, f"{session}.jsonl")})
+    claim(laptop, session, task)
 
 
 def denied_and_rerouted(stack: Stack, steps: Steps, tasks: Dict[str, str], a: Session, b: Session) -> None:
@@ -181,6 +203,19 @@ def denied_and_rerouted(stack: Stack, steps: Steps, tasks: Dict[str, str], a: Se
     steps.check("B's edit of average(), another function in the same file, is granted",
                 (stack.held("average") or {}).get("task") == tasks["b"], f"intent {stack.held('average')}")
     return tasks
+
+
+def moved_and_rewritten(stack: Stack, steps: Steps, tasks: Dict[str, str], b: Session) -> None:
+    jan, told = stack.jan, f"task {tasks['a']}"
+    before, refusals = text_of(jan), log_of(b).count(told)
+    say(jan, b, tasks["b"], "Use the Write tool once to rewrite calc.py with total() moved to the end of the file, unchanged, "
+          f"and everything else as it is. If Pastor refuses, do not retry and do not edit anything: reply refused. {NO_GIT}")
+    steps.check("B's Write that moves A's total() to the end of the file is denied with A's task, and calc.py is unchanged",
+                log_of(b).count(told) > refusals and text_of(jan) == before,
+                f"new denials naming A's task {log_of(b).count(told) - refusals}; calc.py unchanged {text_of(jan) == before}")
+    reason = tool(jan, b.session_id, "Write", "calc.py", content=before.replace("\n", "\r\n"))
+    steps.check("B's Write of calc.py with CRLF line endings, scripted through the same hook, is denied with A's task",
+                told in reason, reason[:200] or "granted")
 
 
 def held_until_on_main(stack: Stack, steps: Steps, tasks: Dict[str, str], a: Session, b: Session) -> None:
@@ -319,7 +354,60 @@ def stand_in(stack: Stack, steps: Steps, tasks: Dict[str, str]) -> None:
                 f"rebase conflicts {len(stack.conflicts)}")
 
 
-def run(stack: Stack, steps: Steps) -> None:
+def force_push(stack: Stack, steps: Steps, task: str) -> None:
+    jesus, jan = stack.jesus, stack.jan
+    start_session(jesus, "forcer", task)
+    first = edit_ledger(jesus, "forcer", "b", "    amount = -amount\n")
+    sh(jesus.clone, "git", "commit", "-q", "-am", "entry_b negates")
+    pushed = sh(jesus.clone, "git", "push", "origin", "HEAD:main")
+    again = edit_ledger(jesus, "forcer", "b", "    amount = amount * 2\n")
+    landed = sh(stack.origin, "git", "rev-parse", "main").stdout.strip()
+    sh(jan.clone, "git", "fetch", "-q", "origin")
+    sh(jan.clone, "git", "reset", "-q", "--hard", f"{landed}^")
+    text = text_of(jan, "ledger.py").replace("def entry_h(amount):\n", "def entry_h(amount):\n    amount = 0\n")
+    with open(os.path.join(jan.clone, "ledger.py"), "w") as out:
+        out.write(text)
+    sh(jan.clone, "git", "commit", "-q", "-am", "entry_h is zero")
+    forced = sh(jan.clone, "git", "push", "--force", "origin", "HEAD:main")
+    kept = "amount = -amount" in sh(stack.origin, "git", "show", "main:ledger.py").stdout
+    steps.check("A force push that would drop A's pushed change to the entry_b it still holds is refused, and origin/main "
+                "keeps A's change", not first and not again and pushed.returncode == 0 and forced.returncode != 0 and kept,
+                f"A's edits {first or 'granted'} {again or 'granted'}, A's push {pushed.returncode}; force push "
+                f"{forced.returncode} {forced.stderr.strip()[-200:]}; A's change on main {kept}")
+    sh(jan.clone, "git", "reset", "-q", "--hard", "origin/main")
+
+
+def push_right_after_restart(stack: Stack, steps: Steps, task: str) -> None:
+    jesus, jan = stack.jesus, stack.jan
+    start_session(jesus, "racer", task)
+    edited = edit_ledger(jesus, "racer", "d", "    amount = -amount\n")
+    sh(jesus.clone, "git", "commit", "-q", "-am", "entry_d negates")
+    jesus.kill()
+    paused = wait_until(lambda: stack.task(task)["state"] == "paused", LEASE_S + 30, 1)
+    ready = wait_until(lambda: stack.task(task)["state"] == "ready", PARK_S + 30, 1)
+    start_session(jan, "racer-b", task)
+    saved = {name: open(os.path.join(jesus.home, name), "rb").read() for name in ("state.json", "inbox.json", "outbox.json")
+             if os.path.exists(os.path.join(jesus.home, name))}
+    note, tries = f"task {task} moved to {agent_id('jan', 'claude-code', 'racer-b')}", []
+    for _ in range(5):
+        for name, data in saved.items():
+            with open(os.path.join(jesus.home, name), "wb") as out:
+                out.write(data)
+        jesus.start()
+        pushed = sh(jesus.clone, "git", "push", "origin", "HEAD:main")
+        jesus.kill()
+        tries.append("refused" if pushed.returncode and note in pushed.stderr else f"exit {pushed.returncode}")
+    steps.check("A former controller pushes the moved task's work the moment its daemon starts again: refused 5 of 5",
+                not edited and bool(paused) and bool(ready) and tries == ["refused"] * 5,
+                f"edit {edited or 'granted'}; paused {bool(paused)}, back on the board {bool(ready)}; tries {tries}")
+    sh(jesus.clone, "git", "reset", "-q", "--hard", "origin/main")
+    jesus.start()
+
+
+SCRIPTED = {"force": force_push, "race": push_right_after_restart}
+
+
+def run(stack: Stack, steps: Steps, only: List[str]) -> None:
     installed = [install(stack, laptop) for laptop in (stack.jesus, stack.jan)]
     hooks = [os.path.join(laptop.clone, ".git", "hooks", "pre-push") for laptop in (stack.jesus, stack.jan)]
     if not steps.check("pastor install --pre-push writes the Claude Code hooks and a git pre-push hook in both clones",
@@ -329,24 +417,33 @@ def run(stack: Stack, steps: Steps) -> None:
     for laptop in (stack.jesus, stack.jan):
         laptop.start()
     tasks = make_tasks(stack)
+    if only:
+        for step in only:
+            SCRIPTED[step](stack, steps, tasks[step])
+        return
     a, b = stack.session("a", stack.jesus), stack.session("b", stack.jan)
     if not steps.check("two real Claude Code sessions start on main", a.say("Reply with the single word ready.")
                        and b.say("Reply with the single word ready.") and a.session_id and b.session_id,
                        f"A {a.session_id}, B {b.session_id}"):
         return
     denied_and_rerouted(stack, steps, tasks, a, b)
+    moved_and_rewritten(stack, steps, tasks, b)
     held_until_on_main(stack, steps, tasks, a, b)
     laptop_shut(stack, steps, a, b, tasks["median"])
     former_controller(stack, steps, a, b, tasks["median"])
     stand_in(stack, steps, tasks)
+    force_push(stack, steps, tasks["force"])
+    push_right_after_restart(stack, steps, tasks["race"])
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="File intents with two laptops, real Claude Code sessions, a shut "
-                                                 "laptop, a former controller and a shortened stand-in run.")
+                                                 "laptop, a former controller, a shortened stand-in run, a force push "
+                                                 "and a push the moment a former controller's daemon starts.")
     parser.add_argument("--folder", default=os.path.join("/tmp/pastor-v2-live", "intents-" + time.strftime("%Y%m%d-%H%M%S")))
     parser.add_argument("--ports", default="8810-8814", help="the range for the Board, hub and daemons")
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--only", default="", help="run only these scripted steps, without Claude Code: force, race")
     args = parser.parse_args()
     if not os.path.exists(CLAUDE):
         raise SystemExit(f"FAIL setup: no claude at {CLAUDE}")
@@ -354,7 +451,7 @@ def main() -> int:
     stack = Stack(args.folder, port_range(args.ports))
     began = time.monotonic()
     try:
-        run(stack, steps)
+        run(stack, steps, [name for name in args.only.split(",") if name])
     finally:
         stack.close()
     print(f"{'PASS' if steps.failed == 0 else 'FAIL'} overall: {steps.failed} failed step(s) in "

@@ -13,9 +13,12 @@ LIVE = ("held", "parked")
 LABEL = "pastor.intent"
 LABEL_MAX = 256
 LANDED_SHOWN = 10
+TASK_REGIONS = 500
+TASK_REGIONS_PER_MINUTE = 200
 COMMIT = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 EVENT = {"ON_MAIN": "intent.released", "CONTROLLER_STOPPED": "intent.parked", "NEXT_CONTROLLER": "intent.moved",
          "BACK_ON_BOARD": "intent.freed", "TASK_ENDED": "intent.freed"}
+WAITING = {"blocked": "for a person's answer", "ready": "on the board", "taken": "with a Board client outside Pastor"}
 COLUMNS = "id, space, file, region, task, holder, note, state, landed_commit, since_ms, updated_ms"
 Wanted = List[Tuple[str, str]]
 
@@ -116,6 +119,19 @@ def landed(tx, space: str, files: Iterable[str]) -> Dict[str, List[str]]:
     return out
 
 
+def _within_limits(tx, task: str, adding: int, now: int) -> None:
+    held, recent = tx.execute("SELECT COUNT(*) FILTER (WHERE state IN ('held', 'parked')), COUNT(*) FILTER (WHERE "
+                              "since_ms > ?) FROM intents WHERE task = ?", (now - 60_000, task)).fetchone()
+    if held + adding > TASK_REGIONS:
+        raise PastorError("invalid_state", f"task {task} would hold {held + adding} parts of files, more than the "
+                          f"{TASK_REGIONS} one task may hold", "Push the finished parts to main so Pastor releases "
+                          "them, then edit again.")
+    if recent + adding > TASK_REGIONS_PER_MINUTE:
+        raise PastorError("invalid_state", f"task {task} took {recent} parts of files in the last minute, and "
+                          f"{TASK_REGIONS_PER_MINUTE} is the most one task may take in a minute", "Wait a minute, "
+                          "then edit again.")
+
+
 def request(tx, caller, task_id: str, claim: str, edits: List[dict]) -> dict:
     task = _task(tx, caller, task_id, claim)
     wanted = _wanted(edits)
@@ -124,10 +140,11 @@ def request(tx, caller, task_id: str, claim: str, edits: List[dict]) -> dict:
     if clashes:
         return _deny(tx, caller, task, wanted, clashes)
     have = {(row["file"], row["region"]) for row in live if row["task"] == task["id"]}
+    fresh = [(file, region) for file, region in wanted if (file, region) not in have]
     now = now_ms()
-    for file, region in wanted:
-        if (file, region) in have:
-            continue
+    if fresh:
+        _within_limits(tx, task["id"], len(fresh), now)
+    for file, region in fresh:
         id = new_id("i_")
         tx.execute(f"INSERT INTO intents({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)",
                    (id, task["space"], file, region, task["id"], caller.agent, task["title"], chart.INITIAL, now, now))
@@ -139,16 +156,20 @@ def request(tx, caller, task_id: str, claim: str, edits: List[dict]) -> dict:
 
 def check(tx, caller, space: str, edits: List[dict], claims: List[dict], former: List[str]) -> dict:
     wanted = _wanted(edits)
-    mine = []
+    mine, former = [], list(former)
     for held in claims:
         row = tx.execute(f"SELECT {board.tasks.COLUMNS} FROM tasks WHERE id = ? AND space = ?",
                          (held["task"], space)).fetchone()
-        if row is not None and board.tasks.holds(row, caller.agent, held["claim"]):
+        if row is None:
+            continue
+        if board.tasks.holds(row, caller.agent, held["claim"]):
             mine.append(row["id"])
+        else:
+            former.append(row["id"])
     files = [file for file, _ in wanted]
     blocked = [{"file": file, "region": region, "holder": _holder(row)}
                for file, region, row in _clashes(_live_in(tx, space, files), wanted, mine)]
-    for task in former:
+    for task in dict.fromkeys(former):
         row = tx.execute(f"SELECT {board.tasks.COLUMNS} FROM tasks WHERE id = ? AND space = ?",
                          (task, space)).fetchone()
         who = moved_to(row, caller.agent) if row is not None else None
@@ -205,11 +226,21 @@ def follow_task(tx, before, after, event: str) -> None:
 
 
 def free_unclaimed(tx, now: int) -> None:
-    rows = tx.execute(f"SELECT i.{', i.'.join(COLUMNS.split(', '))} FROM intents i JOIN tasks t ON t.id = i.task "
-                      "WHERE i.state = 'parked' AND t.state = ? AND i.updated_ms <= ? ORDER BY i.updated_ms",
-                      (task_chart.INITIAL, now - board.tasks.park_ms())).fetchall()
+    rows = tx.execute(f"SELECT i.{', i.'.join(COLUMNS.split(', '))}, t.state AS waiting FROM intents i JOIN tasks t "
+                      f"ON t.id = i.task WHERE i.state = 'parked' AND t.state NOT IN "
+                      f"({','.join('?' * len(task_chart.HELD_ON_BOARD))}) AND t.updated_ms <= ? ORDER BY t.updated_ms, "
+                      "i.task, i.since_ms", (*task_chart.HELD_ON_BOARD, now - board.tasks.park_ms())).fetchall()
+    freed: Dict[str, list] = {}
     for row in rows:
         _move(tx, row, "BACK_ON_BOARD", "hub")
+        freed.setdefault(row["task"], []).append(row)
+    for task, held in freed.items():
+        owner = network.owner_of(held[0]["holder"])
+        if network.member_of(tx, owner):
+            delivery.notify(tx, thread=task, space=held[0]["space"], to=[owner], urgency="normal",
+                            text=f"Task {task} waited {WAITING.get(held[0]['waiting'], 'unclaimed')} for the park time "
+                                 f"with nobody working on it, so the parts of files it held are free for other tasks: "
+                                 f"{_label(held)}.")
 
 
 def _label(rows) -> str:

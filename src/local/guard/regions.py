@@ -1,16 +1,24 @@
 import ast
-from typing import Dict, List, Optional, Tuple
+import difflib
+from typing import List, Optional, Set, Tuple
 
-from contract.regions import MAX_REGIONS, MODULE, WHOLE_FILE, is_region
+from contract.regions import MAX_REGIONS, MODULE, WHOLE_FILE, is_region, overlaps
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-Span = Tuple[int, int]
+
+
+def _lines(source: str) -> List[str]:
+    lines = source.split("\n")
+    tail = lines.pop()
+    return [line + "\n" for line in lines] + ([tail] if tail else [])
 
 
 class _Parsed:
     def __init__(self, source: str):
-        self.lines = source.splitlines()
-        self.spans: Dict[str, List[Span]] = {}
+        if "\r" in source.replace("\r\n", ""):
+            raise ValueError("a carriage return that ends no line")
+        self.lines = _lines(source)
+        self.owner = [MODULE] * len(self.lines)
         self._visit(ast.parse(source), "")
 
     def _visit(self, node, scope: str) -> None:
@@ -18,24 +26,38 @@ class _Parsed:
             if isinstance(child, _DEFS):
                 name = scope + child.name
                 first = min([child.lineno] + [d.lineno for d in child.decorator_list])
-                self.spans.setdefault(name, []).append((first, child.end_lineno))
+                self.owner[first - 1:child.end_lineno] = [name] * (child.end_lineno - first + 1)
                 self._visit(child, name + ".")
             elif not isinstance(child, ast.expr):
                 self._visit(child, scope)
 
-    def _own(self, spans: List[Span], children: List[Span]) -> List[str]:
-        return [self.lines[i - 1] for first, last in spans for i in range(first, last + 1)
-                if not any(a <= i <= b for a, b in children)]
 
-    def own(self, name: str) -> List[str]:
-        depth = name.count(".") + 1
-        children = [span for other, spans in self.spans.items()
-                    if other.startswith(name + ".") and other.count(".") == depth for span in spans]
-        return self._own(self.spans[name], children)
+def _slide(lines: List[str], start: int, end: int) -> Tuple[int, int]:
+    up = 0
+    while start - up > 0 and lines[start - up - 1] == lines[end - up - 1]:
+        up += 1
+    down = 0
+    while end + down < len(lines) and lines[start + down] == lines[end + down]:
+        down += 1
+    return up, down
 
-    def module(self) -> List[str]:
-        tops = [span for name, spans in self.spans.items() if "." not in name for span in spans]
-        return self._own([(1, len(self.lines))], tops)
+
+def _changed(old: _Parsed, new: _Parsed) -> Set[str]:
+    touched: Set[str] = set()
+    matcher = difflib.SequenceMatcher(None, old.lines, new.lines, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "delete":
+            up, down = _slide(old.lines, i1, i2)
+        elif tag == "insert":
+            up, down = _slide(new.lines, j1, j2)
+        else:
+            up = down = 0
+        owners = set(old.owner[i1 - up:i2 + down]) | set(new.owner[j1 - up:j2 + down])
+        next_to = {old.owner[i] for i in (i1 - up - 1, i2 + down) if 0 <= i < len(old.lines)} - {MODULE}
+        touched |= owners | {name for name in next_to if not any(overlaps(name, own) for own in owners)}
+    return touched
 
 
 def regions(file: str, before: Optional[str], after: Optional[str]) -> List[str]:
@@ -47,10 +69,7 @@ def regions(file: str, before: Optional[str], after: Optional[str]) -> List[str]
         old, new = _Parsed(before), _Parsed(after)
     except (SyntaxError, ValueError, RecursionError):
         return [WHOLE_FILE]
-    changed = sorted(name for name in set(old.spans) | set(new.spans)
-                     if name not in old.spans or name not in new.spans or old.own(name) != new.own(name))
-    if old.module() != new.module():
-        changed.append(MODULE)
-    if len(changed) > MAX_REGIONS or not all(is_region(name) for name in changed):
+    touched = _changed(old, new)
+    if len(touched) > MAX_REGIONS or not all(is_region(name) for name in touched):
         return [WHOLE_FILE]
-    return changed or [MODULE]
+    return sorted(touched)

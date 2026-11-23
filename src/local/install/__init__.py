@@ -7,7 +7,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from local.install.files import (Change, Hook, json_object, json_text, merge_hooks, object_at, read,
                                         toml_value, with_section, with_table, write)
@@ -64,9 +64,12 @@ def install_claude(argv) -> int:
                         help="let the daemon resume a closed Claude Code session of this project to deliver a wake")
     parser.add_argument("--no-answers", action="store_true",
                         help="never answer another person's question from a fork of this project's sessions")
-    parser.add_argument("--pre-push", action="store_true",
-                        help="add a git pre-push hook to this project that refuses a push to main changing a part "
-                             "of a file another task holds; an existing pre-push hook is kept and runs first")
+    hook = parser.add_mutually_exclusive_group()
+    hook.add_argument("--pre-push", action="store_true",
+                      help="add a git pre-push hook to this project that refuses a push to main changing a part "
+                           "of a file another task holds; an existing pre-push hook is kept and runs first")
+    hook.add_argument("--no-pre-push", action="store_true",
+                      help="remove Pastor's pre-push hook from this project and put back the hook it ran first")
     args = parser.parse_args(argv)
     project, url = _project(args.project), _daemon_url(args.daemon_port)
     ensure_key(load_config().home)
@@ -82,6 +85,8 @@ def install_claude(argv) -> int:
         print(write(change))
     if args.pre_push:
         print(install_pre_push(project, url))
+    elif args.no_pre_push:
+        print(remove_pre_push(project))
     log_event("adapter.installed", harness=CLAUDE, project=project, resume=args.allow_resume, pre_push=args.pre_push)
     print(next_steps(CLAUDE, url))
     return 0
@@ -118,18 +123,26 @@ def _git(project: str, *args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
-def install_pre_push(project: str, url: str) -> str:
+def _pre_push_paths(project: str) -> Tuple[str, str]:
     if not _git(project, "rev-parse", "--git-dir"):
         raise PastorError("invalid_input", f"{project} is not a git repository, so it has no pre-push hook",
                           "Run pastor install --pre-push in the repository's folder.")
+    hooks = os.path.join(project, _git(project, "rev-parse", "--git-path", "hooks"))
+    return os.path.join(hooks, "pre-push"), os.path.join(hooks, CHAINED)
+
+
+def _ours(text: Optional[str]) -> bool:
+    return text is not None and "pastor.py" in text and "pre-push --daemon" in text
+
+
+def install_pre_push(project: str, url: str) -> str:
+    path, chained = _pre_push_paths(project)
     if _git(project, "config", "core.hooksPath"):
         raise PastorError("invalid_input", f"{project} sets core.hooksPath, so its hooks live in a folder Pastor "
                           "leaves alone", "Add this line to the pre-push hook there: " + _pre_push_line(url))
-    hooks = os.path.join(project, _git(project, "rev-parse", "--git-path", "hooks"))
-    path, chained = os.path.join(hooks, "pre-push"), os.path.join(hooks, CHAINED)
     text = read(path)
     said = []
-    if text is not None and not ("pastor.py" in text and "pre-push --daemon" in text):
+    if text is not None and not _ours(text):
         if os.path.exists(chained):
             raise PastorError("invalid_input", f"both {path} and {chained} exist", "Merge them into one, then rerun.")
         os.rename(path, chained)
@@ -137,6 +150,17 @@ def install_pre_push(project: str, url: str) -> str:
     said.append(write(Change(path, read(path), PRE_PUSH.format(chained=CHAINED, **_pre_push_parts(url)))))
     os.chmod(path, 0o755)
     return "\n".join(said)
+
+
+def remove_pre_push(project: str) -> str:
+    path, chained = _pre_push_paths(project)
+    if not _ours(read(path)):
+        return f"{path} is not Pastor's pre-push hook; left as it is"
+    os.remove(path)
+    if os.path.exists(chained):
+        os.rename(chained, path)
+        return f"removed Pastor's pre-push hook; {chained} is {path} again"
+    return f"removed Pastor's pre-push hook {path}"
 
 
 def _pre_push_parts(url: str) -> dict:

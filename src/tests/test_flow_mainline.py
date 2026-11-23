@@ -6,7 +6,7 @@ from unittest import mock
 from contract.platform import now_ms
 from hub.watcher import watch_tick
 from local.daemon.model import agent_id
-from local.install import install_pre_push
+from local.install import install_pre_push, remove_pre_push
 from tests.fake_hub import LocalDaemon
 from tests.task_support import SPACE, HeldCase, git
 from tests.test_flow_file_intent import PAYMENTS, SOURCE, edit
@@ -128,6 +128,12 @@ class PrePushTest(MainlineCase):
         with open(os.path.join(self.folder, "their-hook.log")) as file:
             self.assertEqual(file.read().split(), ["ran", "ran"])
         self.assertEqual(self.push(self.repo, ("    return amount\n", "    return -amount\n")).returncode, 0)
+        self.write(self.other, "    return 1\n", "    return 2\n")
+        git(self.other, "commit", "-q", "-am", "helper")
+        forced = subprocess.run(["git", "push", "--force", "origin", "HEAD:main"], cwd=self.other, capture_output=True,
+                                text=True)
+        self.assertNotEqual(forced.returncode, 0)
+        self.assertIn("remove commits", forced.stderr)
         self.assertEqual(self.daemon.local("pastor_task", {"action": "pause", "task": task}, self.caller("s-a"))[0], 200)
         watch_tick(self.hub.db, now_ms() + 1500)
         self.assertEqual(self.jan.local("pastor_task", {"action": "claim", "task": task}, self.caller("s-j"))[0], 200)
@@ -141,18 +147,13 @@ class PrePushTest(MainlineCase):
         former = self.push(self.repo, ("    return -amount\n", "    return 0 - amount\n"))
         self.assertNotEqual(former.returncode, 0)
         self.assertIn(moved, former.stderr)
-        git(self.repo, "reset", "-q", "--hard", "origin/main")
-        for n in range(3):
-            with open(os.path.join(self.repo, "README.md"), "a") as out:
-                out.write(f"step {n}\n")
-            git(self.repo, "commit", "-q", "-am", f"step {n}")
-        with mock.patch("local.daemon.seams.PUSH_COMMITS", 2):
-            many = subprocess.run(["git", "push", "origin", "HEAD:main"], cwd=self.repo, capture_output=True, text=True)
-        self.assertIn("more than 2 commits", many.stderr)
         status, done = self.jan.local("pastor_task", {"action": "complete", "task": task, "text": "done"},
                                       self.caller("s-j"))
         self.assertEqual(status, 200, done)
         self.assertEqual(self.push(self.repo, ("    return -amount\n", "    return 0 - amount\n")).returncode, 0)
+        remove_pre_push(self.other)
+        with open(os.path.join(hooks, "pre-push")) as file:
+            self.assertIn("their-hook.log", file.read())
 
 
 if __name__ == "__main__":

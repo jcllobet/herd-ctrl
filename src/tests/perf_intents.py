@@ -82,7 +82,8 @@ def hub_ms(folder: str, path: str) -> list:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Pre-edit hook cost with 500 held intents in the repository.")
+    parser = argparse.ArgumentParser(description="Pre-edit and pre-push hook cost with 500 held intents in the "
+                                                 "repository.")
     parser.add_argument("--ports", default="8810-8814")
     parser.add_argument("--folder", default=os.path.join("/tmp/pastor-v2-live", "perf-intents-" + time.strftime("%H%M%S")))
     args = parser.parse_args()
@@ -144,7 +145,22 @@ def main() -> int:
             began = time.perf_counter()
             guard.behind(clone, ["calc.py"], {"calc.py": []})
             git_ms.append((time.perf_counter() - began) * 1000)
+        rewrite = {**session, "hook_event_name": "PreToolUse", "tool_name": "Write",
+                   "tool_input": {"file_path": path, "content": CALC.replace("return x + 0", "return x - 0")}}
+        writes = [hook(url, home, rewrite) for _ in range(SIDE_CALLS)]
+        with open(path, "w") as out:
+            out.write(CALC.replace("return x + 0", "return x - 0"))
+        git("-C", clone, "-c", "user.name=perf", "-c", "user.email=perf@example.invalid", "commit", "-q", "-am", "f0")
+        update = {"local_ref": "refs/heads/main", "local_sha": guard.git(clone, "rev-parse", "HEAD").strip(),
+                  "remote_ref": "refs/heads/main", "remote_sha": guard.git(clone, "rev-parse", "origin/main").strip()}
+        push_ms, pushes = [], []
+        for _ in range(SIDE_CALLS):
+            began = time.perf_counter()
+            pushes.append(call(f"{url}/hook/pre-push", {"root": clone, "remote": "origin", "updates": [update]}))
+            push_ms.append((time.perf_counter() - began) * 1000)
         report = {"held_intents_in_repository": len(listed["intents"]), "seeded": made,
+                  "whole_file_write_hook": summary([t for t, _ in writes]),
+                  "pre_push_check": summary(push_ms), "pushes_allowed": sum(p == (200, {"refused": []}) for p in pushes),
                   "edit_hook": summary(samples), "allowed": decisions.count("allow"),
                   "hub_route_intents_request": summary(hub_side) if hub_side else None,
                   "read_hook_floor": summary([t for t, _ in reads]),
@@ -159,7 +175,8 @@ def main() -> int:
         served.close()
     print(json.dumps(report, indent=1))
     ok = (report["edit_hook"]["p95_ms"] < BUDGET_MS and report["allowed"] == CALLS
-          and report["held_intents_in_repository"] >= HELD and report["denied"] == SIDE_CALLS)
+          and report["held_intents_in_repository"] >= HELD and report["denied"] == SIDE_CALLS
+          and report["pushes_allowed"] == SIDE_CALLS)
     print(f"{'PASS' if ok else 'FAIL'} pre-edit hook p95 {report['edit_hook']['p95_ms']} ms over {CALLS} calls with "
           f"{report['held_intents_in_repository']} held intents (budget {BUDGET_MS} ms)")
     if ok:

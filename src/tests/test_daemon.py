@@ -446,8 +446,8 @@ class HubLinkTest(DaemonCase):
         delivered = len(calls) - 1 - calls[::-1].index(("/v1/receipts", None))
         self.assertIn(("/v1/agents/signal", "heartbeat"), calls[failed:delivered])
 
-    def test_a_restarted_daemon_keeps_heartbeating_its_open_idle_session_past_30_minutes(self):
-        with fake_clock() as clock, mock.patch.object(runtime, "HEARTBEAT_S", 0.1):
+    def test_a_restarted_daemon_heartbeats_its_open_idle_session_at_once_even_past_30_minutes(self):
+        with fake_clock() as clock, mock.patch.object(runtime, "HEARTBEAT_S", 60):
             self.daemon.hook("/hook/session", self.body("SessionStart"), ppid=str(os.getpid()))
             agent = self.hub.wait_for(lambda: next(iter(self.hub.cards), None))
             self.daemon.close()

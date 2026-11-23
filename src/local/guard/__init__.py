@@ -1,18 +1,14 @@
 import os
 import subprocess
-from typing import Dict, Iterable, List, NamedTuple, Optional
+from typing import Dict, Iterable, List, Optional
 
+from contract.regions import WHOLE_FILE
 from local.guard.regions import regions
 from local.guard.tools import APPLY, NotApplied, ReadFile
 
 Wanted = Dict[str, List[str]]
 GIT_S = 5
 UNPUSHED = 50
-
-
-class Edits(NamedTuple):
-    wanted: Wanted
-    unmatched: Optional[str]
 
 
 def read_text(path: str) -> Optional[str]:
@@ -48,16 +44,20 @@ def is_edit(tool_name: str) -> bool:
     return tool_name in APPLY
 
 
-def edit_regions(tool_name: str, tool_input: dict, *, root: str, cwd: str,
-                 read_file: ReadFile = read_text) -> Edits:
+def edit_regions(tool_name: str, tool_input: dict, *, root: str, cwd: str, read_file: ReadFile = read_text) -> Wanted:
     apply = APPLY.get(tool_name)
     if apply is None or not isinstance(tool_input, dict):
-        return Edits({}, None)
+        return {}
+
+    def read(path: str) -> Optional[str]:
+        return read_file(os.path.normpath(os.path.join(cwd, path)))
+
     try:
-        changes = apply(tool_input, lambda path: read_file(os.path.normpath(os.path.join(cwd, path))))
+        changes = apply(tool_input, read)
     except NotApplied:
         named = tool_input.get("file_path") or tool_input.get("notebook_path")
-        return Edits({}, project_file(named, root, cwd) if isinstance(named, str) and named else None)
+        file = project_file(named, root, cwd) if isinstance(named, str) and named else None
+        return {file: [WHOLE_FILE]} if file is not None and read(named) is not None else {}
     wanted: Wanted = {}
     for change in changes:
         file = project_file(change.path, root, cwd)
@@ -65,7 +65,7 @@ def edit_regions(tool_name: str, tool_input: dict, *, root: str, cwd: str,
             found = regions(file, change.before, change.after)
             if found:
                 wanted[file] = sorted(set(wanted.get(file, [])) | set(found))
-    return Edits(wanted, None)
+    return wanted
 
 
 def git(root: str, *args: str) -> Optional[str]:
@@ -97,6 +97,37 @@ def behind(root: str, files: Iterable[str], landed: Dict[str, List[str]]) -> Opt
 
 def at(root: str, commit: str, file: str) -> Optional[str]:
     return git(root, "show", f"{commit}:{file}")
+
+
+def _blobs(root: str, ids: List[str]) -> Dict[str, str]:
+    if not ids:
+        return {}
+    try:
+        done = subprocess.run(["git", "-C", root, "cat-file", "--batch"], input="".join(f"{i}\n" for i in ids).encode(),
+                              capture_output=True, timeout=GIT_S)
+        out, at, found = done.stdout, 0, {}
+        for blob in ids:
+            end = out.index(b"\n", at)
+            size = int(out[at:end].split()[2])
+            found[blob] = out[end + 1:end + 1 + size].decode("utf-8", "surrogateescape")
+            at = end + 2 + size
+        return found
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return {}
+
+
+def pushed(root: str, there: Optional[str], tip: str) -> Optional[Dict[str, List[str]]]:
+    if there is None:
+        listed = git(root, "ls-tree", "-r", "-z", "--name-only", tip)
+        return None if listed is None else {path: [WHOLE_FILE] for path in filter(None, listed.split("\0"))}
+    listed = git(root, "diff-tree", "-r", "-z", "--no-renames", there, tip)
+    if listed is None:
+        return None
+    parts = listed.split("\0")
+    changes = [(path, *meta.split()[2:5]) for meta, path in zip(parts[0::2], parts[1::2])]
+    texts = _blobs(root, [blob for path, a, b, how in changes if how == "M" and path.endswith(".py") for blob in (a, b)])
+    return {path: regions(path, texts[a], texts[b]) if a in texts and b in texts else [WHOLE_FILE]
+            for path, a, b, _ in changes}
 
 
 def changed_in(root: str, commit: str, file: str) -> List[str]:

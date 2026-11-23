@@ -1,10 +1,12 @@
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
 from contract.platform import now_ms
 from hub import intents
+from hub.board import follow_task
 from hub.db import transaction
 from hub.watcher import watch_tick
 from tests.task_support import JAN, JESUS, SPACE, TaskHubCase, record
@@ -67,6 +69,11 @@ class IntentChartTest(IntentCase):
         self.assertEqual(self.live(), [])
         intents.sync_labels(self.hub.db)
         self.assertNotIn("pastor.intent", self.board.message(other["board_task"])["labels"])
+        dropped = self.claimed(JAN)
+        self.ask(JAN, dropped, FILE, "refund")
+        self.board._call("POST", f"/tasks/{dropped['board_task']}/cancel", {"reason": "not needed"})
+        follow_task(self.hub.db, dropped["task"])
+        self.assertEqual(self.live(), [])
         walked = [(kind, data["region"], data["state"]) for kind, data in self.events()]
         self.assertEqual(walked, [
             ("intent.granted", "refund", "held"), ("intent.granted", "export", "held"),
@@ -74,7 +81,7 @@ class IntentChartTest(IntentCase):
             ("intent.moved", "refund", "held"), ("intent.moved", "export", "held"),
             ("intent.released", "refund", "released"), ("intent.freed", "export", "freed"),
             ("intent.granted", "refund", "held"), ("intent.parked", "refund", "parked"),
-            ("intent.freed", "refund", "freed")])
+            ("intent.freed", "refund", "freed"), ("intent.granted", "refund", "held"), ("intent.freed", "refund", "freed")])
 
 
 class WhoGetsWhichRegionTest(IntentCase):
@@ -96,6 +103,10 @@ class WhoGetsWhichRegionTest(IntentCase):
                 if not granted:
                     self.assertEqual((answer["holder"]["task"], answer["holder"]["agent"]), (jesus["task"], JESUS))
                     self.assertIn("Add the refunds CSV export", answer["reason"])
+        for limit, most in (("TASK_REGIONS", 3), ("TASK_REGIONS_PER_MINUTE", 3)):
+            with self.subTest(step=f"jan asks for more parts than {limit}"), mock.patch.object(intents, limit, most):
+                status, answer = self.ask(JAN, jan, FILE, "a1", "a2")
+                self.assertEqual((status, answer["error"]), (409, "invalid_state"), answer)
         denied = [data for kind, data in self.events() if kind == "intent.denied"][0]
         self.assertEqual((denied["task"], denied["agent"], denied["holder"]["task"], denied["holder"]["note"]),
                          (jan["task"], JAN, jesus["task"], "Add the refunds CSV export"))
@@ -118,29 +129,52 @@ class WhoGetsWhichRegionTest(IntentCase):
                 "task": jesus["task"], "claim": jesus["claim"], "commit": COMMIT,
                 "intents": [{"file": FILE, "region": "refund"}]}, self.tokens[JESUS])
             self.assertEqual((status, answer["error"]), (409, "task_moved"))
+        with self.subTest(step="the former controller checks under its old claim before its daemon noticed"):
+            check = self.ok("/v1/intents/check", {"edits": [{"file": FILE, "regions": ["Cart"]}],
+                                                  "tasks": [{"task": jesus["task"], "claim": jesus["claim"]}]},
+                            self.tokens[JESUS])
+            self.assertEqual([b.get("moved") for b in check["blocked"]], [f"task {jesus['task']} moved to {JAN}"])
         with self.subTest(step="the new controller asks"):
             self.assertEqual(self.ask(JAN, {**jesus, "claim": moved["claim"]}, FILE, "Cart")[1]["granted"], True)
         self.ok("/v1/intents/release", {"task": jan["task"], "claim": jan["claim"], "commit": COMMIT,
                                         "intents": [{"file": FILE, "region": "export"}]}, self.tokens[JAN])
         with self.subTest(step="another task asks for a released region"):
             self.assertEqual(self.ask(JAN, {**jesus, "claim": moved["claim"]}, FILE, "export")[1]["granted"], True)
+        release = {"task": jan["task"], "claim": jan["claim"], "intents": [{"file": FILE, "region": "Cart"}]}
+        with self.subTest(step="a release names a commit that is not a full hex id"):
+            status, answer = self.hub.post("/v1/intents/release", {**release, "commit": "z" * 40}, self.tokens[JAN])
+            self.assertEqual((status, answer["error"]), (400, "invalid_input"))
+        with self.subTest(step="a task releases a region another task holds"):
+            self.assertEqual(self.ok("/v1/intents/release", {**release, "commit": COMMIT}, self.tokens[JAN])["released"], [])
+            self.assertIn(("Cart", "held"), {(i["region"], i["state"]) for i in self.live()})
+        with self.subTest(step="an agent of another repository asks for a region of this task"):
+            outsider = self.hub.register("jan", "jan/elsewhere", "github.com/acme/ledger")
+            status, answer = self.hub.post("/v1/intents/request", {"task": jan["task"], "claim": jan["claim"], "edits": [
+                {"file": FILE, "regions": ["helper"]}]}, outsider)
+            self.assertEqual((status, answer["error"]), (404, "not_found"), answer)
 
 
 class WaitingForAPersonTest(IntentCase):
-    def test_a_task_waiting_for_a_person_keeps_its_regions_parked_for_its_next_controller(self):
+    def test_a_task_waiting_for_a_person_keeps_its_regions_parked_for_the_park_time_then_frees_them(self):
         held, other = self.claimed(JESUS), self.claimed(JAN)
         self.ask(JESUS, held, FILE, "refund")
+        asked = now_ms()
         self.ok(f"/v1/tasks/{held['task']}/ask", {"claim": held["claim"], "question": "Refund in cents?"},
                 self.tokens[JESUS])
+        time.sleep(0.6)
         self.ok(f"/v1/tasks/{held['task']}/answer", {"text": "yes"}, self.hub.owner_tokens["jesus"])
+        watch_tick(self.hub.db, asked + 1200)
         self.assertEqual(self.ask(JAN, other, FILE, "refund")[1]["granted"], False)
         taken = self.ok(f"/v1/tasks/{held['task']}/claim", {}, self.tokens[JAN])
         self.assertEqual([(i["region"], i["state"], i["holder"]) for i in self.live()], [("refund", "held", JAN)])
         self.ok(f"/v1/tasks/{held['task']}/ask", {"claim": taken["claim"], "question": "And in euros?"},
                 self.tokens[JAN])
-        self.ok(f"/v1/tasks/{held['task']}/answer", {"text": "yes"}, self.hub.owner_tokens["jesus"])
         self.past_park_deadline()
         self.assertEqual(self.live(), [])
+        with transaction(self.hub.db, write=False) as tx:
+            told = [row["body"] for row in tx.execute("SELECT body FROM messages WHERE body LIKE '%park time%'")]
+        self.assertEqual(len(told), 1, told)
+        self.assertIn(f"{FILE}#refund", told[0])
 
 
 if __name__ == "__main__":

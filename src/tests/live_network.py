@@ -230,10 +230,13 @@ def ledger_setup(stack: Stack, steps: Steps, jan_owner: str) -> Optional[tuple]:
            "text": "ledger context", "thread": (opened.get("thread") or {}).get("id", ""),
            "to": [{"kind": "thread", "id": (opened.get("thread") or {}).get("id", "")}]}
     acted, _ = stack.api("/v1/decide", act, jan_led)
-    touched, _ = stack.api("/v1/touches", {"file": "ledger/SECRET_FILE.py", "symbol": "settle", "kind": "signature",
-                                           "base_hash": "b0"}, jesus_led)
-    if not steps.check("ledger setup: a discuss thread, a share_context act and a touch in ledger",
-                       (status, acted, touched) == (200, 200, 200), f"open {status}, act {acted}, touch {touched}"):
+    _, task = stack.api("/v1/tasks", {"text": "Settle the ledger"}, jesus_led)
+    _, claim = stack.api(f"/v1/tasks/{task.get('id')}/claim", {}, jesus_led)
+    took, granted = stack.api("/v1/intents/request", {"task": task.get("id"), "claim": claim.get("claim"), "edits": [
+        {"file": "ledger/SECRET_FILE.py", "regions": ["settle"]}]}, jesus_led)
+    if not steps.check("ledger setup: a discuss thread, a share_context act and an intent in ledger",
+                       (status, acted, took, granted.get("granted")) == (200, 200, 200, True),
+                       f"open {status}, act {acted}, intent {took} {granted}"):
         return None
     return jan_led, opened["decision"]["id"], act
 
@@ -245,13 +248,13 @@ def ledger_refused(stack: Stack, steps: Steps, jan_owner: str, jan_led: str, dec
     status, body = stack.api("/v1/decide", act, jan_led)
     steps.check("D2: replaying an act already seen returns no decision to jan's ledger agent",
                 status == 403 and "LEDGER-DECISION-SECRET" not in json.dumps(body), f"status {status}, {body}")
-    status, body = stack.api("/v1/hold", {}, jan_led)
-    steps.check("D3: /v1/hold refuses jan's ledger agent", status == 403 and "SECRET_FILE" not in json.dumps(body),
+    status, body = stack.api(f"/v1/intents?repo={LEDGER}", token=jan_led)
+    steps.check("D3: GET /v1/intents refuses jan's ledger agent", status == 403 and "SECRET_FILE" not in json.dumps(body),
                 f"status {status}, {body}")
-    status, body = stack.api("/v1/touches", {"file": "ledger/SECRET_FILE.py", "symbol": "settle", "kind": "signature",
-                                             "base_hash": "b0"}, jan_led)
-    steps.check("D3: /v1/touches refuses jan's ledger agent and opens no conflict", status == 403,
-                f"status {status}, {body}")
+    status, body = stack.api("/v1/intents/check", {"edits": [{"file": "ledger/SECRET_FILE.py", "regions": ["settle"]}]},
+                             jan_led)
+    steps.check("D3: /v1/intents/check refuses jan's ledger agent and names no holder",
+                status == 403 and "jesus/a#led" not in json.dumps(body), f"status {status}, {body}")
     for name, path, token in (("owner token with ?space=", f"/v1/presence?space={LEDGER}", jan_owner),
                               ("ledger agent token", "/v1/presence", jan_led)):
         status, body = stack.api(path, token=token)

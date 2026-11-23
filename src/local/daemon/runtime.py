@@ -71,15 +71,19 @@ class Daemon:
                 log_event("daemon.flush_failed", error=repr(exc))
 
     def _heartbeat(self) -> None:
-        while not self.stop.wait(HEARTBEAT_S):
-            for s in self.state.beating():
-                try:
-                    self.hub.call_as(s, "/v1/agents/signal", {"signal": "heartbeat"})
-                except Refused as exc:
-                    log_event("daemon.heartbeat_refused", agent=s.agent, status=exc.status)
-                except HubUnreachable as exc:
-                    log_event("daemon.heartbeat_failed", error=str(exc))
-                    break
+        while not self.stop.is_set():
+            self._beat()
+            self.stop.wait(HEARTBEAT_S)
+
+    def _beat(self) -> None:
+        for s in self.state.beating():
+            try:
+                self.hub.call_as(s, "/v1/agents/signal", {"signal": "heartbeat"})
+            except Refused as exc:
+                log_event("daemon.heartbeat_refused", agent=s.agent, status=exc.status)
+            except HubUnreachable as exc:
+                log_event("daemon.heartbeat_failed", error=str(exc))
+                return
 
     def signal(self, s: Session, *names: str) -> None:
         for name in names:
