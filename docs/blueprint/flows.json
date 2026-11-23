@@ -6600,12 +6600,15 @@
    "states": {
     "field": "state",
     "initial": "open",
+    "module": "src/hub/watcher/chart.py",
     "states": {
      "open": {
       "on": {
        "CLAIM": "claimed",
        "VETO": "vetoed",
        "RESUME": "closed",
+       "WITHDRAW": "closed",
+       "TASK_MOVED": "closed",
        "DEADLINE": "expired"
       }
      },

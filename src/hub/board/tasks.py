@@ -24,16 +24,20 @@ EVENT_TYPE = {"CLAIM": "task.claimed", "SLICE_END": "task.slice_ended", "CHECKIN
               "BOARD_READY": "task.ready", "BOARD_TAKEN": "task.taken", "BOARD_BLOCKED": "task.blocked",
               "BOARD_COMPLETED": "task.completed", "BOARD_FAILED": "task.failed", "BOARD_CANCELED": "task.canceled",
               "ACCEPT": "task.ready", "DECLINE": "suggestion.updated", "WITHDRAW": "suggestion.updated",
-              "RESUBMIT": "suggestion.updated"}
+              "RESUBMIT": "suggestion.updated", "OFFER": "task.offered", "VETO": "task.paused",
+              "OFFER_EXPIRED": "task.paused", "CLAIM_HANDOFF": "task.claimed"}
 UNPLANNED = (chart.SUGGESTED, "declined", "canceled")
-PASTOR_LABELS = ("pastor.task", "pastor.phase", "pastor.paused", "pastor.by")
+PASTOR_LABELS = ("pastor.task", "pastor.phase", "pastor.paused", "pastor.by", "pastor.handoff", "pastor.reserved",
+                 "pastor.takeover")
 NOT_APPLIED_LABELS = ("pastor.board", "pastor.moved_to")
 FOLLOWERS: List[Callable] = []
 WATCHERS: List[Callable] = []
+HAND_BACK: List[Callable] = []
 RECORD_MOVES = {"checkin": "CHECKIN", "completed": "COMPLETE", "paused": "PAUSE"}
 COLUMNS = ("id, space, board_task, title, state, controller, claim_hash, epoch, lease_until_ms, slice_ends_ms, "
            "board_epoch, board_token, board_until_ms, paused_by, paused_reason, resets_at_ms, park_deadline_ms, "
-           "question, record_seq, snapshot_commit, snapshot_ref, snapshot_taken_ms, result, created_ms, updated_ms")
+           "question, record_seq, snapshot_commit, snapshot_ref, snapshot_taken_ms, result, origin, hops, created_ms, "
+           "updated_ms")
 
 
 def _seconds(name: str, default: int) -> int:
@@ -83,7 +87,13 @@ def readable(tx, caller, task: str):
 
 
 def show(tx, caller, task: str) -> dict:
-    return view(readable(tx, caller, task))
+    shown = view(readable(tx, caller, task))
+    offer = tx.execute("SELECT id, agent, opens_ms, deadline_ms FROM handoffs WHERE task = ? AND state = 'open'",
+                       (task,)).fetchone()
+    if offer is not None:
+        shown["handoff"] = {"id": offer["id"], "agent": offer["agent"], "opens_ms": offer["opens_ms"],
+                            "deadline_ms": offer["deadline_ms"]}
+    return shown
 
 
 def held_by(tx, caller) -> List[dict]:
@@ -113,6 +123,7 @@ def _labels(tx, row, root: Optional[dict] = None) -> None:
     wanted = {"pastor.task": row["id"], "pastor.phase": row["state"]}
     if row["state"] in chart.STOPPED:
         wanted["pastor.paused"] = row["paused_reason"]
+    wanted.update(_handoff_labels(tx, row))
     suggested = suggestion_of(tx, row["id"])
     if suggested is not None:
         wanted["pastor.by"] = network.owner_of(suggested["by"])
@@ -122,6 +133,19 @@ def _labels(tx, row, root: Optional[dict] = None) -> None:
             return
     unset = [name for name in PASTOR_LABELS if name not in wanted]
     delivery.call(tx, "set_labels", row["board_task"], set=wanted, unset=unset)
+
+
+def _handoff_labels(tx, row) -> dict:
+    if row["state"] == "offered":
+        offer = tx.execute("SELECT id, agent FROM handoffs WHERE task = ? AND state = 'open'", (row["id"],)).fetchone()
+        if offer is not None:
+            return {"pastor.handoff": offer["id"], "pastor.reserved": offer["agent"]}
+    if row["state"] in chart.RUNNING:
+        taker = tx.execute("SELECT agent FROM takeovers WHERE task = ? AND agent = ? AND ended_ms IS NULL",
+                           (row["id"], row["controller"])).fetchone()
+        if taker is not None:
+            return {"pastor.takeover": taker["agent"]}
+    return {}
 
 
 def on_move(follow: Callable) -> None:
@@ -320,7 +344,13 @@ def claim(tx, caller, task: str) -> dict:
     now = now_ms()
     fresh = _new_claim(caller, row, now)
     after = move(tx, row, "CLAIM", caller.agent, board_epoch=held["epoch"], board_token=held["token"],
-                  board_until_ms=now + BOARD_LEASE_S * 1000, **fresh["changes"])
+                  board_until_ms=now + BOARD_LEASE_S * 1000, origin=caller.owner, hops=0, **fresh["changes"])
+    return _claimed(tx, after, fresh["token"])
+
+
+def hand_to(tx, caller, row) -> dict:
+    fresh = _new_claim(caller, row, now_ms())
+    after = move(tx, row, "CLAIM_HANDOFF", caller.agent, hops=row["hops"] + 1, **fresh["changes"])
     return _claimed(tx, after, fresh["token"])
 
 
@@ -359,14 +389,14 @@ def _keep_snapshot(tx, task: str, snap: dict) -> None:
                (snap["commit"], snap["ref"], snap["taken_at_ms"], now_ms(), task, snap["taken_at_ms"]))
 
 
-def _board_schema(tx) -> None:
+def board_schema(tx, block: str = BLOCK_SCHEMA) -> None:
     database = tx.database
-    if database.board_schema_ready:
+    if block in database.board_schemas:
         return
-    definition = {k: v for k, v in SCHEMAS[BLOCK_SCHEMA.split(".", 1)[1]].items() if k != "$id"}
-    name, version = BLOCK_SCHEMA.rsplit("@", 1)
+    definition = {k: v for k, v in SCHEMAS[block.split(".", 1)[1]].items() if k != "$id"}
+    name, version = block.rsplit("@", 1)
     delivery.call(tx, "register_schema", name, int(version), definition)
-    database.board_schema_ready = True
+    database.board_schemas.add(block)
 
 
 def _board_text(shown: dict) -> str:
@@ -389,7 +419,7 @@ def _record_id(row, seq: int) -> str:
 
 
 def _post_record(tx, row, record: dict, author: str) -> Tuple[dict, dict]:
-    _board_schema(tx)
+    board_schema(tx)
     content = json.dumps(record, ensure_ascii=False, separators=(",", ":")).encode()
     name = f"work_record-{record['seq']}.json"
     uploaded = delivery.call(tx, "upload", name, "application/json", content)
@@ -472,7 +502,9 @@ def _apply_record(tx, caller, row, record: dict, result: Optional[str]) -> dict:
     event = RECORD_MOVES[record["kind"]]
     row = task_row(tx, task)
     now = now_ms()
-    if event == "CHECKIN":
+    if event == "CHECKIN" and any(check(tx, row) for check in HAND_BACK):
+        after = _stop(tx, row, "PAUSE", caller.agent, "handed_back")
+    elif event == "CHECKIN":
         after = move(tx, row, event, caller.agent, slice_ends_ms=now + slice_ms(), lease_until_ms=now + lease_ms())
     elif event == "COMPLETE":
         delivery.call(tx, "complete", row["board_task"], row["board_epoch"], row["board_token"],

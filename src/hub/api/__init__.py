@@ -10,6 +10,8 @@ from contract import SCHEMAS
 from hub import board, decisions, delivery, events, intents, mcp, network, registry, reports, watcher, webhooks
 from hub.db import transaction
 from hub.delivery import asks
+from hub.network import sharing
+from hub.watcher import handoff
 from contract.platform import PastorError, log_event
 
 ROLES = frozenset({"owner", "agent", "hosted", "frontend"})
@@ -47,8 +49,8 @@ def _route(entry: dict, owner: str) -> Route:
         raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
     route = Route(entry.get("method"), entry.get("path"), frozenset(entry.get("roles", ())), entry.get("scope"),
                   entry.get("schema"), entry.get("handler"), bool(entry.get("raw", False)))
-    if route.method not in ("GET", "POST") or not str(route.path).startswith("/"):
-        raise ValueError(f"{where}: method must be GET or POST and path must start with /")
+    if route.method not in ("GET", "POST", "PUT") or not str(route.path).startswith("/"):
+        raise ValueError(f"{where}: method must be GET, POST or PUT and path must start with /")
     if not route.roles or not route.roles <= ROLES:
         raise ValueError(f"{where}: roles must be a non-empty subset of {sorted(ROLES)}")
     if route.scope not in (network.SPACE, network.OWN) and not callable(route.scope):
@@ -58,8 +60,8 @@ def _route(entry: dict, owner: str) -> Route:
         raise ValueError(f"{where}: scope {network.OWN!r} is for routes only agent and hosted tokens call")
     if route.schema is not None and route.schema not in SCHEMAS:
         raise ValueError(f"{where}: schema {route.schema} is not in contract/schemas")
-    if not route.raw and (route.method == "POST") != (route.schema is not None):
-        raise ValueError(f"{where}: a JSON POST route names the schema of its body, and a GET route names none")
+    if not route.raw and (route.method != "GET") != (route.schema is not None):
+        raise ValueError(f"{where}: a JSON POST or PUT route names the schema of its body, and a GET route names none")
     if not callable(route.handler):
         raise ValueError(f"{where}: handler is not callable")
     return route
@@ -82,7 +84,7 @@ def component_routes() -> List[Tuple[str, List[dict]]]:
     return [("hub-api", ROUTES), ("registry", registry.ROUTES), ("delivery", delivery.ROUTES + asks.ROUTES),
             ("decisions", decisions.ROUTES), ("follower", board.ROUTES), ("intents", intents.ROUTES),
             ("webhooks", webhooks.ROUTES), ("remote-mcp", mcp.ROUTES), ("reports", reports.ROUTES),
-            ("network", network.ROUTES)]
+            ("network", network.ROUTES + sharing.ROUTES), ("watcher", handoff.ROUTES)]
 
 
 def component_ticks() -> List[Tuple[str, Callable[[Any], None]]]:

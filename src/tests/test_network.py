@@ -334,6 +334,12 @@ class NetworkTest(unittest.TestCase):
             ("POST", "/v1/suggestions/{id}/decline"): {"owner": (f"/v1/suggestions/{suggested}/decline",
                                                                  {"reason": "r"})},
             ("POST", "/v1/suggestions/{id}/withdraw"): {"agent": (f"/v1/suggestions/{suggested}/withdraw", {})},
+            ("GET", "/v1/network/settings"): {"agent": ("/v1/network/settings", None)},
+            ("GET", "/v1/handoffs/next"): {"agent": ("/v1/handoffs/next", None)},
+            ("POST", "/v1/handoffs/{id}/claim"): {"agent": ("/v1/handoffs/h_1/claim", {})},
+            ("POST", "/v1/handoffs/{id}/veto"): {"owner": ("/v1/handoffs/h_1/veto", {})},
+            ("POST", "/v1/handoffs/{id}/approve"): {"owner": ("/v1/handoffs/h_1/approve", {})},
+            ("POST", "/v1/tasks/{id}/hand-back"): {"owner": (f"{task}/hand-back", {})},
         }
         routes = self.hub.server.routes
         self.assertEqual(sorted([*requests, ("POST", "/v1/suggestions")]),
@@ -402,8 +408,16 @@ class NetworkTest(unittest.TestCase):
             ("POST", "/v1/tasks/{id}/claim", "task"): lambda i: http(f"/v1/tasks/{i}/claim", {}),
             ("POST", "/v1/wakes/{id}/ack", "wake"): lambda i: http(f"/v1/wakes/{i}/ack", {}),
             ("POST", "/v1/wakes/{id}/claim", "wake"): lambda i: http(f"/v1/wakes/{i}/claim", {}),
+            ("POST", "/v1/handoffs/{id}/claim", "handoff"): lambda i: http(f"/v1/handoffs/{i}/claim", {}),
         }
-        ids = {"thread": tb, "reply": "01BETAMSG", "message": "01BETAMSG", "inbox": tb, "task": task["id"], "wake": wake}
+        with self.hub.db.connect() as db:
+            db.execute("INSERT INTO handoffs(id, task, space, pause, paused_by, owner, agent, taker, state, give, why, "
+                       "record_seq, opens_ms, deadline_ms, created_ms, updated_ms) VALUES ('h_BETA', ?, ?, 1, "
+                       "'jesus/a#b', 'jesus', 'jan/a#b', 'jan', 'open', 'auto', 'stopped', 0, 0, 9e15, 0, 0)",
+                       (task["id"], OTHER))
+            db.commit()
+        ids = {"thread": tb, "reply": "01BETAMSG", "message": "01BETAMSG", "inbox": tb, "task": task["id"], "wake": wake,
+               "handoff": "h_BETA"}
         replayed = {
             "act": http("/v1/decide", {**act, "from": "jan/a#a", "thread": ta}),
             "message": http("/v1/send", {**said, "from": "jan/a#a", "to": [{"kind": "agent", "id": "jesus/a#a"}]}),
@@ -414,7 +428,7 @@ class NetworkTest(unittest.TestCase):
                    "intents": http("/v1/intents", None)}
         own = {key for key, route in self.hub.server.routes.items() if route.scope == network.OWN}
         nothing_named = {("POST", "/v1/agents/signal"), ("GET", "/mcp"), ("POST", "/v1/intents/check"),
-                         ("GET", "/v1/wakes/next"), ("POST", "/v1/agents/{handle}/usage")}
+                         ("GET", "/v1/wakes/next"), ("POST", "/v1/agents/{handle}/usage"), ("GET", "/v1/handoffs/next")}
         self.assertEqual(own - {key[:2] for key in named} - nothing_named, set())
         for key, call in named.items():
             with self.subTest(route=key):

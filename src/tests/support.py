@@ -92,12 +92,13 @@ class LiveHub:
         assert status == 200, body
         return body["token"]
 
-    def post(self, path: str, body: Any, token: Optional[str] = None, raw: Optional[bytes] = None) -> Tuple[int, Any]:
+    def post(self, path: str, body: Any, token: Optional[str] = None, raw: Optional[bytes] = None,
+             method: str = "POST") -> Tuple[int, Any]:
         headers = {"Content-Type": "application/json"}
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
         data = raw if raw is not None else json.dumps(body).encode()
-        return _call(urllib.request.Request(self.url + path, data=data, headers=headers, method="POST"))
+        return _call(urllib.request.Request(self.url + path, data=data, headers=headers, method=method))
 
     def get(self, path: str, token: Optional[str] = None) -> Tuple[int, Any]:
         headers = {"Authorization": f"Bearer {token}"} if token is not None else {}

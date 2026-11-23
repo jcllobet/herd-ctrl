@@ -1,0 +1,104 @@
+import os
+import re
+import subprocess
+import sys
+
+PY = sys.executable
+os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CASE = "tests.test_flow_handoff."
+TABLE = CASE + "EligibilityTest.test_each_rule_refuses_an_agent_on_its_own_and_the_paused_owners_agents_come_first"
+WALK = CASE + "HandoffTest.test_a_paused_task_walks_the_handoff_chart_as_Handoff_tla_does"
+CLAIM = CASE + "HandoffTest.test_a_claim_wins_once_only_while_its_offer_is_open_and_its_taker_still_fits"
+NOBODY = CASE + "HandoffTest.test_with_nobody_to_take_it_the_owner_is_told_once_and_nothing_of_others"
+SOON = CASE + "HandoffTest.test_a_usage_pause_that_resets_soon_waits_for_its_own_agent"
+RESTART = CASE + "HandoffTest.test_the_watcher_carries_on_a_handoff_from_the_stored_rows_after_a_restart"
+HANDOFF, TASKS = "hub/watcher/handoff.py", "hub/board/tasks.py"
+
+
+def rule(code: str, holds: str) -> tuple:
+    scope = holds.split(",", 1)[0]
+    return f"(\"{code}\", {holds}),", f"(\"{code}\", {scope}, lambda t, p: True),"
+
+
+cases = [
+    ("naive noclaim: a claim is not tied to an open offer", HANDOFF,
+     "    if offer[\"state\"] != chart.INITIAL:\n        return None, PastorError(\"claim_lost\"",
+     "    if False:\n        return None, PastorError(\"claim_lost\"", CLAIM),
+    ("naive nousage: the taker's usage is not checked", HANDOFF,
+     *rule("usage_not_ok", "ALL, lambda t, p: t.usage == \"ok\""), TABLE),
+    ("naive nofence: a former controller's claim is still accepted", TASKS,
+     "    return (row[\"state\"] in chart.RUNNING and row[\"controller\"] == agent and row[\"claim_hash\"] is not None\n"
+     "            and hmac.compare_digest(row[\"claim_hash\"], _hash(claim)))", "    return row[\"claim_hash\"] is not None",
+     WALK),
+    ("naive nooptin: the taker's allow is not checked", HANDOFF,
+     *rule("allow_off", "OTHERS, lambda t, p: t.terms.take == \"on\""), TABLE),
+    ("naive nocap: the at-once cap is not checked", HANDOFF,
+     *rule("at_once_cap", "OTHERS, lambda t, p: t.running < t.terms.at_once"), TABLE),
+    ("the daily cap is not checked", HANDOFF, *rule("daily_cap", "OTHERS, lambda t, p: t.today < t.terms.daily"),
+     TABLE),
+    ("the network switch is not checked", HANDOFF, *rule("token_sharing_off", "OTHERS, lambda t, p: p.sharing_on"),
+     TABLE),
+    ("the reserve line is not checked", HANDOFF, *rule(
+        "reserve_line", "OTHERS, lambda t, p: t.utilization is None or t.utilization < t.terms.reserve"), TABLE),
+    ("quiet hours are not checked", HANDOFF,
+     *rule("quiet_hours", "OTHERS, lambda t, p: not sharing.quiet(t.terms.quiet_hours, p.now)"), TABLE),
+    ("the repository list is not checked", HANDOFF, *rule(
+        "repository_not_listed", "OTHERS, lambda t, p: \"*\" in t.terms.repos or p.space in t.terms.repos"), TABLE),
+    ("a member who cannot read the repository is offered it", HANDOFF, *rule("cannot_read", "ALL, lambda t, p: t.reads"),
+     TABLE),
+    ("someone who left the network is offered it", HANDOFF, *rule("not_a_member", "ALL, lambda t, p: t.member"), TABLE),
+    ("a teammate's task goes into a person's open session", HANDOFF,
+     *rule("not_a_takeover_session", "OTHERS, lambda t, p: t.takeover"), TABLE),
+    ("an agent is offered the same task twice in one pause", HANDOFF,
+     *rule("offered_in_this_pause", "ALL, lambda t, p: not t.offered"), TABLE),
+    ("a taker who handed it back is offered it again", HANDOFF,
+     *rule("handed_back_in_this_pause", "ALL, lambda t, p: not t.handed_back"), TABLE),
+    ("agents of other people come first", HANDOFF, "    return (taker.owner != pause.origin, ",
+     "    return (taker.owner == pause.origin, ", TABLE),
+    ("a veto leaves the offer open", HANDOFF, "    _close_offer(tx, tasks.task_row(tx, offer[\"task\"]), offer, \"VETO\", "
+     "reason or \"vetoed\", caller.owner)", "    pass", WALK),
+    ("a vetoed pause is offered to the next agent", HANDOFF,
+     "    if row[\"state\"] != \"paused\" or _vetoed(tx, row) or", "    if row[\"state\"] != \"paused\" or", WALK),
+    ("anyone may veto", HANDOFF, "    if caller.owner != offer[\"owner\"]:", "    if False:", WALK),
+    ("the veto window does not hold back the claim", HANDOFF,
+     "    if offer[\"opens_ms\"] is None or now < offer[\"opens_ms\"]:\n        return None",
+     "    if False:\n        return None", WALK),
+    ("an expired offer is still claimable", HANDOFF,
+     "    if now >= offer[\"deadline_ms\"]:\n        _close_offer(tx, row, offer, \"DEADLINE\", \"deadline\", caller.agent)",
+     "    if False:\n        _close_offer(tx, row, offer, \"DEADLINE\", \"deadline\", caller.agent)", CLAIM),
+    ("the claim does not check the taker again", HANDOFF, "    why = _still(tx, row, offer, now)\n    if why:\n"
+     "        _close_offer(tx, row, offer, \"WITHDRAW\", why, caller.agent)",
+     "    why = None\n    if why:\n        _close_offer(tx, row, offer, \"WITHDRAW\", why, caller.agent)", CLAIM),
+    ("a resume leaves the offer open", HANDOFF,
+     "            _move(tx, offer, \"RESUME\" if event == \"RESUME\" else \"TASK_MOVED\", actor, event.lower())", "            pass",
+     CLAIM),
+    ("the handoff card is not labeled on Board", TASKS, "    wanted.update(_handoff_labels(tx, row))\n", "", WALK),
+    ("the owner is told on every tick", HANDOFF, "    if told and network.member_of(tx, pause.origin):",
+     "    if network.member_of(tx, pause.origin):", NOBODY),
+    ("the owner is told who refused and why", HANDOFF,
+     "        reasons.append(\"no teammate's agent can take it now\")",
+     "        reasons.append(\", \".join(f\"{t.owner}: {w}\" for t, w in refused))", NOBODY),
+    ("a pause that resets soon is handed off at once", HANDOFF,
+     "    return (row[\"paused_reason\"] in USAGE_REASONS and resets is not None", "    return (False", SOON),
+    ("the window's end is kept only in memory", HANDOFF,
+     "    if offer[\"woken_ms\"] is not None or offer[\"opens_ms\"] is None or now < offer[\"opens_ms\"]:",
+     "    if True:", RESTART),
+]
+env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+survived = 0
+for name, path, old, new, test in cases:
+    original = open(path).read()
+    assert original.count(old) == 1, (name, original.count(old))
+    open(path, "w").write(original.replace(old, new))
+    try:
+        r = subprocess.run([PY, "-m", "unittest", test], capture_output=True, text=True, timeout=300, env=env)
+        tail = [l for l in r.stderr.splitlines() if re.match(r"^\w*(Error|Exception)\b|^FAIL|^OK", l)]
+        survived += r.returncode == 0
+        print(f"{'CAUGHT' if r.returncode else 'SURVIVED'} {name}: {test}: {' | '.join(tail[:2])[:240]}", flush=True)
+    except subprocess.TimeoutExpired:
+        print(f"CAUGHT {name}: {test}: the test did not finish in 300 s", flush=True)
+    finally:
+        open(path, "w").write(original)
+r = subprocess.run([PY, "-m", "unittest", *dict.fromkeys(c[4] for c in cases)], capture_output=True, text=True, env=env)
+print("restored:", r.stderr.strip().splitlines()[-1])
+sys.exit(1 if survived or r.returncode else 0)

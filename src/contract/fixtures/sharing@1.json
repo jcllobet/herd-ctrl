@@ -1,0 +1,39 @@
+{
+  "valid": [
+    {
+      "take": "on",
+      "sessions": "on",
+      "repos": "*",
+      "at_once": 1,
+      "daily": 3,
+      "reserve": 0.5,
+      "give": "window",
+      "window_s": 120,
+      "quiet_hours": {
+        "from": "22:00",
+        "to": "07:00",
+        "tz": "Europe/Madrid"
+      }
+    },
+    {
+      "take": "off"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.give",
+      "value": {
+        "give": "sometimes"
+      }
+    },
+    {
+      "path": "$.quiet_hours.tz",
+      "value": {
+        "quiet_hours": {
+          "from": "22:00",
+          "to": "07:00"
+        }
+      }
+    }
+  ]
+}

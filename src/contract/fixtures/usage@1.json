@@ -8,6 +8,13 @@
     {
       "state": "ok",
       "source": "turn_ok"
+    },
+    {
+      "state": "low",
+      "utilization": 0.92,
+      "window": "five_hour",
+      "resets_at_ms": 1795356818000,
+      "source": "rate_limit_event"
     }
   ],
   "invalid": [

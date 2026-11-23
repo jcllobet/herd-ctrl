@@ -6,10 +6,10 @@ from hub.events import append
 
 QUEUED, HANDED, CLAIMED, EXPIRED = "queued", "handed", "claimed", "expired"
 OPEN = (QUEUED, HANDED)
-MESSAGE, RESUME, ASK = "message", "resume", "ask"
+MESSAGE, RESUME, ASK, HANDOFF = "message", "resume", "ask", "handoff"
 RESERVE_MS = 60 * 1000
-COLUMNS = ("id, agent, space, thread, reason, message, task, ask, due_ms, state, deliveries, retry_ms, deadline_ms, "
-           "created_ms, claimed_ms")
+COLUMNS = ("id, agent, space, thread, reason, message, task, ask, handoff, due_ms, state, deliveries, retry_ms, "
+           "deadline_ms, created_ms, claimed_ms")
 
 
 def redeliver_ms() -> int:
@@ -20,7 +20,8 @@ def redeliver_ms() -> int:
 def view(row) -> dict:
     return {"wake": row["id"], "agent": row["agent"], "space": row["space"], "thread": row["thread"],
             "reason": row["reason"], "message": row["message"], "task": row["task"], "ask": row["ask"],
-            "state": row["state"], "deliveries": row["deliveries"], "deadline_ms": row["deadline_ms"]}
+            "handoff": row["handoff"], "state": row["state"], "deliveries": row["deliveries"],
+            "deadline_ms": row["deadline_ms"]}
 
 
 def _row(tx, wake: str, agent: Optional[str] = None):
@@ -37,12 +38,13 @@ def _event(tx, row, type: str, actor: str) -> None:
 
 
 def queue(tx, *, agent: str, space: str, thread: str, reason: str, deadline_ms: int, message: Optional[str] = None,
-          task: Optional[str] = None, ask: Optional[str] = None, due_ms: Optional[int] = None) -> Optional[dict]:
+          task: Optional[str] = None, ask: Optional[str] = None, due_ms: Optional[int] = None,
+          handoff: Optional[str] = None) -> Optional[dict]:
     now = now_ms()
-    inserted = tx.execute("INSERT OR IGNORE INTO wakes(id, agent, space, thread, reason, message, task, ask, due_ms, "
-                          "state, retry_ms, deadline_ms, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                          (new_id("w_"), agent, space, thread, reason, message, task, ask, due_ms, QUEUED, now,
-                           deadline_ms, now)).rowcount
+    inserted = tx.execute("INSERT OR IGNORE INTO wakes(id, agent, space, thread, reason, message, task, ask, handoff, "
+                          "due_ms, state, retry_ms, deadline_ms, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                          "?, ?)", (new_id("w_"), agent, space, thread, reason, message, task, ask, handoff, due_ms,
+                                    QUEUED, now, deadline_ms, now)).rowcount
     if not inserted:
         return None
     row = tx.execute(f"SELECT {COLUMNS} FROM wakes WHERE rowid = last_insert_rowid()").fetchone()
@@ -121,3 +123,15 @@ def expire_due(tx, now: int) -> List[dict]:
         log_event("watch.expired", wake=after["id"], agent=after["agent"], deliveries=after["deliveries"])
         ended.append(view(after))
     return ended
+
+
+def end_handoff(tx, handoff: str, claimed: bool) -> None:
+    now = now_ms()
+    row = tx.execute(f"SELECT {COLUMNS} FROM wakes WHERE handoff = ? AND state IN (?, ?)", (handoff, *OPEN)).fetchone()
+    if row is None:
+        return
+    if claimed:
+        tx.execute("UPDATE wakes SET state = ?, claimed_ms = ? WHERE id = ?", (CLAIMED, now, row["id"]))
+    else:
+        tx.execute("UPDATE wakes SET state = ? WHERE id = ?", (EXPIRED, row["id"]))
+    _event(tx, _row(tx, row["id"]), "wake.claimed" if claimed else "wake.expired", "hub")

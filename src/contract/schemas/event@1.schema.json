@@ -72,7 +72,16 @@
         "intent.freed",
         "task.moved",
         "suggestion.created",
-        "suggestion.updated"
+        "suggestion.updated",
+        "network.sharing",
+        "task.offered",
+        "handoff.offered",
+        "handoff.claimed",
+        "handoff.vetoed",
+        "handoff.closed",
+        "handoff.expired",
+        "takeover.started",
+        "takeover.ended"
       ]
     },
     "actor": {

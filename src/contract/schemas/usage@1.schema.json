@@ -7,7 +7,28 @@
       "type": "string",
       "enum": [
         "ok",
+        "low",
         "limited"
+      ]
+    },
+    "utilization": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "window": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "five_hour",
+        "seven_day",
+        "seven_day_opus",
+        "seven_day_sonnet",
+        null
       ]
     },
     "resets_at_ms": {
@@ -24,7 +45,9 @@
         "rate_limit_event",
         "turn_ok",
         "t3_turn_error",
-        "codex_rate_limits"
+        "codex_rate_limits",
+        "status_line",
+        "resumed"
       ]
     }
   },

@@ -11,7 +11,7 @@
     "kind": {"type": "string", "enum": ["checkin", "paused", "handoff", "completed", "late_work"]},
     "agent": {"type": "string", "minLength": 1, "maxLength": 200},
     "at_ms": {"type": "integer", "minimum": 0},
-    "reason": {"type": ["string", "null"], "enum": ["usage_limit", "rate_limit", "session_closed", "lease_lapsed", "stopped", "stalled", "member_removed", "access_lost", null]},
+    "reason": {"type": ["string", "null"], "enum": ["usage_limit", "rate_limit", "session_closed", "lease_lapsed", "stopped", "stalled", "member_removed", "access_lost", "usage_low", "handed_back", null]},
     "base": {"type": ["string", "null"], "maxLength": 64},
     "snapshot": {
       "type": ["object", "null"],

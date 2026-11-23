@@ -221,16 +221,25 @@ def _tell(tx, row, actor: str, before: str, after: str, **data) -> None:
         watcher(tx, row["id"], before, after)
 
 
-def set_usage(tx, agent: str, state: str, resets_at_ms: Optional[int], source: str) -> dict:
+def set_usage(tx, agent: str, state: str, resets_at_ms: Optional[int], source: str,
+              utilization: Optional[float] = None, window: Optional[str] = None) -> dict:
     row = _agent_row(tx, agent)
-    resets = reset_at(resets_at_ms) if state == LIMITED else None
-    if (row["usage"], row["usage_resets_ms"]) != (state, resets):
+    usage = LIMITED if state == LIMITED else "ok"
+    resets = reset_at(resets_at_ms) if state != "ok" else None
+    if (row["usage"], row["usage_resets_ms"]) != (usage, resets if usage == LIMITED else None):
         tx.execute("UPDATE agents SET usage = ?, usage_resets_ms = ?, usage_source = ? WHERE id = ?",
-                   (state, resets, source, agent))
-        _tell(tx, row, agent, shown(row["presence"], row["usage"]), shown(row["presence"], state),
-              presence=row["presence"], usage=state, resets_at_ms=resets, source=source)
-        log_event("presence.usage", agent=agent, usage=state, resets_at_ms=resets, source=source)
-    return {"agent": agent, "state": shown(row["presence"], state), "usage": state, "resets_at_ms": resets}
+                   (usage, resets if usage == LIMITED else None, source, agent))
+        _tell(tx, row, agent, shown(row["presence"], row["usage"]), shown(row["presence"], usage),
+              presence=row["presence"], usage=usage, resets_at_ms=resets, source=source)
+    card = json.loads(row["card"])
+    tx.execute("INSERT INTO usage_accounts(owner, harness, state, utilization, window, resets_at_ms, source, at_ms) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, harness) DO UPDATE SET state = excluded.state, "
+               "utilization = excluded.utilization, window = excluded.window, resets_at_ms = excluded.resets_at_ms, "
+               "source = excluded.source, at_ms = excluded.at_ms",
+               (card["owner"], card.get("harness") or "none", state, utilization, window, resets, source, now_ms()))
+    log_event("presence.usage", agent=agent, usage=state, utilization=utilization, resets_at_ms=resets, source=source)
+    return {"agent": agent, "state": shown(row["presence"], usage), "usage": state, "utilization": utilization,
+            "resets_at_ms": resets}
 
 
 def on_presence(watcher: Watcher) -> None:
@@ -352,7 +361,8 @@ def _usage(ctx, body: dict) -> dict:
         raise PastorError("forbidden", f"{ctx.caller.agent} reports usage only for itself",
                           "Post to /v1/agents/{your own handle}/usage.")
     with transaction(ctx.db) as tx:
-        return set_usage(tx, ctx.caller.agent, body["state"], body.get("resets_at_ms"), body["source"])
+        return set_usage(tx, ctx.caller.agent, body["state"], body.get("resets_at_ms"), body["source"],
+                         body.get("utilization"), body.get("window"))
 
 
 ROUTES = [

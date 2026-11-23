@@ -5,6 +5,7 @@ from hub import board, delivery, intents
 from hub.board import tasks
 from hub.delivery import asks
 from hub.db import transaction
+from hub.watcher import handoff
 
 RULES = (
     ("state IN ('working', 'checkin') AND lease_until_ms <= ?", tasks.lapse),
@@ -13,7 +14,8 @@ RULES = (
 )
 
 
-USAGE_PAUSES = "state = 'paused' AND paused_reason IN ('usage_limit', 'rate_limit') AND resets_at_ms <= ?"
+USAGE_PAUSES = ("state IN ('paused', 'offered') AND paused_reason IN ('usage_limit', 'rate_limit', 'usage_low') "
+                "AND resets_at_ms <= ?")
 
 
 def watch_tick(db, now: Optional[int] = None) -> None:
@@ -24,6 +26,7 @@ def watch_tick(db, now: Optional[int] = None) -> None:
         intents.free_unclaimed(tx, now)
         for row in tasks.due(tx, USAGE_PAUSES, (now,)):
             delivery.wake_to_resume(tx, row)
+    handoff.tick(db, now)
     for where, act in RULES:
         with transaction(db, write=False) as tx:
             due = [row["id"] for row in tasks.due(tx, where, (now,))]

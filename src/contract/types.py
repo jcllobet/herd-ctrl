@@ -30,6 +30,7 @@ class AgentCard(_AgentCardRequired, total=False):
     name: str
     reach: Reach
     accepts_modes: List[str]
+    takeover: bool
 
 
 _EnvelopeRequired = TypedDict("_EnvelopeRequired", {

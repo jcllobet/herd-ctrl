@@ -35,6 +35,8 @@ REPOSITORY_EVENTS = frozenset({
     "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed", "task.taken",
     "task.failed", "task.canceled", "record.posted", "ask.updated", "intent.granted", "intent.denied", "intent.released",
     "intent.parked", "intent.moved", "intent.freed", "task.moved", "suggestion.created", "suggestion.updated",
+    "task.offered", "handoff.offered", "handoff.claimed", "handoff.vetoed", "handoff.closed", "handoff.expired",
+    "takeover.started", "takeover.ended",
 })
 PEOPLE_ONLY = frozenset({"suggestion.created", "suggestion.updated"})
 TASK_READY = "task_ready"
@@ -625,7 +627,7 @@ def watch_wakes(tx, now: int) -> None:
     wakes.requeue_due(tx, now)
     for wake in wakes.expire_due(tx, now):
         owner = network.owner_of(wake["agent"])
-        if wake["reason"] == wakes.ASK or not network.member_of(tx, owner):
+        if wake["reason"] in (wakes.ASK, wakes.HANDOFF) or not network.member_of(tx, owner):
             continue
         what = f"message {wake['message']}" if wake["message"] else f"resuming task {wake['task']}"
         notify(tx, thread=wake["thread"], space=wake["space"], to=[owner], urgency="normal",

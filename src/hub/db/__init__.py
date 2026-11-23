@@ -3,7 +3,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from contract.platform import PastorError, log_event
 
@@ -52,7 +52,7 @@ class Database:
     def __init__(self, path: str):
         self.path = path
         self.board = None
-        self.board_schema_ready = False
+        self.board_schemas: Set[str] = set()
         self.board_principal: Optional[str] = None
         self.network_memo: Tuple[Optional[int], Dict[Any, Any]] = (None, {})
 

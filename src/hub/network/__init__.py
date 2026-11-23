@@ -9,7 +9,7 @@ from hub.events import append
 from hub.network import members as chart
 
 SPACE = registry.NETWORK
-EVENTS = frozenset({"network.invited", "network.joined", "network.removed", "network.access"})
+EVENTS = frozenset({"network.invited", "network.joined", "network.removed", "network.access", "network.sharing"})
 OWN = "own"
 HUB = "hub"
 EVERY = "*"

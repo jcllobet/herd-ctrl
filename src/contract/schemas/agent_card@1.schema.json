@@ -94,6 +94,9 @@
           "pareto"
         ]
       }
+    },
+    "takeover": {
+      "type": "boolean"
     }
   },
   "additionalProperties": false,
