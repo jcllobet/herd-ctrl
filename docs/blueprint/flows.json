@@ -1166,7 +1166,7 @@
     },
     {
      "condition": "a question (pastor_ask) to a person",
-     "expected": "their agent registered in the named repository answers; with no repository named, the one seen last; none there is not_found, never an agent in another repository (src/hub/delivery/asks.py#_answering)"
+     "expected": "their agent registered in the named repository answers; with no repository named, the one seen last among repositories the asker reads; none is not_found, never an agent in another repository (src/hub/delivery/asks.py#_answering)"
     }
    ]
   },
@@ -2163,7 +2163,7 @@
     {
      "section": "hub",
      "component": "delivery",
-     "what": "the question: to an agent or a person, naming a repository or not; the hub picks the agent that answers first: an agent named (a named repository must be its own), or a person's agent registered in the named repository, else the one seen last; never an agent in another repository",
+     "what": "the question: to an agent or a person, naming a repository or not; the hub picks the agent that answers first, among agents in repositories the asker reads: an agent named (a named repository must be its own), or a person's agent registered in the named repository, else the one seen last; never an agent in another repository, and none is not_found in the same words whatever the cause",
      "event": "ask.moved",
      "at": "src/hub/delivery/asks.py#_answering"
     },
@@ -2183,14 +2183,14 @@
     {
      "section": "local",
      "component": "daemon",
-     "what": "ack the wake (at the daemon), read the question, refuse if answers are off or there is no transcript, then claim it (answering); the asked session is never woken; any error ends the question with its reason",
+     "what": "ack the wake (at the daemon), read the question, refuse if answers are off or there is no transcript, then claim it (answering); check that the work tree the agent registered in still holds its repository and list what in it is not that repository's own; the asked session is never woken; any error ends the question with its reason",
      "event": "ask.fork",
      "at": "src/local/daemon/asked.py#Asked._run"
     },
     {
      "section": "local",
      "component": "adapters",
-     "what": "fork_ask: a read-only fork of that session answers: --fork-session, no session saved, Read, Grep and Glob inside the project only, never-share files, .netrc, .npmrc, .pypirc, .git/config and the daemon's home denied, no hooks, no MCP, no settings, 8 turns, a minimal environment, killed by its own alarm at 90 s; the question goes on standard input",
+     "what": "fork_ask: a read-only fork of that session answers in the registered work tree, wherever the session has moved: --fork-session, no session saved, Read, Grep and Glob inside that work tree only, with nested repositories, ignored paths, links, hard links, never-share files and the daemon's home denied through --settings, no hooks, no MCP, no settings, 8 turns, a minimal environment, in its own process group, ended by its alarm and by the daemon at 90 s; the question goes on standard input",
      "waits": "the fork's answer",
      "at": "src/local/adapters/claude_code.py#fork_ask"
     },
@@ -2205,7 +2205,7 @@
    "failures": [
     {
      "step": 2,
-     "what": "no agent there: not_found; no shared access to the agent's repository: refused with the reason, no thread, nothing sent"
+     "what": "no agent the asker may read there: not_found, in the same words whether it is missing, revoked or out of reach; the asked owner without access: refused with the reason, no thread, nothing sent"
     },
     {
      "step": 4,
@@ -2214,6 +2214,10 @@
     {
      "step": 5,
      "what": "the fork fails, runs past its time, or its answer looks like a secret: expired with that reason, told once"
+    },
+    {
+     "step": 4,
+     "what": "the registered work tree is gone, holds another repository, or is too large to check: expired at once with that reason, no fork runs"
     }
    ],
    "edge_cases": [
@@ -2238,12 +2242,24 @@
      "expected": "not_found; it never goes to a session that reads another repository"
     },
     {
-     "condition": "the asker is removed or loses access with the answer unread",
-     "expected": "the answer is dropped; the asked agent gets no notice and no wake, since the fork sent it"
+     "condition": "the asker or the asked owner is removed or loses access",
+     "expected": "an open question expires at once with the reason; an answer already posted and unread is dropped; the asked agent gets no notice and no wake, since the fork sent it"
     },
     {
      "condition": "the daemon dies while a fork runs",
      "expected": "the fork's own alarm ends it at its deadline; the watcher expires the question"
+    },
+    {
+     "condition": "the session moved into another folder, or opened another clone with --add-dir, after it registered",
+     "expected": "the fork still runs in the registered work tree and reads nothing outside it"
+    },
+    {
+     "condition": "another repository is nested in the work tree (a clone, a submodule, a bare repository)",
+     "expected": "the fork cannot read it, nor files git ignores, links out or hard links"
+    },
+    {
+     "condition": "the asking agent's tool call is retried",
+     "expected": "the same to, repo and question give the same question while it is open; a new id, or the question having ended, asks again"
     }
    ],
    "critical": true,
@@ -4842,6 +4858,140 @@
    "by": "phase 3 fix round 2",
    "source": "DECISIONS.md, Phase 3 fix round 2",
    "reconsider_when": "Never"
+  },
+  {
+   "id": "D129",
+   "date": "2026-11-23",
+   "about": [
+    "daemon"
+   ],
+   "question": "Where does a fork run?",
+   "decision": "In the work tree the agent registered in: root, the top of the git work tree holding the session's folder at its first registration, kept in state.json; a later hook moves cwd, never root. At ask time root must still be the top of a work tree whose origin maps to the agent's repository (with --space, only the work tree is checked), else the question expires at once with the reason and no fork runs. A session that registered outside a git work tree is never forked",
+   "why": "the fork ran in the session's current folder, which a cd into another clone moved while the hub gated on the repository the agent registered in",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D130",
+   "date": "2026-11-23",
+   "about": [
+    "daemon",
+    "adapters"
+   ],
+   "question": "How is the fork confined?",
+   "decision": "The daemon lists, per question, what in root is not the repository's own: every path git ignores or excludes, every folder with its own .git file or folder or a bare repository layout (which covers root's .git, nested clones and submodules), every symlink, special file and file with more than one hard link, and the daemon's home when inside; past 100,000 entries or 1,000 paths the question expires. It lists them again when the fork ends and withholds the answer if the list grew. The adapter adds Claude Code's own folder (CLAUDE_CONFIG_DIR or ~/.claude), whose project folder Claude Code reads without rules. The adapter runs claude -p --resume ID --fork-session --no-session-persistence --tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --setting-sources '' --settings {disableAllHooks, permissions.deny} --max-turns 8 --output-format json in root, the deny list being Read(**/<name>) per never-share name and Read(//<path>) and Read(//<path>/**) per path, every run of characters outside letters, digits, / . _ - replaced by *",
+   "why": "a deny list fixed in advance knew nothing of a clone nested in the folder; an allow list cannot narrow the working directory Claude Code reads without rules, and deny beats allow; a list flag handed its values to the flag before it when one token was dropped",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "supersedes": "D115",
+   "reconsider_when": "Claude Code ships a read-only fork mode or a sandbox for the file tools"
+  },
+  {
+   "id": "D131",
+   "date": "2026-11-23",
+   "about": [
+    "adapters"
+   ],
+   "question": "How does a fork end?",
+   "decision": "In its own process session; the daemon reads its output for at most the limit plus 5 s, then kills the whole group, and kills the group after a normal end too. The alarm set before exec stays, so claude dies at its limit when the daemon is gone",
+   "why": "communicate had no timeout, so a claude that ignored SIGALRM held a fork slot forever, and a child of the fork outlived the alarm",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D132",
+   "date": "2026-11-23",
+   "about": [
+    "adapters"
+   ],
+   "question": "How is the fork's confinement tested?",
+   "decision": "src/tests/claude_cli.py parses the exact argv as Claude Code does for the flags used (switches, values, lists that take values until the next flag) and applies the rules with glob semantics; the test asserts per capability and per planted path that it is removed. live_ask.py runs the same command at tool level against a planted layout",
+   "why": "the test asserted that each rule string was present, and dropping one token passed it while a real fork read .env",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "reconsider_when": "Claude Code changes how it parses flags or rules"
+  },
+  {
+   "id": "D133",
+   "date": "2026-11-23",
+   "about": [
+    "delivery"
+   ],
+   "question": "How does the hub pick the agent that answers?",
+   "decision": "Among agents the asker may read: an agent named, not revoked, in a repository the asker reads (a named repository must be its own); or a person's local agent seen last among the repositories the asker reads, in the named one when given. None is 404 not_found with one message whether the agent is missing, revoked, or works where the asker cannot read. A question is refused with a reason only when the asker can read its repository",
+   "why": "a refusal named a repository the asker cannot read, a 404 versus a refusal told whether the person works there, and a revoked agent could be asked and woken",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "supersedes": "D112",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D134",
+   "date": "2026-11-23",
+   "about": [
+    "delivery"
+   ],
+   "question": "What happens to an open question when an owner loses access?",
+   "decision": "The hub's access-lost watcher expires it at once with not answered: <reason> and tells the asker's side if it still may read; the answer route no longer checks access, and a question is shown to whichever of its agents asks while that agent's owner reads the repository",
+   "why": "the daemon's answer and fail were both refused once the asked owner lost access, so the question waited for its deadline with a misleading reason",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D135",
+   "date": "2026-11-23",
+   "about": [
+    "delivery"
+   ],
+   "question": "Who is told when a question expires?",
+   "decision": "The asker's agent (normal) and the asker's owner (low), once, while they may read the repository. Never the asked owner: every session of an owner pulls that owner's notices, the working session included. The asked side sees it in the thread on Board",
+   "why": "the BLUEPRINT said both owners while the code told the asker's side only",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "reconsider_when": "Owners want a push for expired questions that never reaches a session"
+  },
+  {
+   "id": "D136",
+   "date": "2026-11-23",
+   "about": [
+    "delivery"
+   ],
+   "question": "How does a retried pastor_ask avoid a second question?",
+   "decision": "pastor_ask and POST /v1/ask take an optional id; without one the hub derives the question's id from the asker, to, repo and the question text, so a retry returns the same question while it is open, and the same text asks again once it has ended; a new id always asks again",
+   "why": "the tool sent a fresh id per call, which posted a second question on every retry",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D137",
+   "date": "2026-11-23",
+   "about": [
+    "presence"
+   ],
+   "question": "Does the fork's identity hold a token?",
+   "decision": "No: its row is written with token hash none:<id>, which no token hashes to",
+   "why": "registering it minted a token nobody kept",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "reconsider_when": "Never"
+  },
+  {
+   "id": "D138",
+   "date": "2026-11-23",
+   "about": [
+    "daemon"
+   ],
+   "question": "Which secret shapes and never-share names do snapshots and answers use?",
+   "decision": "One list each, in local/daemon/model.py: SECRETS (unchanged) and NEVER_SHARE: .env*, *.pem, *.key, id_rsa*, id_dsa*, id_ecdsa*, id_ed25519*, credentials*, .netrc, .npmrc, .pypirc. The fork's .git/config rule is gone, since its whole .git is unreadable",
+   "why": "id_* withheld files like id_utils.py",
+   "by": "phase 4 fix 2",
+   "source": "DECISIONS.md, Phase 4 fix round 2",
+   "supersedes": "D128",
+   "reconsider_when": "A key file with another name is common"
   }
  ],
  "build_first": [

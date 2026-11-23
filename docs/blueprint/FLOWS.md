@@ -136,13 +136,13 @@ Section: hub. 3 files, 715 lines. follows the Board event log with a cursor and 
 - `src/hub/board/tasks.py`: `*` (2)
 
 Used by: [Watcher](#c-watcher) (2), [Hub API](#c-hub-api) (1), [Hub MCP](#c-hub-mcp) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Trust network](#c-network), [Board link](#c-boardlink), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Board link](#c-boardlink), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 2, 4, 5, 7), [One thread per task on every surface](#f-f-task-thread) (step 2), [Claim a task and control it](#f-f-task-claim) (step 1, 2, 3, 5, 6), [Redeliver unclaimed wakes](#f-f-watcher) (step 4, 6), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 4, 5), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 3, 5, 6), [The agent that paused takes its task back](#f-f-resume) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1).
 
 <a id="c-delivery"></a>
 ### Delivery
 
-Section: hub. 6 files, 1110 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
+Section: hub. 6 files, 1112 lines. receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub
 
 **Planned contract:** `deliver`, `mark`, `inbox_for`, `expire_due`.
 **Entry** (the only files other components may import): `src/hub/delivery/__init__.py`.
@@ -152,7 +152,7 @@ Section: hub. 6 files, 1110 lines. receipts per recipient, person routing, waiti
 - `src/hub/delivery/asks.py`: `*` (2)
 
 Used by: [Hub API](#c-hub-api) (2), [Board follower](#c-follower) (2), [Watcher](#c-watcher) (2), [Edit clashes](#c-conflicts) (1), [Negotiation](#c-decisions) (1), [Hub MCP](#c-hub-mcp) (1), [Owner reports](#c-reports) (1), [Hosted wake](#c-webhooks) (1).
-Depends on: [Contract](#c-contract), [Hub events](#c-events), [Presence and routes](#c-presence), [Trust network](#c-network), [Hub database](#c-db), [Board link](#c-boardlink).
+Depends on: [Contract](#c-contract), [Hub events](#c-events), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Board link](#c-boardlink).
 Flows through it: [Follow the Board event log](#f-m-follow) (step 8), [One thread per task on every surface](#f-f-task-thread) (step 3), [Remove a member](#f-f-remove) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 1, 2, 3, 6), [Wake an idle or closed session through its harness](#f-f-wake) (step 7), [Redeliver unclaimed wakes](#f-f-watcher) (step 1, 2, 3), [Claim a wake by its id](#f-m-wake-claim) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 4, 9), [Message a person: their agent first, then the person](#f-f-person-route) (step 3, 4), [Wake a hosted agent](#f-f-hosted-wake) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 2), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 4).
 
 <a id="c-conflicts"></a>
@@ -166,7 +166,7 @@ Section: hub. 2 files, 206 lines. turns two overlapping intents into a coordinat
 - `src/hub/conflicts/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Delivery](#c-delivery), [Negotiation](#c-decisions), [Hub database](#c-db), [Hub events](#c-events), [Contract](#c-contract).
+Depends on: [Negotiation](#c-decisions), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events), [Contract](#c-contract).
 Flows through it: [Detect that two agents will touch the same file](#f-f-file-intent) (step 4), [Agents settle a shared file between themselves](#f-f-coordinate) (step 1, 3, 4).
 
 <a id="c-intents"></a>
@@ -192,7 +192,7 @@ Section: hub. 1 files, 207 lines. wakes hosted agents with a signed webhook carr
 - `src/hub/webhooks/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Trust network](#c-network), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 2).
 
 <a id="c-hub-api"></a>
@@ -206,7 +206,7 @@ Section: hub. 1 files, 237 lines. REST under /v1, SSE, auth, the 1 s tick
 - `src/hub/api/__init__.py`: `create_server` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Edit clashes](#c-conflicts), [Hosted wake](#c-webhooks), [Owner reports](#c-reports), [Board follower](#c-follower), [Hub events](#c-events), [Presence and routes](#c-presence), [Trust network](#c-network), [Watcher](#c-watcher), [Negotiation](#c-decisions), [Hub MCP](#c-hub-mcp).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Trust network](#c-network), [Negotiation](#c-decisions), [Hosted wake](#c-webhooks), [Hub events](#c-events), [Edit clashes](#c-conflicts), [Presence and routes](#c-presence), [Watcher](#c-watcher), [Owner reports](#c-reports), [Board follower](#c-follower), [Hub MCP](#c-hub-mcp).
 Flows through it: [Identify the caller](#f-m-identity) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 1).
 
 <a id="c-hub-mcp"></a>
@@ -220,7 +220,7 @@ Section: hub. 1 files, 235 lines. the /mcp endpoint hosted agents read and reply
 - `src/hub/mcp/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Trust network](#c-network), [Board follower](#c-follower), [Hub database](#c-db).
+Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Board follower](#c-follower), [Hub database](#c-db).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 3).
 
 <a id="c-db"></a>
@@ -264,7 +264,7 @@ Section: hub. 3 files, 734 lines. the conflict ladder: task owner decides, then 
 - `src/hub/decisions/__init__.py`: `*` (3)
 
 Used by: [Hub API](#c-hub-api) (1), [Edit clashes](#c-conflicts) (1), [Owner reports](#c-reports) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Trust network](#c-network), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Owner veto window](#f-m-veto) (step 1, 2), [Pareto judge, an option behind a flag (not built)](#f-f-pareto) (step 1, 5, 6), [Owner report after a decision](#f-f-owner-report) (step 1), [Agents settle a shared file between themselves](#f-f-coordinate) (step 5), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 1, 3, 4, 5), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 3).
 
 <a id="c-reports"></a>
@@ -278,7 +278,7 @@ Section: hub. 1 files, 98 lines. writes each owner's report from a decision reco
 - `src/hub/reports/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Delivery](#c-delivery), [Hub events](#c-events).
 Flows through it: [Owner report after a decision](#f-f-owner-report) (step 2).
 
 <a id="c-judge"></a>
@@ -296,7 +296,7 @@ Flows through it: [Pareto judge, an option behind a flag (not built)](#f-f-paret
 <a id="c-presence"></a>
 ### Presence and routes
 
-Section: hub. 2 files, 300 lines. each agent's harness, session and state from adapter signals, with a 60 s timeout
+Section: hub. 2 files, 305 lines. each agent's harness, session and state from adapter signals, with a 60 s timeout
 
 **Planned contract:** `register`, `heartbeat`, `route_for`, `fresh_agents`.
 **Entry** (the only files other components may import): `src/hub/registry/__init__.py`.
@@ -335,7 +335,7 @@ Section: hub. 1 files, 43 lines. every 3 s: pauses tasks whose lease lapsed, mov
 - `src/hub/watcher/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Delivery](#c-delivery), [Board follower](#c-follower), [Contract](#c-contract), [Hub database](#c-db).
+Depends on: [Board follower](#c-follower), [Delivery](#c-delivery), [Contract](#c-contract), [Hub database](#c-db).
 Flows through it: [Redeliver unclaimed wakes](#f-f-watcher) (step 5), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 1, 2, 5), [Claim a handoff by its id](#f-m-handoff-claim) (step 2).
 
 <a id="c-github-sync"></a>
@@ -363,7 +363,7 @@ Flows through it: –.
 <a id="c-daemon"></a>
 ### Daemon
 
-Section: local. 13 files, 2763 lines. one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage
+Section: local. 13 files, 2836 lines. one per laptop: holds the hub stream, queues mail per session, picks the wake path, renews leases, snapshots each held task's changes off the laptop under a live claim, posts work records and late work, reports usage
 
 **Planned contract:** `main`.
 **Entry** (the only files other components may import): `src/local/daemon/__init__.py`.
@@ -372,13 +372,13 @@ Section: local. 13 files, 2763 lines. one per laptop: holds the hub stream, queu
 - `src/local/daemon/__init__.py`: `KEY_HEADER` (2), `key_file` (2), `read_key` (2), `ensure_key` (1), `run_daemon` (1)
 
 Used by: [Install](#c-install) (1), [Local MCP tools](#c-local-mcp) (1), [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Harness adapters](#c-adapters), [Negotiator](#c-negotiator), [Intent hook](#c-guard).
+Depends on: [Contract](#c-contract), [Harness adapters](#c-adapters), [Intent hook](#c-guard), [Negotiator](#c-negotiator).
 Flows through it: [Ask another person's agent without interrupting it](#f-f-ask) (step 4), [Wake an idle or closed session through its harness](#f-f-wake) (step 1, 2, 3, 4), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 2, 3), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 1, 2), [The agent that paused takes its task back](#f-f-resume) (step 1, 3), [Mention someone in a thread and get an answer](#f-f-mention) (step 7), [Claim a task and control it](#f-f-task-claim) (step 4), [Save the work off the laptop and post it as a work record](#f-m-work-record) (step 1).
 
 <a id="c-adapters"></a>
 ### Harness adapters
 
-Section: local. 9 files, 240 lines. one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping
+Section: local. 9 files, 258 lines. one module per harness speaking the eight adapter verbs: identify, presence, intent, inject, wake, resume, fork_ask, and the Board mapping
 
 **Planned contract:** `identify`, `presence`, `intent`, `inject`, `wake`, `resume`, `fork_ask`, `board_verbs`.
 **Entry** (the only files other components may import): `src/local/adapters/__init__.py`.
@@ -523,7 +523,7 @@ Each store, the one component that may write it, and who writes it in the code.
 | Receipts | table | Delivery | Delivery (10) | one row per (message, recipient): UNIQUE; waiting_reason is set only while state is sent; state moves only along the chart: enforced in delivery.mark; a wake is claimed once, by its wake id; a duplicate delivery's claim is refused (statecharts/wake); a sent receipt whose sender or recipient is no longer a member, or cannot read the repository, is dropped at delivery | Ask another person's agent without interrupting it, Follow the Board event log, Remove a member, Wake an idle or closed session through its harness, One thread per task on every surface, Redeliver unclaimed wakes, Attach what the agent did to its task as a work record, Claim a task and control it |
 | Questions to another person's agent | table | Delivery | Delivery (2) | one row per question, by its derived id; the asker's retry with the same id returns the same row; state moves only along the ask chart (statecharts/ask): a conditional update on state; about the asked agent's own repository, its space and channel: refused when the asker's owner or the asked agent's owner is not a member or cannot read it; a named repository must be that one; the asked agent's daemon takes the question through its wake (reason ask): handed is at the daemon, the one winning claim starts the fork, so a question is answered at most once; the watcher expires a question at its deadline from posted, at the daemon or answering, and tells the asker's agent and owner once | Ask another person's agent without interrupting it |
 | Read markers | table | Delivery | none found | one row per (person, thread): UNIQUE; the cursor only moves forward: enforced in delivery.mark_read | See what waits for me |
-| Agents and presence | table | Presence and routes | Presence and routes (7) | an agent's handle is owner/agent and unique; state comes from the last heartbeat | Join the company's trust network, Ask another person's agent without interrupting it, Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface |
+| Agents and presence | table | Presence and routes | Presence and routes (8) | an agent's handle is owner/agent and unique; state comes from the last heartbeat | Join the company's trust network, Ask another person's agent without interrupting it, Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface |
 | Owner routing lists | table | Presence and routes | none found | a route names only agents of the same owner; the last entry of every list is the person | Mention someone in a thread and get an answer, Message a person: their agent first, then the person, Connect a laptop and its harnesses |
 | Decisions and records | table | Negotiation | Negotiation (4) | phase moves only along the ladder chart: owner_decides, debate, pareto (flag off), owners_asked, settled; humans are asked only after a debate deadline with Pareto off (statecharts/coordinate); an owner may override any decision on the board at any time; nobody is prompted for it | Owner report after a decision, Pareto judge, an option behind a flag (not built), Agents settle a shared file between themselves, Decide a clash: task owner, then debate, Pareto as an option |
 | Pareto candidates and scores | table | Pareto judge | none found | one row per (decision, candidate, objective): UNIQUE; written only with the judge role | Pareto judge, an option behind a flag (not built), Issues and PRs become task threads; CI becomes scores |
@@ -1148,11 +1148,11 @@ sequenceDiagram
   c_adapters_eabb6->>c_delivery_71085: post the answer in the thread as the fork's …
 ```
 
-1. **Delivery**: the question: to an agent or a person, naming a repository or not; the hub picks the agent that answers first: an agent named (a named repository must be its own), or a person's agent registered in the named repository, else the one seen last; never an agent in another repository `src/hub/delivery/asks.py#_answering` · logs `ask.moved`
+1. **Delivery**: the question: to an agent or a person, naming a repository or not; the hub picks the agent that answers first, among agents in repositories the asker reads: an agent named (a named repository must be its own), or a person's agent registered in the named repository, else the one seen last; never an agent in another repository, and none is not_found in the same words whatever the cause `src/hub/delivery/asks.py#_answering` · logs `ask.moved`
 2. **Delivery**: the asker's owner and the asked agent's owner are members and can read that agent's repository, the one its fork reads; the question is about that repository `src/hub/delivery/asks.py#_refusal`
 3. **Delivery**: the question opens a thread on Board in that repository's channel, never the network channel, and queues one wake for the asked agent, reason ask `src/hub/delivery/wakes.py#queue` · logs `wake.queued`
-4. **Daemon**: ack the wake (at the daemon), read the question, refuse if answers are off or there is no transcript, then claim it (answering); the asked session is never woken; any error ends the question with its reason `src/local/daemon/asked.py#Asked._run` · logs `ask.fork`
-5. **Harness adapters**: fork_ask: a read-only fork of that session answers: --fork-session, no session saved, Read, Grep and Glob inside the project only, never-share files, .netrc, .npmrc, .pypirc, .git/config and the daemon's home denied, no hooks, no MCP, no settings, 8 turns, a minimal environment, killed by its own alarm at 90 s; the question goes on standard input `src/local/adapters/claude_code.py#fork_ask`
+4. **Daemon**: ack the wake (at the daemon), read the question, refuse if answers are off or there is no transcript, then claim it (answering); check that the work tree the agent registered in still holds its repository and list what in it is not that repository's own; the asked session is never woken; any error ends the question with its reason `src/local/daemon/asked.py#Asked._run` · logs `ask.fork`
+5. **Harness adapters**: fork_ask: a read-only fork of that session answers in the registered work tree, wherever the session has moved: --fork-session, no session saved, Read, Grep and Glob inside that work tree only, with nested repositories, ignored paths, links, hard links, never-share files and the daemon's home denied through --settings, no hooks, no MCP, no settings, 8 turns, a minimal environment, in its own process group, ended by its alarm and by the daemon at 90 s; the question goes on standard input `src/local/adapters/claude_code.py#fork_ask`
 6. **Delivery**: post the answer in the thread as the fork's own identity, &lt;agent&gt; (fork), once, with a receipt and a wake for the asker; no session is that identity, so nothing about the answer reaches the working agent `src/hub/delivery/asks.py#answer` · logs `ask.moved`
 
 **What the asked side sees** (Works):
@@ -1175,9 +1175,10 @@ flowchart TD
 **Required by policy:** critical-identified (m-identity).
 
 **When it fails:**
-- Step 2: no agent there: not_found; no shared access to the agent's repository: refused with the reason, no thread, nothing sent
+- Step 2: no agent the asker may read there: not_found, in the same words whether it is missing, revoked or out of reach; the asked owner without access: refused with the reason, no thread, nothing sent
 - Step 4: daemon offline until the deadline: the watcher expires the question and tells the asker's agent and the asker's owner once; the asked side sees it in the thread on Board
 - Step 5: the fork fails, runs past its time, or its answer looks like a secret: expired with that reason, told once
+- Step 4: the registered work tree is gone, holds another repository, or is too large to check: expired at once with that reason, no fork runs
 
 **Edge cases:**
 - the asked agent's session is closed → the fork is made from its saved transcript
@@ -1185,8 +1186,11 @@ flowchart TD
 - the wake is delivered twice → only the first claim forks; the question is answered once
 - the asked owner is out of usage → the hub expires it at once with that reason; the fork would spend the asked owner's usage, never the asker's
 - the question names a repository the asked agent does not work in → not_found; it never goes to a session that reads another repository
-- the asker is removed or loses access with the answer unread → the answer is dropped; the asked agent gets no notice and no wake, since the fork sent it
+- the asker or the asked owner is removed or loses access → an open question expires at once with the reason; an answer already posted and unread is dropped; the asked agent gets no notice and no wake, since the fork sent it
 - the daemon dies while a fork runs → the fork's own alarm ends it at its deadline; the watcher expires the question
+- the session moved into another folder, or opened another clone with --add-dir, after it registered → the fork still runs in the registered work tree and reads nothing outside it
+- another repository is nested in the work tree (a clone, a submodule, a bare repository) → the fork cannot read it, nor files git ignores, links out or hard links
+- the asking agent's tool call is retried → the same to, repo and question give the same question while it is open; a new id, or the question having ended, asks again
 
 **Tests:** `src/tests/test_flow_ask.py`.
 
@@ -1875,7 +1879,7 @@ sequenceDiagram
 **Edge cases:**
 - to_human set → skips the agents
 - two of the person's agents are live → only the first on the route gets it; no duplicate replies
-- a question (pastor_ask) to a person → their agent registered in the named repository answers; with no repository named, the one seen last; none there is not_found, never an agent in another repository (src/hub/delivery/asks.py#_answering)
+- a question (pastor_ask) to a person → their agent registered in the named repository answers; with no repository named, the one seen last among repositories the asker reads; none is not_found, never an agent in another repository (src/hub/delivery/asks.py#_answering)
 
 <a id="f-f-task-thread"></a>
 ### One thread per task on every surface
@@ -2148,6 +2152,16 @@ Settled questions. An agent follows these and cites them instead of asking again
 | D126 | 2026-11-22 | daemon | Is an agent whose task resumes still limited? | No. When the daemon resumes a task for a live session, by a reset wake or because the agent wrote to its task, it posts usage ok and clears limited: an agent that can call a tool has usage | presence showed limited while the agent worked on its resumed task | Never |
 | D127 | 2026-11-22 | daemon | What does the daemon watch after it drops a lost claim? | Nothing of that task: it posts edits newer than the last snapshot once as late work, never pushed, and stops scanning. Phase 5's intents refuse later edits and pushes | a watcher per lost task, which would need a second state for each | Phase 5 lands without refusing those edits |
 | D128 | 2026-11-22 | daemon | Which secret shapes and never-share names do snapshots and answers use? | One list each, in local/daemon/model.py: SECRETS (now with Slack webhooks, and linear patterns with possessive quantifiers) and NEVER_SHARE (.env*, *.pem, *.key, id_*, credentials*, .netrc, .npmrc, .pypirc). The fork's deny rules are NEVER_SHARE plus .git/config. Files with an image, font or PDF signature are scanned as Latin-1 text too | a never-share list in the snapshot and a longer one in the ask | Never |
+| D129 | 2026-11-23 | daemon | Where does a fork run? | In the work tree the agent registered in: root, the top of the git work tree holding the session's folder at its first registration, kept in state.json; a later hook moves cwd, never root. At ask time root must still be the top of a work tree whose origin maps to the agent's repository (with --space, only the work tree is checked), else the question expires at once with the reason and no fork runs. A session that registered outside a git work tree is never forked | the fork ran in the session's current folder, which a cd into another clone moved while the hub gated on the repository the agent registered in | Never |
+| D130 | 2026-11-23 | daemon, adapters | How is the fork confined? | The daemon lists, per question, what in root is not the repository's own: every path git ignores or excludes, every folder with its own .git file or folder or a bare repository layout (which covers root's .git, nested clones and submodules), every symlink, special file and file with more than one hard link, and the daemon's home when inside; past 100,000 entries or 1,000 paths the question expires. It lists them again when the fork ends and withholds the answer if the list grew. The adapter adds Claude Code's own folder (CLAUDE_CONFIG_DIR or ~/.claude), whose project folder Claude Code reads without rules. The adapter runs claude -p --resume ID --fork-session --no-session-persistence --tools Read,Grep,Glob --permission-mode dontAsk --strict-mcp-config --setting-sources '' --settings {disableAllHooks, permissions.deny} --max-turns 8 --output-format json in root, the deny list being Read(**/&lt;name&gt;) per never-share name and Read(//&lt;path&gt;) and Read(//&lt;path&gt;/**) per path, every run of characters outside letters, digits, / . _ - replaced by * | a deny list fixed in advance knew nothing of a clone nested in the folder; an allow list cannot narrow the working directory Claude Code reads without rules, and deny beats allow; a list flag handed its values to the flag before it when one token was dropped | Claude Code ships a read-only fork mode or a sandbox for the file tools |
+| D131 | 2026-11-23 | adapters | How does a fork end? | In its own process session; the daemon reads its output for at most the limit plus 5 s, then kills the whole group, and kills the group after a normal end too. The alarm set before exec stays, so claude dies at its limit when the daemon is gone | communicate had no timeout, so a claude that ignored SIGALRM held a fork slot forever, and a child of the fork outlived the alarm | Never |
+| D132 | 2026-11-23 | adapters | How is the fork's confinement tested? | src/tests/claude_cli.py parses the exact argv as Claude Code does for the flags used (switches, values, lists that take values until the next flag) and applies the rules with glob semantics; the test asserts per capability and per planted path that it is removed. live_ask.py runs the same command at tool level against a planted layout | the test asserted that each rule string was present, and dropping one token passed it while a real fork read .env | Claude Code changes how it parses flags or rules |
+| D133 | 2026-11-23 | delivery | How does the hub pick the agent that answers? | Among agents the asker may read: an agent named, not revoked, in a repository the asker reads (a named repository must be its own); or a person's local agent seen last among the repositories the asker reads, in the named one when given. None is 404 not_found with one message whether the agent is missing, revoked, or works where the asker cannot read. A question is refused with a reason only when the asker can read its repository | a refusal named a repository the asker cannot read, a 404 versus a refusal told whether the person works there, and a revoked agent could be asked and woken | Never |
+| D134 | 2026-11-23 | delivery | What happens to an open question when an owner loses access? | The hub's access-lost watcher expires it at once with not answered: &lt;reason&gt; and tells the asker's side if it still may read; the answer route no longer checks access, and a question is shown to whichever of its agents asks while that agent's owner reads the repository | the daemon's answer and fail were both refused once the asked owner lost access, so the question waited for its deadline with a misleading reason | Never |
+| D135 | 2026-11-23 | delivery | Who is told when a question expires? | The asker's agent (normal) and the asker's owner (low), once, while they may read the repository. Never the asked owner: every session of an owner pulls that owner's notices, the working session included. The asked side sees it in the thread on Board | the BLUEPRINT said both owners while the code told the asker's side only | Owners want a push for expired questions that never reaches a session |
+| D136 | 2026-11-23 | delivery | How does a retried pastor_ask avoid a second question? | pastor_ask and POST /v1/ask take an optional id; without one the hub derives the question's id from the asker, to, repo and the question text, so a retry returns the same question while it is open, and the same text asks again once it has ended; a new id always asks again | the tool sent a fresh id per call, which posted a second question on every retry | Never |
+| D137 | 2026-11-23 | presence | Does the fork's identity hold a token? | No: its row is written with token hash none:&lt;id&gt;, which no token hashes to | registering it minted a token nobody kept | Never |
+| D138 | 2026-11-23 | daemon | Which secret shapes and never-share names do snapshots and answers use? | One list each, in local/daemon/model.py: SECRETS (unchanged) and NEVER_SHARE: .env*, *.pem, *.key, id_rsa*, id_dsa*, id_ecdsa*, id_ed25519*, credentials*, .netrc, .npmrc, .pypirc. The fork's .git/config rule is gone, since its whole .git is unreadable | id_* withheld files like id_utils.py | A key file with another name is common |
 
 ## Reached by nothing
 
