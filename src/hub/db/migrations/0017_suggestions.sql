@@ -51,6 +51,7 @@ CREATE TABLE suggestions (
     state TEXT NOT NULL CHECK (state IN ('suggested', 'accepted', 'declined', 'withdrawn')),
     decided_by TEXT,
     reason TEXT,
+    text TEXT NOT NULL,
     created_ms INTEGER NOT NULL,
     updated_ms INTEGER NOT NULL
 );

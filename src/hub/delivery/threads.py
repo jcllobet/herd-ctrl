@@ -277,6 +277,9 @@ def _thread_space(tx, ctx, body: dict) -> network.Located:
 def _show(ctx, body: dict) -> dict:
     with transaction(ctx.db, write=False) as tx:
         row = thread_row(tx, body["thread"], ctx.repo)
+        waiting = tx.execute("SELECT 1 FROM suggestions WHERE id = ? AND state <> 'accepted'", (row["id"],)).fetchone()
+        if waiting is not None and ctx.caller.role in registry.AGENT_ROLES:
+            raise _no_thread(row["id"])
         activity = _activity(tx, row["id"], ctx.repo)
         return {"thread": _view(tx, row, activity.decision), "decision": activity.decision,
                 "messages": activity.messages, "record": activity.record}

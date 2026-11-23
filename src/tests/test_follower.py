@@ -154,10 +154,11 @@ class FollowerTest(TaskHubCase):
         follow_step(self.hub.db)
         self.ok("/v1/network/access", {"login": "jan", "repos": ["github.com/acme/other"]},
                 self.hub.frontend_tokens["jesus"])
-        self.board._call("POST", f"/messages/{replica['id']}/edit", {"text": "use the primary"}, profile="jan")
-        follow_step(self.hub.db)
-        shown = [m["text"] for m in self.get_thread()["messages"]]
-        self.assertEqual(("use the read replica" in shown, "use the primary" in shown), (True, False))
+        for change, body in (("edit", {"text": "use the primary"}), ("delete", {})):
+            self.board._call("POST", f"/messages/{replica['id']}/{change}", body, profile="jan")
+            follow_step(self.hub.db)
+            shown = [m["text"] for m in self.get_thread()["messages"]]
+            self.assertEqual(("use the read replica" in shown, "use the primary" in shown), (True, False), change)
         self.ok("/v1/network/access", {"login": "jan", "repos": ["*"]}, self.hub.frontend_tokens["jesus"])
         task = self.board.create_task(channel=CHANNEL, text="Rotate SECRET-7731 in prod", profile="jan")
         follow_step(self.hub.db)
@@ -337,6 +338,23 @@ class HubWriteTest(TaskHubCase):
         for name, fault, path, body, failed_with, check in cases:
             with self.subTest(name):
                 check(self.converges(fault, path, body, self.tokens[JESUS], failed_with))
+        with self.subTest("a move not applied, its new card claimed by an outsider while the hub retried"):
+            card = self.claimed()
+            with _fail_once("create_task", answer_5xx=True):
+                self.board.cancel(card["board_task"], "outsider", profile="mallory")
+                with self.assertRaises(PastorError):
+                    follow_step(self.hub.db)
+            orphan = next(m["id"] for m in self.board.tasks(CHANNEL, state="all")[0]
+                          if m["labels"].get("pastor.task") == card["task"] and m["id"] != card["board_task"])
+            self.board.claim(orphan, 300, profile="mallory")
+            follow_step(self.hub.db)
+            shown = self.get(f"/v1/tasks/{card['task']}", self.tokens[JESUS])
+            self.ok(f"/v1/tasks/{card['task']}/renew", {"claim": card["claim"]}, self.tokens[JESUS])
+            self.assertEqual((shown["state"], shown["board_task"] in (card["board_task"], orphan),
+                              self.board.message(shown["board_task"])["task"]["state"],
+                              self.board.message(orphan)["labels"].get("pastor.board")),
+                             ("working", False, "claimed", "not_applied"))
+            self.assertEqual(self.get("/v1/board/parked", self.hub.owner_tokens["jesus"])["parked"], [])
         with self.subTest("an answer while no agent is live"):
             answer = self.converges(_fail_once("unblock"), f"/v1/tasks/{answered['task']}/answer", {"text": "Excel's"},
                                     self.hub.owner_tokens["jesus"], 500)

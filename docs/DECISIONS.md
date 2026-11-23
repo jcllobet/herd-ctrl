@@ -772,6 +772,23 @@ Smaller calls, reversible, reported here:
 - The fake Board now lets any profile of the principal cancel, block, unblock and reopen, as `board serve` 0.54.0 does (measured), and can serve a second principal.
 - `Task.tla` and `chart.py` agree on a lapsed hub claim (D165): a claim that lapses on a held or suggested task is taken again by the hub (`follow_board`'s `lapsed` branch, only for the hub's own or Board's move), and on a ready card claimed by anyone else the hub's claim is refused and the move judged by its author.
 
+### What the red team found, and the fixes
+
+One fresh red team ran real repros against a real hub and `board serve`, with a relay that fails Board's answer after a write (scripts kept in `pastor-v2-scratch/redteam-repros`). Six findings, all fixed with a failing test first and a mutation each:
+
+| Finding | Severity | Fix |
+|---|---|---|
+| A submitter edits their thread on Board after a reader looked and before they accepted; accept read the root from Board again and delivered the new text and its mentions as a message from the reader | High | The suggestion keeps its text as suggested; accept delivers that copy, and `GET /v1/suggestions?repo=` shows it, so the reader accepts what they read |
+| One Board 5xx after the hub made the new card, then an outsider claiming that card while the hub retried, parked the move for good: the task stayed `working` on a canceled card | High | A new card someone else claimed first is labeled not applied and another is made, up to 5; the retry reuses the same card key |
+| An outsider claiming each new card in turn woke the task's creator once per move | Medium | The controller and creator are told once per task |
+| A move not applied on a suggestion streamed `task.moved` to agents, and agents could read a suggested task or thread by id | Low to medium | No `task.moved` and no notice to non-readers for a suggestion; agent tokens get 404 on a suggestion's task and thread routes until it is accepted |
+| `GET /v1/suggestions?mine=1` matched with `LIKE`, so a login with `_` listed others' suggestions | Low | Exact owner prefix |
+| A Board delete by anyone blanked the hub's copy | Low | Deletes follow the same reader rule as edits |
+
+What held, per the red team (measured): accepting one's own suggestion (404 and 403), Board moves by a member who cannot read on a reader's task, converting a reader's thread, reopening another's declined card, attacker text in notices, a removed member's tokens (401) and cards (outside), outsider threads, and lease expiry read as Board's own move. Not tried: a second Board principal against `board serve` (it has one); the fake Board covers it. Open: herdctrl's frontend token acting for a signed-in person is PENDING-JAN; today a frontend token is one person's.
+
+Two guards the fix had added were deleted because no mutation of them failed any test: the hub's `pastor` profile read as the hub, and skipping the hub's own relocation cards at indexing (the move's retry always runs before those cards' events).
+
 ### The live scripts that failed since phase 3
 
 `live_threads.py` and `live_ask.py` were stale scripts; `live_presence.py` was a daemon regression (measured: each passes after the change below, 0 failed).

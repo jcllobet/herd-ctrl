@@ -5,7 +5,7 @@ from typing import Optional, Tuple
 import boardlink
 from contract.platform import PastorError, log_event, now_ms
 from hub import delivery, network, registry
-from hub.board import suggestions, tasks
+from hub.board import chart, suggestions, tasks
 from hub.db import transaction
 
 TASK_EVENTS = ("task.created", "task.claimed", "task.released", "task.expired", "task.completed", "task.failed",
@@ -60,7 +60,7 @@ def _task(tx, space: str, event: dict) -> None:
 
 def _amended(tx, space: str, event: dict) -> None:
     message = event["message"]
-    if message.get("deleted") or delivery.board_actor(tx, space, event["payload"].get("by")).kind == "reader":
+    if delivery.board_actor(tx, space, event["payload"].get("by")).kind in chart.FOLLOWED:
         delivery.amend(tx, space, message)
 
 
@@ -244,10 +244,11 @@ ROUTES = [
      "schema": "task_create@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.create(tx, ctx.caller, body["text"], ctx.repo, body.get("id")))},
     {"method": "GET", "path": "/v1/tasks/{id}", "scope": _task_space, "roles": ("owner", "agent", "hosted", "frontend"),
-     "handler": _in_transaction(lambda tx, ctx, body: tasks.show(tx, _task_id(ctx)))},
+     "handler": _in_transaction(lambda tx, ctx, body: tasks.show(tx, ctx.caller, _task_id(ctx)))},
     {"method": "GET", "path": "/v1/tasks/{id}/records", "scope": _task_space,
      "roles": ("owner", "agent", "hosted", "frontend"),
-     "handler": _in_transaction(lambda tx, ctx, body: {"records": tasks.records(tx, _task_id(ctx))})},
+     "handler": _in_transaction(lambda tx, ctx, body: {"records": tasks.records(
+         tx, tasks.readable(tx, ctx.caller, _task_id(ctx))["id"])})},
     {"method": "POST", "path": "/v1/tasks/{id}/claim", "scope": _task_space,
      "roles": ("agent", "hosted"), "schema": "task_take@1",
      "handler": _in_transaction(lambda tx, ctx, body: tasks.claim(tx, ctx.caller, _task_id(ctx)))},

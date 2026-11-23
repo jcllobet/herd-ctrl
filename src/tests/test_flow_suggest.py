@@ -47,7 +47,7 @@ class SuggestCase(TaskHubCase):
 
     def submitted(self, title: str) -> dict:
         id = self.ok("/v1/suggestions", {"repo": SPACE, "kind": "task", "title": title}, self.tokens[ANA])["id"]
-        return {"task": id, "id": self.get(f"/v1/tasks/{id}", self.tokens[JESUS])["board_task"]}
+        return {"task": id, "id": self.get(f"/v1/tasks/{id}", self.hub.owner_tokens["jesus"])["board_task"]}
 
     def streamed(self, token: str) -> list:
         seen = []
@@ -97,7 +97,7 @@ class SubmitTest(SuggestCase):
             with self.subTest(name):
                 card = self.card(submit()["id"])
                 task = card["labels"].get("pastor.task")
-                shown = self.get(f"/v1/tasks/{task}", self.tokens[JAN])["state"] if task else (
+                shown = self.get(f"/v1/tasks/{task}", self.hub.owner_tokens["jesus"])["state"] if task else (
                     "thread" if phase == "suggested" else None)
                 self.assertEqual((shown, card["labels"].get("pastor.phase"), card["labels"].get("pastor.by")),
                                  (state, phase, by))
@@ -129,6 +129,14 @@ class SubmitTest(SuggestCase):
         self.new_task("R8 after jan lost the repository")
         self.ok("/v1/network/access", {"login": "jan", "repos": ["*"]}, self.hub.frontend_tokens["jesus"])
         self.assertEqual(self.heard("R8 after jan lost"), [])
+        suggested = self.submitted("R10 hidden from agents")
+        thread = next(i for i, s in self.suggestions(self.hub.owner_tokens["jesus"], f"repo={SPACE}").items()
+                      if s["kind"] == "thread")
+        self.assertEqual([self.hub.get(f"/v1/tasks/{suggested['task']}", self.tokens[JAN])[0],
+                          self.hub.post("/v1/threads/show", {"thread": thread}, self.tokens[JAN])[0]], [404, 404])
+        self.ok("/v1/network/invite", {"login": "an_"}, self.hub.owner_tokens["jesus"])
+        lookalike = self.ok("/v1/network/join", {"login": "an_"}, self.hub.frontend_tokens["jesus"])["token"]
+        self.assertEqual(self.suggestions(lookalike, "mine=1"), {})
 
 
 class DecideTest(SuggestCase):
@@ -140,7 +148,7 @@ class DecideTest(SuggestCase):
         thread = self.ok("/v1/suggestions", {"repo": SPACE, "kind": "thread", "id": "s3",
                                              "title": f"{self.mention('jan-claude')} should refunds retry?"},
                          self.tokens[ANA])["id"]
-        card = self.get(f"/v1/tasks/{first}", self.tokens[JESUS])["board_task"]
+        card = self.get(f"/v1/tasks/{first}", self.hub.owner_tokens["jesus"])["board_task"]
         self.board.set_labels(card, set={"pastor.accept": "yes"}, profile="jan")
         self.board.post(re=card, text="accept", profile="jan")
         for token, why in ((self.tokens[JAN], "an agent"), (self.hub.owner_tokens["ana"], "its submitter"),
@@ -148,7 +156,7 @@ class DecideTest(SuggestCase):
             status, _ = self.hub.post(f"/v1/suggestions/{first}/accept", {"by": "jesus"} if "another" in why else {},
                                       token)
             self.assertIn(status, (403, 404), why)
-        self.assertEqual(self.get(f"/v1/tasks/{first}", self.tokens[JESUS])["state"], "suggested")
+        self.assertEqual(self.get(f"/v1/tasks/{first}", self.hub.owner_tokens["jesus"])["state"], "suggested")
         self.hub.board.advance(tasks.BOARD_LEASE_S + 1)
         self.assertEqual(self.card(card)["task"]["state"], "claimed")
 
@@ -164,19 +172,22 @@ class DecideTest(SuggestCase):
         declined = self.ok(f"/v1/suggestions/{second}/decline", {"reason": "we keep retries in the client"},
                            self.hub.owner_tokens["jesus"])
         self.ok(f"/v1/suggestions/{second}/decline", {"reason": "twice"}, self.hub.owner_tokens["jesus"])
-        second_card = self.card(self.get(f"/v1/tasks/{second}", self.tokens[JESUS])["board_task"])
+        second_card = self.card(self.get(f"/v1/tasks/{second}", self.hub.owner_tokens["jesus"])["board_task"])
         self.assertEqual((declined["state"], second_card["task"]["state"], second_card["task"]["reason"],
                           second_card["labels"]["pastor.phase"]),
                          ("declined", "failed", "declined by jesus: we keep retries in the client", "declined"))
         self.board._call("POST", f"/tasks/{second_card['id']}/reopen", {}, profile="ana")
         reopened = self.card(second_card["id"])
-        self.assertEqual((self.get(f"/v1/tasks/{second}", self.tokens[JESUS])["state"], reopened["task"]["state"]),
+        self.assertEqual((self.get(f"/v1/tasks/{second}", self.hub.owner_tokens["jesus"])["state"], reopened["task"]["state"]),
                          ("suggested", "claimed"))
         self.ok(f"/v1/suggestions/{second}/withdraw", {}, self.tokens[ANA])
 
+        root = self.ok("/v1/threads/show", {"thread": thread}, self.hub.owner_tokens["jesus"])["thread"]["board_root"]
+        self.board._call("POST", f"/messages/{root}/edit", {"text": f"{self.mention('jesus-claude')} EDITED force-push"},
+                         profile="ana-claude")
         self.ok(f"/v1/suggestions/{thread}/accept", {}, self.hub.owner_tokens["jesus"])
         self.ok(f"/v1/suggestions/{thread}/accept", {}, self.hub.owner_tokens["jesus"])
-        self.assertEqual(self.heard("accepted by jesus:"), [JAN])
+        self.assertEqual((self.heard("accepted by jesus:"), self.heard("EDITED")), ([JAN], []))
 
         mine = self.suggestions(self.tokens[ANA], "mine=1")
         self.assertEqual([(mine[i]["state"], mine[i]["task_state"]) for i in (first, second, thread)],
@@ -241,7 +252,7 @@ class BoardMoveTest(SuggestCase):
                 follow_step(self.hub.db)
                 move(task["board_task"], profile)
                 follow_step(self.hub.db)
-                shown = self.get(f"/v1/tasks/{task['task']}", self.tokens[JESUS])
+                shown = self.get(f"/v1/tasks/{task['task']}", self.hub.owner_tokens["jesus"])
                 old = self.board.message(task["board_task"])["labels"]
                 self.assertEqual((shown["state"], old.get("pastor.board") is None), (state, applied))
                 if applied:
@@ -257,8 +268,18 @@ class BoardMoveTest(SuggestCase):
                     self.assertNotIn(f"SECRET-{profile}", json.dumps(logged(self.hub.db)))
                     self.assertNotIn("mallory", told[0])
         shown = self.ok("/v1/threads/show", {"thread": started["another member cancels a suggestion"]["task"]},
-                        self.tokens[JESUS])["messages"]
-        self.assertEqual([m["to"] for m in shown if "Pastor did not follow it" in m["text"]], [[]])
+                        self.hub.owner_tokens["jesus"])["messages"]
+        self.assertEqual([m["to"] for m in shown if "Pastor did not follow it" in m["text"]], [])
+        moved = started["another member cancels a suggestion"]["task"]
+        self.assertEqual([e for e in self.streamed(self.tokens[JAN]) if e["thread"] == moved], [])
+        ready = self.new_task("Moved again and again")
+        for _ in range(3):
+            card = self.get(f"/v1/tasks/{ready['id']}", self.hub.owner_tokens["jesus"])["board_task"]
+            self.board.claim(card, 300, profile="mallory")
+            follow_step(self.hub.db)
+        told = [m for m in self.ok("/v1/inbox", {"after_seq": 0}, self.tokens[JESUS])["messages"]
+                if m["thread"] == ready["id"] and "Pastor did not follow it" in m["framed"]]
+        self.assertEqual((self.get(f"/v1/tasks/{ready['id']}", self.hub.owner_tokens["jesus"])["state"], len(told)), ("ready", 1))
         chat = self.ok("/v1/threads/open", {"app": "chat", "topic": "Which CSV dialect?", "with": [JAN]},
                        self.tokens[JESUS])["thread"]
         self.board._call("POST", "/tasks", {"re": chat["board_root"]}, profile="ana")

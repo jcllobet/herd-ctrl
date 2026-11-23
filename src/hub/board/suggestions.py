@@ -44,7 +44,7 @@ def index_root(tx, space: str, root: dict, by: network.BoardActor, id: Optional[
                                    board_root=root["id"], id=id or delivery.derived_id(tx, "t_", space, root["id"]),
                                    announce=by.kind != "member")
     if by.kind == "member":
-        tasks.suggest(tx, thread["id"], space, "thread", by.identity, topic)
+        tasks.suggest(tx, thread["id"], space, "thread", by.identity, topic, root["text"])
         _phase(tx, root["id"], "suggested", by.identity)
 
 
@@ -114,8 +114,8 @@ def accept(tx, caller, id: str, body: dict) -> dict:
         _phase(tx, root["id"], "open")
         append(tx, space=row["space"], type="thread.opened", actor=row["by"],
                data=delivery.thread_view(tx, id, row["space"]), thread=id)
-        delivery.deliver_board(tx, row["space"], thread, root, person,
-                               f"Suggestion by {network.owner_of(row['by'])}, accepted by {person}:\n{root['text']}")
+        delivery.deliver_board(tx, row["space"], thread, {**root, "text": row["text"]}, person,
+                               f"Suggestion by {network.owner_of(row['by'])}, accepted by {person}:\n{row['text']}")
         _tell(tx, tasks.suggestion_of(tx, id), "accepted")
     if body.get("note"):
         tx.execute("UPDATE suggestions SET reason = ? WHERE id = ?", (body["note"][:1000], id))
@@ -181,8 +181,8 @@ def mine_view(tx, row) -> dict:
 
 def listing(tx, caller, query: dict) -> dict:
     if query.get("mine"):
-        rows = tx.execute("SELECT id FROM suggestions WHERE by = ? OR by LIKE ? ORDER BY created_ms",
-                          (caller.owner, caller.owner + "/%")).fetchall()
+        rows = tx.execute("SELECT id FROM suggestions WHERE by = ? OR substr(by, 1, ?) = ? ORDER BY created_ms",
+                          (caller.owner, len(caller.owner) + 1, caller.owner + "/")).fetchall()
         return {"suggestions": [mine_view(tx, tasks.suggestion_of(tx, row["id"])) for row in rows]}
     if caller.role not in ("owner", "frontend"):
         raise PastorError("forbidden", "agents read only the suggestions they made",
@@ -190,7 +190,7 @@ def listing(tx, caller, query: dict) -> dict:
     space = registry.normalize_space(query.get("repo") or "")
     rows = tx.execute("SELECT id FROM suggestions WHERE space = ? ORDER BY created_ms", (space,)).fetchall()
     log_event("suggestion.listed", space=space, person=caller.owner, suggestions=len(rows))
-    return {"suggestions": [{key: shown[key] for key in ("id", "kind", "title", "by", "state", "at_ms")}
+    return {"suggestions": [{key: shown[key] for key in ("id", "kind", "title", "text", "by", "state", "at_ms")}
                             for shown in (show(tx, row["id"]) for row in rows)]}
 
 
