@@ -9,7 +9,7 @@ export TLA2TOOLS=/path/to/tla2tools.jar JAVA=/path/to/java   # or let the comman
 <pstack>/skills/statechart/scripts/statechart mainline/Mainline.tla --config mainline/Mainline-safe.cfg --view mainline/view.mjs --out /tmp/mainline-safe
 ```
 
-Or rerun all 26 configurations at once. `check.sh` exits non-zero unless every safe configuration passes and every naive one breaks the rule it names:
+Or rerun all 35 configurations at once. `check.sh` exits non-zero unless every safe configuration passes and every naive one breaks the rule it names:
 
 ```sh
 STATECHART=<pstack>/skills/statechart/scripts/statechart ./check.sh /tmp/statecharts
@@ -26,9 +26,11 @@ The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's
 | Everyone on main | held until push, pull at grant (design) | 95 | all 4 rules hold |
 | Coordination and ladder (`coordinate/`) | Pareto off (design) | 23 | all 8 rules hold, including AlwaysSettles |
 | Coordination and ladder | Pareto on | 23 | all 8 rules hold |
-| Task lifecycle (`task/`) | claim, state and deadline checked together (design, as Jan's store does), with pause, resume, offer and veto, and the hub following Board | 1,448 | all 9 rules hold |
-| Task lifecycle | claim token checked alone | 3,276 | NoWriteWithoutLiveClaim breaks in 3 steps |
-| Task lifecycle | the hub does not follow Board, and writes do not check Board's claim | 1,625 | NoWriteOnceBoardEndsTheClaim breaks in 3 steps; Board cancels a ready task and the hub's task stays ready (deadlock in 1 step) |
+| Task lifecycle (`task/`) | claim, state and deadline checked together (design, as Jan's store does), with pause, resume, offer and veto, the hub following Board moves only from readers and taking its own lapsed claim again, and a task from a member who cannot read the repository starting as a suggestion | 11,756 | all 11 rules hold |
+| Task lifecycle | claim token checked alone | 27,348 | NoWriteWithoutLiveClaim breaks in 3 steps |
+| Task lifecycle | the hub does not follow Board, and writes do not check Board's claim | 13,243 | NoWriteOnceBoardEndsTheClaim breaks in 3 steps; a reader cancels a suggestion on Board and the hub's task stays suggested (deadlock in 1 step) |
+| Task lifecycle | a task from a member who cannot read the repository is ready at once (the code before the 2026-11-22 decision) | 22,022 | NoAgentHearsOfAnUnacceptedSuggestion breaks in 1 step: an agent claims it |
+| Task lifecycle | the hub follows a Board move from anyone | 34,560 | NoTaskMovedByANonReader breaks in 2 steps: a non-reader claims a ready task on Board and the hub follows it to taken. NoAgentHearsOfAnUnacceptedSuggestion breaks in 5: after the hub's claim on a suggestion lapses, a non-reader releases a card a reader had taken, and the hub follows it to ready, so the suggestion is accepted by nobody and claimed |
 | Ask without interrupting (`ask/`) | answer from a read-only fork in the registered folder, checked when the fork starts, nothing nested readable, gate on the fork's repository, answer sent as the fork (design) | 1,472 | all 6 rules hold, including AlwaysEnds |
 | Ask without interrupting | answer in the working session | 2,176 | NeverIntoTheWorkingTurn breaks in 2 steps; NoAnswerWithoutRepoAccess breaks too, since the session reads its current folder |
 | Ask without interrupting | gate on the repository the asker names | 2,272 | NoAnswerWithoutRepoAccess breaks in 3 steps |
@@ -43,15 +45,19 @@ The committed `out-*` folders hold each run's `report.md` and `chart.mmd`. TLC's
 | Trust network | an event stream checked only when it opens | 160 | OnlyReadersSeeRepositoryEvents breaks in 6 steps: Jan opens a stream, is removed, and the stream still sends him the repository's events |
 | Trust network | each route checks access itself, and one forgets | 204 | BoundAgentsReachNothingUnread breaks in 6 steps: Jan registers an agent, loses the repository, and the agent still reaches a route |
 | Trust network | a route bound to the agent's repository looks a resource up by its id alone | 216 | OwnRoutesStayInTheirRepository breaks in 1 step: an agent bound to alpha names a thread, act or message of beta by id and gets it, with no access change |
-| Handoff (`handoff/`) | one claim per open offer, usage checked, new claim on every move (design) | 454 | all 8 rules hold, including EveryPauseEnds |
-| Handoff | a claim checks only that it was offered once | 1,350 | NoTakeoverAfterVeto breaks in 4 steps; AtMostOneTakeoverPerPause breaks in 5 |
-| Handoff | offered without checking usage | 720 | NoHandoffToAnAgentOutOfUsage breaks in 3 steps; EveryPauseEnds fails |
-| Handoff | a former controller's old claim still accepted | 546 | NoWriteFromAFormerController breaks in 3 steps; NoWriteOverTheSuccessor breaks in 5 |
+| Handoff (`handoff/`) | one claim per open offer, usage `ok` checked at offer and claim, the taker's allow and takeover cap checked at offer and claim, a check-in and pause when usage runs low, new claim on every move (design) | 12,708 | all 11 rules hold, including EveryPauseEnds |
+| Handoff | a claim checks only that it was offered once | 50,568 | NoTakeoverAfterVeto breaks in 4 steps; AtMostOneTakeoverPerPause breaks in 5 |
+| Handoff | offered without checking usage | 24,864 | NoHandoffToAnAgentOutOfUsage and NoTakeoverByAnAgentRunningLow break in 3 steps; EveryPauseEnds fails |
+| Handoff | a former controller's old claim still accepted | 15,972 | NoWriteFromAFormerController breaks in 3 steps; NoWriteOverTheSuccessor breaks in 5 |
+| Handoff | the taker's allow not checked | 20,424 | NoTakeoverWithoutTheTakersAllow breaks in 3 steps: Jesus's agent runs out, the task is offered to Jan's agent and it claims it, though Jan never allowed takeovers |
+| Handoff | no takeover cap | 13,380 | NoMemberPastTheirTakeoverCap breaks in 11 steps: the task goes Jesus to Jan, Jan to Jesus, and Jesus to Jan again, a second takeover on Jan's usage past his cap of 1 |
 | Unfinished work (`workrecord/`) | snapshot off the laptop only under a live claim, record carried, intents parked on the task (design) | 147 | all 6 rules hold, including EveryTaskEnds and NoPushWithoutALiveClaim |
 | Unfinished work | successor starts from main, without the record | 141 | NoSavedWorkLost breaks in 4 steps |
 | Unfinished work | intent stays with the agent that stopped | 87 | IntentFollowsTheTask breaks in 1 step; the successor deadlocks in 2; EveryTaskEnds fails |
 | Unfinished work | intent freed when the lease lapses (revision 2 as approved) | 213 | NoEditOverSavedWork breaks in 3 steps |
 | Unfinished work | the daemon pushes without asking the hub whether its claim is live | 224 | NoPushWithoutALiveClaim breaks in 4 steps: the agent finishes and its daemon still pushes a snapshot; NoSavedWorkLost breaks in 6 |
+
+The suggestions and token sharing amendment (2026-11-23) changed two models. `task/` gained the states suggested and declined, who made each Board move (a reader, a member who cannot read the repository, or the hub), the hub taking its own lapsed Board claim again (which closes the difference from `chart.py` a phase 2 verifier found), and two rules: NoAgentHearsOfAnUnacceptedSuggestion and NoTaskMovedByANonReader. `handoff/` gained three usage levels (`ok`, `low`, `out`), the proactive check-in and pause at `low`, each owner's allow (which can change at any time), and a takeover count per member with a cap, and three rules: NoTakeoverByAnAgentRunningLow, NoTakeoverWithoutTheTakersAllow and NoMemberPastTheirTakeoverCap. Its configurations now allow 3 moves, 3 stops and 3 offers, so the cap can be passed. Both design runs are now above the 500 state chart budget, so `check.sh` draws no chart for them; the two charts below were drawn by hand from the models' actions and say so. The other six models reran with byte-for-byte the same reports.
 
 The unfinished-work amendment changed the task configurations: MaxSplits is now 0. A split has the same effect on the task as a renew, and the extra counter pushed the design run past the 500 state chart budget. Every other configuration from before reran with the same state counts and the same results.
 
@@ -64,7 +70,9 @@ Two findings came from the checker rather than from the design going in. The wak
 ## What the models leave out
 
 - Time is steps, not minutes. The 15 minute slice, the 5 minute lease, the 10 minute debate deadline, the 15 minute redelivery, the 2 minute veto window and the 2 hour park deadline are each one step.
-- Usage is one flag per agent. Limits that reset at a time, and partial limits, are a flag that flips.
+- Usage is three levels per agent: `ok`, `low` (past the warning line) and `out`. Limits that reset at a time, and how much of a window is left, are a level that changes.
+- Each owner's allow stands for both opt-ins (the network switch and the person's own allow); the cap stands for the daily cap, and the model counts takeovers over the whole run, not per day. Quiet hours, the at-once cap and the reserve line are more guards of the same shape and are not modeled.
+- Who made a Board move is one of three: a reader, a member who cannot read the repository (in the model, the submitter of a suggestion), or the hub.
 - Accounts and credentials are not modeled. Each agent acts only as itself; nothing in the models can move a login, so "nobody's credentials moved" is a design rule, not a checked one.
 - Repository access and membership at handoff are guards in `handoff/`, checked as such in `network/` and `ask/`.
 - The work record's content (diff size, secrets) is not modeled; only whether saved work reaches main.
@@ -172,9 +180,11 @@ stateDiagram-v2
 
 The agent that claims a task is its controller. The slice is the 15 minute idea as an open parameter: after a slice of work the controller must check in (done, continue with a note, or split). A controller that stops before it is done (out of usage, session closed, laptop asleep, or a lapsed lease) pauses the task with its work record. The same agent may resume it. Otherwise the watcher offers it to another agent, the owner may veto, and the park deadline returns it to the board. Asking a human blocks the task and releases the lease. A write is accepted only when the claim token matches, the task is still running and the writer is its controller, which is how Jan's store already checks (`LIVE_CLAIM` in `taskboard/taskboard_core/store.py`). Checking the token alone lets an agent write to a completed task in 3 steps. Board is where the task lives: Board clients outside Pastor claim, release, complete, fail, reopen and cancel it there, and the hub's own Board claim can lapse. The hub follows each of those to a state of its own (`taken`, `failed`, `canceled`, or back to ready), and a write checks Board's claim first, so nothing is written once Board ended the claim, and nothing ends in the hub before it ends on Board. Without following Board (`task/out-nofollow`), a write lands after Board ended the hub's claim in 3 steps, and a task Board canceled stays ready in the hub for good.
 
+A task from a member who cannot read the repository starts as a suggestion: the hub holds its Board card, no agent is told of it and none can claim it, until a developer of the repository accepts it (then it is ready) or declines it. The submitter may withdraw it, or reopen it after a decline. The hub follows a Board move only when a reader made it, or when the submitter withdraws or reopens their own suggestion; any other Board move is put back on a new card. Made ready at once, as the code did before Jesús's decision, an agent claims a suggestion nobody accepted in 1 step (`task/out-nosuggest`). Following Board moves from anyone, a non-reader's claim moves the hub's task to taken in 2 steps, and a non-reader's release of a suggestion's card makes it ready for agents in 5 (`task/out-anyboard`). The design run reaches 11,756 states, above the chart budget, so this chart is drawn by hand: the earlier chart plus the suggestion's states and arrows from the model's actions. It hides Board's own moves and the hub following them, as before.
+
 ```mermaid
 ---
-title: "Task lifecycle: the claiming agent is in control, and unfinished work pauses"
+title: "Task lifecycle: suggestions wait for a developer, the claiming agent is in control, and unfinished work pauses"
 ---
 stateDiagram-v2
   state "Legend" as legend {
@@ -191,7 +201,15 @@ stateDiagram-v2
   s5: Offered to another agent, owner may veto
   s6: Slice used up, must check in
   s7: Paused, owner vetoed the handoff
+  s8: Suggested by a member who cannot read the repository
+  s9: Declined by a developer of the repository
+  s10: Canceled
   [*] --> s0
+  [*] --> s8
+  s8 --> s0: a developer of the repository accepts it
+  s8 --> s9: a developer of the repository declines it
+  s8 --> s10: the submitter withdraws it
+  s9 --> s8: the submitter reopens it: suggested again
   s0 --> s1: an agent claims it
   s1 --> s2: the controller asks a human
   s1 --> s3: the controller finishes
@@ -218,6 +236,9 @@ stateDiagram-v2
   class s5 blue
   class s6 blue
   class s7 orange
+  class s8 orange
+  class s9 orange
+  class s10 orange
 ```
 
 ## Ask another person's agent without interrupting it
@@ -331,13 +352,13 @@ stateDiagram-v2
   }
 ```
 
-## Handoff: the watcher moves a paused task to an agent with usage left
+## Handoff: a paused task moves to a teammate's agent that allows it and has usage left
 
-Jesus's agent runs out of usage and its task pauses. The watcher offers it to Jan's agent, which has usage left and can read the repository. Jesus, the paused agent's owner, may veto. The offer closes on a veto, on Jesus's agent resuming after its usage resets, or at its deadline. Jan's agent claims by the offer's id, and only while it is open. Every move gives the task a new claim, so the former controller's writes are refused. If Jan's agent runs out too, the task can come back to Jesus's agent, but only once its usage has reset. After the park deadline the task goes back on the board and the owner is told. Rules that hold: one takeover per pause, never to an agent out of usage, no write from a former controller, no takeover after a veto, one controller while working, and every pause ends. Without the single claim, Jan's agent takes the task after Jesus vetoed (4 steps) and both agents take it when Jesus's agent resumes during the offer (5 steps, `handoff/out-noclaim`). Without the usage check, the task goes to an agent that cannot work on it, which is how a handoff loop starts (3 steps, `handoff/out-nousage`). Without a new claim on every move, Jesus's agent comes back and writes over Jan's (5 steps, `handoff/out-nofence`). The chart hides the steps where usage resets or other work uses it up, and refused writes, because none of them moves the task.
+Jesus's agent runs out of usage, or runs low and checks in and pauses at a clean point, and its task pauses. The watcher offers it to Jan's agent, which has usage left and can read the repository. Jesus, the paused agent's owner, may veto. The offer closes on a veto, on Jesus's agent resuming after its usage resets, or at its deadline. Jan's agent claims by the offer's id, and only while it is open. Every move gives the task a new claim, so the former controller's writes are refused. If Jan's agent runs out too, the task can come back to Jesus's agent, but only once its usage has reset. After the park deadline the task goes back on the board and the owner is told. Rules that hold: one takeover per pause, never to an agent out of usage, no write from a former controller, no takeover after a veto, one controller while working, and every pause ends. Without the single claim, Jan's agent takes the task after Jesus vetoed (4 steps) and both agents take it when Jesus's agent resumes during the offer (5 steps, `handoff/out-noclaim`). Without the usage check, the task goes to an agent that cannot work on it, which is how a handoff loop starts (3 steps, `handoff/out-nousage`). Without a new claim on every move, Jesus's agent comes back and writes over Jan's (5 steps, `handoff/out-nofence`). Token sharing adds three guards, each checked when the watcher offers and again when the agent claims: the taker's usage is `ok`, not low or out; the taker's owner allows takeovers (the network switch and their own allow, which they can turn off at any time); and the taker's owner is under their takeover cap. Without the allow check, Jan's agent takes Jesus's task though Jan never allowed it, in 3 steps (`handoff/out-nooptin`). Without the cap, the task goes Jesus to Jan, back, and to Jan again, a second takeover on Jan's usage past his cap of 1, in 11 steps (`handoff/out-nocap`). The design run reaches 12,708 states, so this chart is drawn by hand: the earlier chart plus the low-usage check-in, with the new guards in brackets. The chart hides the steps where usage resets or other work uses it up, and refused writes, because none of them moves the task.
 
 ```mermaid
 ---
-title: "Handoff: the watcher moves a paused task to an agent with usage left"
+title: "Handoff: a paused task moves to a teammate's agent that allows it and has usage left"
 ---
 stateDiagram-v2
   state "Legend" as legend {
@@ -347,20 +368,21 @@ stateDiagram-v2
   class lg0 blue
   class lg1 orange
   s0: Jesus's agent working
-  s1: Paused, Jesus's agent out of usage
+  s1: Paused, Jesus's agent out of or low on usage
   s2: Finished
   s3: Offered to Jan's agent, Jesus may veto
   s4: Back on the board, owner told
   s5: Paused, Jesus vetoed the handoff
   s6: Jan's agent working
-  s7: Paused, Jan's agent out of usage
+  s7: Paused, Jan's agent out of or low on usage
   s8: Offered to Jesus's agent, Jan may veto
   s9: Paused, Jan vetoed the handoff
   [*] --> s0
   s0 --> s1: the controller runs out of usage
+  s0 --> s1: the controller is low on usage: it checks in and pauses
   s0 --> s2: the controller finishes
   s1 --> s4: the park deadline passes
-  s1 --> s3: the watcher offers it
+  s1 --> s3: the watcher offers it [Jan allows takeovers, his usage ok, under his cap]
   s3 --> s1: nobody takes it in time
   s3 --> s5: the paused agent's owner vetoes
   s3 --> s6: the offered agent claims it
@@ -368,11 +390,12 @@ stateDiagram-v2
   s3 --> s0: the paused agent resumes, usage back
   s5 --> s4: the park deadline passes
   s6 --> s7: the controller runs out of usage
+  s6 --> s7: the controller is low on usage: it checks in and pauses
   s6 --> s2: the controller finishes
   s5 --> s0: the paused agent resumes, usage back
   s7 --> s4: the park deadline passes
   s7 --> s6: the paused agent resumes, usage back
-  s7 --> s8: the watcher offers it
+  s7 --> s8: the watcher offers it [Jesus allows takeovers, his usage ok, under his cap]
   s8 --> s7: nobody takes it in time
   s8 --> s9: the paused agent's owner vetoes
   s8 --> s0: the offered agent claims it

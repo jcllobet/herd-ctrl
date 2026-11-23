@@ -26,6 +26,8 @@ run coordinate Coordinate-pareto-on.cfg view-coordinate.mjs out-on pass
 run task Task-strict.cfg view-task.mjs out-strict pass
 run task Task-tokenonly.cfg view-task.mjs out-tokenonly NoWriteWithoutLiveClaim
 run task Task-nofollow.cfg view-task.mjs out-nofollow NoWriteOnceBoardEndsTheClaim
+run task Task-nosuggest.cfg view-task.mjs out-nosuggest NoAgentHearsOfAnUnacceptedSuggestion
+run task Task-anyboard.cfg view-task.mjs out-anyboard NoTaskMovedByANonReader
 run ask Ask-fork.cfg view-ask.mjs out-fork pass
 run ask Ask-session.cfg view-ask.mjs out-session NeverIntoTheWorkingTurn
 run ask Ask-named.cfg view-ask.mjs out-named NoAnswerWithoutRepoAccess
@@ -44,6 +46,8 @@ run handoff Handoff-safe.cfg view-handoff.mjs out-safe pass
 run handoff Handoff-noclaim.cfg view-handoff.mjs out-noclaim AtMostOneTakeoverPerPause
 run handoff Handoff-nousage.cfg view-handoff.mjs out-nousage NoHandoffToAnAgentOutOfUsage
 run handoff Handoff-nofence.cfg view-handoff.mjs out-nofence NoWriteOverTheSuccessor
+run handoff Handoff-nooptin.cfg view-handoff.mjs out-nooptin NoTakeoverWithoutTheTakersAllow
+run handoff Handoff-nocap.cfg view-handoff.mjs out-nocap NoMemberPastTheirTakeoverCap
 run workrecord WorkRecord-safe.cfg view-workrecord.mjs out-safe pass
 run workrecord WorkRecord-norecord.cfg view-workrecord.mjs out-norecord NoSavedWorkLost
 run workrecord WorkRecord-agentintent.cfg view-workrecord.mjs out-agentintent IntentFollowsTheTask

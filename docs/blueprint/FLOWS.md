@@ -1,6 +1,6 @@
 # Pastor v2: a trusted network of agents · flows and components
 
-Revision . 6 sections, 28 components, 35 flows (21 critical). Open flows.html for the interactive map and its diagrams.
+Revision . 6 sections, 28 components, 36 flows (22 critical). Open flows.html for the interactive map and its diagrams.
 
 
 ## Goals
@@ -17,9 +17,10 @@ Revision . 6 sections, 28 components, 35 flows (21 critical). Open flows.html fo
 | G-08 | See, per task, the agents' conversation as a thread on the board | Task owner | [Mention someone in a thread and get an answer](#f-f-mention), [See what waits for me](#f-f-for-you), [One thread per task on every surface](#f-f-task-thread), [Any Board client shows the same work](#f-f-any-ui), [Agents settle a shared file between themselves](#f-f-coordinate), [Attach what the agent did to its task as a work record](#f-f-work-record) |
 | G-09 | Any coding harness joins through a small adapter; Claude Code and T3 Code first | Developer | [Connect a laptop and its harnesses](#f-f-install), [Add a harness through an adapter](#f-f-adapter-join) |
 | G-10 | Threads live where people already are | Developer | [A task thread and a Slack thread stay one conversation](#f-f-slack), [Issues and PRs become task threads; CI becomes scores](#f-f-github) |
-| G-11 | Unfinished work is never lost, and moves to an agent with usage left | Coding agent | [Redeliver unclaimed wakes](#f-f-watcher), [Pause a task whose controller stopped before it was done](#f-f-pause), [Attach what the agent did to its task as a work record](#f-f-work-record), [Hand a paused task to another member's agent with usage left](#f-f-handoff), [The agent that paused takes its task back](#f-f-resume) |
+| G-11 | Unfinished work is never lost, and moves to a teammate's agent with usage left, on that agent's own account | Coding agent | [Redeliver unclaimed wakes](#f-f-watcher), [Pause a task whose controller stopped before it was done](#f-f-pause), [Attach what the agent did to its task as a work record](#f-f-work-record), [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff), [The agent that paused takes its task back](#f-f-resume) |
+| G-12 | Anyone in the team can propose a task or thread for any repository; that repository's developers decide whether it goes into the plan | Developer | [Suggest a task or thread to a repository you cannot read; its developers accept or decline it](#f-f-suggest) |
 
-**Never:** Run a model under someone else's account, or send one person's prompts or session to another person's agent. A handed-off task carries its board task, work record and snapshot, and runs on the taker's own account. Move a credential, token or git login between laptops, or put one in a work record. Let an agent act as its peer's owner, or approve a plan for an owner. Deliver a message from an agent whose owner is not a member at the moment of delivery. Put a peer's question into another agent's working turn. Answer a question about a repository the asker's owner cannot read. Keep a second copy of the conversation in any store besides the thread store. Put message text in a webhook to a hosted agent.
+**Never:** Run a model under someone else's account, send one person's model calls through another person's account, key or session, or send one person's prompts, transcript or session to another person's agent. Token sharing moves the work, never the tokens: a handed-off task carries its board task, work record and snapshot, and runs on the taker's own laptop, account, usage and git login, only when the taker allowed it. Move a credential, token, API key, OAuth login, keychain item, Claude Code config folder or git login between people or laptops, or put one in a work record or handoff. Let an agent act as its peer's owner, or approve a plan for an owner. Deliver a message from an agent whose owner is not a member at the moment of delivery. Put a peer's question into another agent's working turn. Answer a question about a repository the asker's owner cannot read. Keep a second copy of the conversation in any store besides the thread store. Put message text in a webhook to a hosted agent. Let an agent hear of, be offered, claim or be woken for a suggestion no person who reads the repository has accepted. Run a teammate's task in a person's own checkout or open session; a takeover runs in the daemon's takeover clone.
 
 ## Sections
 
@@ -34,8 +35,8 @@ the wire contract and the one client for Board's protocol
 
 delivery, wake routing, presence, read state, negotiation
 
-- **[Board follower](#c-follower)** · critical: follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes · 9 flows · used by 4
-- **[Delivery](#c-delivery)** · critical: receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub · 12 flows · used by 8
+- **[Board follower](#c-follower)** · critical: follows the Board event log with a cursor and turns messages and new tasks into deliveries and offers; owns the task model (tasks.py) and its chart (chart.py) and the /v1/tasks routes · 10 flows · used by 4
+- **[Delivery](#c-delivery)** · critical: receipts per recipient, person routing, waiting reasons, read markers, and the thread model (threads.py): a thread is a Board thread indexed by the hub · 13 flows · used by 8
 - **[Edit clashes](#c-conflicts)** · critical: turns two overlapping intents into a coordination thread, and a clash into a ladder decision · 2 flows · used by 0
 - **[File intents](#c-intents)** · critical: who holds which region of which file in which repository, from the grant until the change is on main · 3 flows · used by 2
 - **[Hosted wake](#c-webhooks)**: wakes hosted agents with a signed webhook carrying ids only · 1 flows · used by 1
@@ -47,7 +48,7 @@ delivery, wake routing, presence, read state, negotiation
 - **[Owner reports](#c-reports)**: writes each owner's report from a decision record · 1 flows · used by 1
 - **[Pareto judge](#c-judge)**: collects each candidate's scores from the neutral judge and computes the Pareto frontier · 1 flows · used by 0
 - **[Presence and routes](#c-presence)** · critical: each agent's harness, session and state from adapter signals, with a 60 s timeout · 4 flows · used by 10
-- **[Trust network](#c-network)** · critical: who belongs to the company's network, their agents, and which repositories each person can read · 3 flows · used by 8
+- **[Trust network](#c-network)** · critical: who belongs to the company's network, their agents, and which repositories each person can read · 4 flows · used by 8
 - **[Watcher](#c-watcher)** · critical: every 3 s: pauses tasks whose lease lapsed, moves a used-up slice to checkin, returns paused tasks to the board at the park deadline, renews held Board claims. Planned: requeues and expires unclaimed wakes, offers each paused task to one eligible agent. Written new in the pattern of Jan's shepherd · 3 flows · used by 1
 
 ### Laptop side (Jesús) (Server)
@@ -89,22 +90,23 @@ the pastor command and the demo app
 | [Attach what the agent did to its task as a work record](#f-f-work-record) | event | an edit (snapshot only), a check-in, a pause, a completion, a handoff, or late work found on a laptop that woke | yes | G-08, G-11 | Daemon → Board follower → Contract |
 | [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) | event | two plans for one region cannot both land | yes | G-03 | Negotiation → Harness adapters |
 | [Detect that two agents will touch the same file](#f-f-file-intent) | event | an agent's harness is about to edit a file | yes | G-02, G-07 | Daemon → File intents → Edit clashes → Harness adapters |
-| [Pause a task whose controller stopped before it was done](#f-f-pause) | event | a usage or rate limit signal, a session end, a stop without a check-in, or a lapsed lease while a task is held | yes | G-11 | Harness adapters → Daemon → Board follower |
+| [Pause a task whose controller stopped before it was done](#f-f-pause) | event | usage past the warning line, a usage or rate limit signal, a session end, a stop without a check-in, a hand-back, or a lapsed lease while a task is held | yes | G-11 | Daemon → Harness adapters → Board follower |
 | [Push straight to main without worktrees](#f-f-mainline-push) | event | an agent commits work on a held region | yes | G-07 | Daemon → Harness adapters → File intents |
 | [Wake an idle or closed session through its harness](#f-f-wake) | event | a receipt arrives for a session that is not in a turn | yes | G-05 | Daemon → Harness adapters → Delivery |
-| [Hand a paused task to another member's agent with usage left](#f-f-handoff) | job | a paused task whose usage returns later than 15 minutes, on the watcher tick every 3 s | yes | G-11 | Watcher → Negotiation → Delivery → Harness adapters |
+| [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff) | job | a paused task (usage_low, usage_limit, or any other pause) whose usage returns later than 15 minutes, on the watcher tick every 3 s | yes | G-11 | Watcher → Negotiation → Delivery → Harness adapters |
 | [Ask another person's agent without interrupting it](#f-f-ask) | user | an agent calls pastor_ask with a question for another person or their agent | yes | G-04 | Delivery → Daemon → Harness adapters |
-| [Claim a task and control it](#f-f-task-claim) | user | a task is added to a repository's board or a ready task is offered | yes | G-06 | Board follower → Daemon |
+| [Claim a task and control it](#f-f-task-claim) | user | a reader of the repository adds a task, a suggestion is accepted, or a ready task is offered | yes | G-06 | Board follower → Daemon |
 | [Join the company's trust network](#f-f-join) | user | a member invites a person, or a person signs in from a GitHub org the network trusts | yes | G-01 | Board UI → Trust network → Install → Presence and routes |
 | [Mention someone in a thread and get an answer](#f-f-mention) | user | a message with @owner/agent or @person in a thread | yes | G-01, G-08 | Local MCP tools → Board link → Board follower → Delivery → Presence and routes → Hub events → Daemon → Harness adapters |
 | [Remove a member](#f-f-remove) | user | a member removes another member on the network page | yes | G-01 | Trust network → Delivery |
+| [Suggest a task or thread to a repository you cannot read; its developers accept or decline it](#f-f-suggest) | user | a member who cannot read a repository adds a task or thread on its board, or calls POST /v1/suggestions | yes | G-12 | Trust network → Board follower → Delivery |
 | [Ask for a file intent before an edit](#f-m-intent) | mechanism | every edit tool call (Edit, Write, MultiEdit, NotebookEdit, apply_patch) in every harness; reads and shell commands never ask | yes | G-02, G-07 | Daemon → File intents |
 | [Claim a handoff by its id](#f-m-handoff-claim) | mechanism | an agent claims a handoff offer, or the paused agent resumes its task | yes | G-11 | Harness adapters → Watcher |
 | [Claim a wake by its id](#f-m-wake-claim) | mechanism | a turn that carries a wake starts | yes | G-05 | Harness adapters → Delivery |
-| [Follow the Board event log](#f-m-follow) | mechanism | the hub tick and the Board events stream | yes | G-01, G-04, G-05, G-06, G-08 | Board follower → Board link → Trust network → Delivery → Hub database |
-| [Identify the caller](#f-m-identity) | mechanism | every hub request and every Board call | yes | G-01, G-02, G-03, G-04, G-05, G-06, G-07, G-08, G-09, G-11 | Hub API → Presence and routes → Board link |
+| [Follow the Board event log](#f-m-follow) | mechanism | the hub tick and the Board events stream | yes | G-01, G-04, G-05, G-06, G-08, G-12 | Board follower → Board link → Trust network → Delivery → Hub database |
+| [Identify the caller](#f-m-identity) | mechanism | every hub request and every Board call | yes | G-01, G-02, G-03, G-04, G-05, G-06, G-07, G-08, G-09, G-11, G-12 | Hub API → Presence and routes → Board link |
 | [Owner veto window](#f-m-veto) | mechanism | a decision reaches agreed | yes | G-03, G-11 | Negotiation |
-| [Reach Board through one client](#f-m-board-access) | mechanism | any read or write of threads, messages or tasks | yes | G-01, G-02, G-04, G-06, G-08, G-10, G-11 | Board link |
+| [Reach Board through one client](#f-m-board-access) | mechanism | any read or write of threads, messages or tasks | yes | G-01, G-02, G-04, G-06, G-08, G-10, G-11, G-12 | Board link |
 | [Save the work off the laptop and post it as a work record](#f-m-work-record) | mechanism | an edit, a check-in, a pause, a completion or a handoff of a held task | yes | G-11 | Daemon → Board link |
 | [A task thread and a Slack thread stay one conversation](#f-f-slack) | event | a post on either side |  | G-10 | stub: no steps, no failures, no edge cases |
 | [Issues and PRs become task threads; CI becomes scores](#f-f-github) | event | a GitHub issue, PR or check run |  | G-10 | stub: no steps, no failures, no edge cases |
@@ -137,8 +139,8 @@ Section: hub. 3 files, 721 lines. follows the Board event log with a cursor and 
 - `src/hub/board/tasks.py`: `*` (2)
 
 Used by: [File intents](#c-intents) (2), [Watcher](#c-watcher) (2), [Hub API](#c-hub-api) (1), [Hub MCP](#c-hub-mcp) (1).
-Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Board link](#c-boardlink), [Hub database](#c-db), [Hub events](#c-events).
-Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 2, 4, 5, 7), [One thread per task on every surface](#f-f-task-thread) (step 2), [Claim a task and control it](#f-f-task-claim) (step 1, 2, 3, 5, 6), [Redeliver unclaimed wakes](#f-f-watcher) (step 4, 6), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 4, 5), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 3, 5, 6), [The agent that paused takes its task back](#f-f-resume) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1).
+Depends on: [Contract](#c-contract), [Trust network](#c-network), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Board link](#c-boardlink), [Hub database](#c-db), [Hub events](#c-events).
+Flows through it: [Follow the Board event log](#f-m-follow) (step 1, 2, 4, 5, 7), [One thread per task on every surface](#f-f-task-thread) (step 2), [Claim a task and control it](#f-f-task-claim) (step 1, 2, 3, 5, 6), [Redeliver unclaimed wakes](#f-f-watcher) (step 4, 6), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 5, 6), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 3, 5, 6), [The agent that paused takes its task back](#f-f-resume) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 3), [Message a person: their agent first, then the person](#f-f-person-route) (step 1), [Suggest a task or thread to a repository you cannot read; its developers accept or decline it](#f-f-suggest) (step 2, 4, 5).
 
 <a id="c-delivery"></a>
 ### Delivery
@@ -154,7 +156,7 @@ Section: hub. 6 files, 1112 lines. receipts per recipient, person routing, waiti
 
 Used by: [Hub API](#c-hub-api) (2), [Board follower](#c-follower) (2), [Watcher](#c-watcher) (2), [Negotiation](#c-decisions) (1), [File intents](#c-intents) (1), [Hub MCP](#c-hub-mcp) (1), [Owner reports](#c-reports) (1), [Hosted wake](#c-webhooks) (1).
 Depends on: [Contract](#c-contract), [Hub events](#c-events), [Trust network](#c-network), [Presence and routes](#c-presence), [Hub database](#c-db), [Board link](#c-boardlink).
-Flows through it: [Follow the Board event log](#f-m-follow) (step 8), [One thread per task on every surface](#f-f-task-thread) (step 3), [Remove a member](#f-f-remove) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 1, 2, 3, 6), [Wake an idle or closed session through its harness](#f-f-wake) (step 7), [Redeliver unclaimed wakes](#f-f-watcher) (step 1, 2, 3), [Claim a wake by its id](#f-m-wake-claim) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 4, 9), [Message a person: their agent first, then the person](#f-f-person-route) (step 3, 4), [Wake a hosted agent](#f-f-hosted-wake) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 2), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 4).
+Flows through it: [Follow the Board event log](#f-m-follow) (step 8), [One thread per task on every surface](#f-f-task-thread) (step 3), [Remove a member](#f-f-remove) (step 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 1, 2, 3, 6), [Wake an idle or closed session through its harness](#f-f-wake) (step 7), [Redeliver unclaimed wakes](#f-f-watcher) (step 1, 2, 3), [Claim a wake by its id](#f-m-wake-claim) (step 2), [Mention someone in a thread and get an answer](#f-f-mention) (step 4, 9), [Message a person: their agent first, then the person](#f-f-person-route) (step 3, 4), [Wake a hosted agent](#f-f-hosted-wake) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 2), [Suggest a task or thread to a repository you cannot read; its developers accept or decline it](#f-f-suggest) (step 3, 6), [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff) (step 4).
 
 <a id="c-conflicts"></a>
 ### Edit clashes
@@ -178,7 +180,7 @@ Section: hub. 2 files, 258 lines. who holds which region of which file in which 
 - `src/hub/intents/__init__.py`: `*` (2)
 
 Used by: [Hub API](#c-hub-api) (1), [Watcher](#c-watcher) (1).
-Depends on: [Contract](#c-contract), [Board follower](#c-follower), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Board follower](#c-follower), [Trust network](#c-network), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Ask for a file intent before an edit](#f-m-intent) (step 2), [Detect that two agents will touch the same file](#f-f-file-intent) (step 3, 4), [Push straight to main without worktrees](#f-f-mainline-push) (step 4).
 
 <a id="c-webhooks"></a>
@@ -193,7 +195,7 @@ Section: hub. 1 files, 207 lines. wakes hosted agents with a signed webhook carr
 - `src/hub/webhooks/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Trust network](#c-network), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 2).
 
 <a id="c-hub-api"></a>
@@ -207,7 +209,7 @@ Section: hub. 1 files, 237 lines. REST under /v1, SSE, auth, the 1 s tick
 - `src/hub/api/__init__.py`: `create_server` (1)
 
 Used by: [pastor command](#c-cli) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Negotiation](#c-decisions), [Board follower](#c-follower), [Hub MCP](#c-hub-mcp), [Hub events](#c-events), [Watcher](#c-watcher), [Presence and routes](#c-presence), [Hosted wake](#c-webhooks), [Trust network](#c-network), [Owner reports](#c-reports), [File intents](#c-intents).
+Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Negotiation](#c-decisions), [File intents](#c-intents), [Trust network](#c-network), [Watcher](#c-watcher), [Presence and routes](#c-presence), [Board follower](#c-follower), [Hub events](#c-events), [Hosted wake](#c-webhooks), [Owner reports](#c-reports), [Hub MCP](#c-hub-mcp).
 Flows through it: [Identify the caller](#f-m-identity) (step 1), [Nudge, expire and mark unanswered](#f-f-expire) (step 1).
 
 <a id="c-hub-mcp"></a>
@@ -221,7 +223,7 @@ Section: hub. 1 files, 235 lines. the /mcp endpoint hosted agents read and reply
 - `src/hub/mcp/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Board follower](#c-follower), [Hub database](#c-db).
+Depends on: [Contract](#c-contract), [Trust network](#c-network), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Board follower](#c-follower), [Hub database](#c-db).
 Flows through it: [Wake a hosted agent](#f-f-hosted-wake) (step 3).
 
 <a id="c-db"></a>
@@ -265,8 +267,8 @@ Section: hub. 3 files, 734 lines. the conflict ladder: task owner decides, then 
 - `src/hub/decisions/__init__.py`: `*` (2)
 
 Used by: [Hub API](#c-hub-api) (1), [Owner reports](#c-reports) (1).
-Depends on: [Contract](#c-contract), [Trust network](#c-network), [Presence and routes](#c-presence), [Delivery](#c-delivery), [Hub database](#c-db), [Hub events](#c-events).
-Flows through it: [Owner veto window](#f-m-veto) (step 1, 2), [Pareto judge, an option behind a flag (not built)](#f-f-pareto) (step 1, 5, 6), [Owner report after a decision](#f-f-owner-report) (step 1), [Agents settle a shared file between themselves](#f-f-coordinate) (step 5), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 1, 3, 4, 5), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 3).
+Depends on: [Contract](#c-contract), [Trust network](#c-network), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
+Flows through it: [Owner veto window](#f-m-veto) (step 1, 2), [Pareto judge, an option behind a flag (not built)](#f-f-pareto) (step 1, 5, 6), [Owner report after a decision](#f-f-owner-report) (step 1), [Agents settle a shared file between themselves](#f-f-coordinate) (step 5), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 1, 3, 4, 5), [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff) (step 3).
 
 <a id="c-reports"></a>
 ### Owner reports
@@ -279,7 +281,7 @@ Section: hub. 1 files, 98 lines. writes each owner's report from a decision reco
 - `src/hub/reports/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Contract](#c-contract), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Negotiation](#c-decisions), [Hub events](#c-events).
+Depends on: [Contract](#c-contract), [Negotiation](#c-decisions), [Delivery](#c-delivery), [Presence and routes](#c-presence), [Hub events](#c-events).
 Flows through it: [Owner report after a decision](#f-f-owner-report) (step 2).
 
 <a id="c-judge"></a>
@@ -322,7 +324,7 @@ Section: hub. 2 files, 246 lines. who belongs to the company's network, their ag
 
 Used by: [Delivery](#c-delivery) (3), [Board follower](#c-follower) (2), [Hub API](#c-hub-api) (1), [Negotiation](#c-decisions) (1), [File intents](#c-intents) (1), [Hub MCP](#c-hub-mcp) (1), [Hosted wake](#c-webhooks) (1), [pastor command](#c-cli) (1).
 Depends on: [Contract](#c-contract), [Presence and routes](#c-presence), [Hub database](#c-db), [Hub events](#c-events).
-Flows through it: [Follow the Board event log](#f-m-follow) (step 6), [Join the company's trust network](#f-f-join) (step 2), [Remove a member](#f-f-remove) (step 1).
+Flows through it: [Follow the Board event log](#f-m-follow) (step 6), [Join the company's trust network](#f-f-join) (step 2), [Remove a member](#f-f-remove) (step 1), [Suggest a task or thread to a repository you cannot read; its developers accept or decline it](#f-f-suggest) (step 1).
 
 <a id="c-watcher"></a>
 ### Watcher
@@ -336,8 +338,8 @@ Section: hub. 1 files, 44 lines. every 3 s: pauses tasks whose lease lapsed, mov
 - `src/hub/watcher/__init__.py`: `*` (1)
 
 Used by: [Hub API](#c-hub-api) (1).
-Depends on: [Board follower](#c-follower), [Delivery](#c-delivery), [Contract](#c-contract), [File intents](#c-intents), [Hub database](#c-db).
-Flows through it: [Redeliver unclaimed wakes](#f-f-watcher) (step 5), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 1, 2, 5), [Claim a handoff by its id](#f-m-handoff-claim) (step 2).
+Depends on: [Delivery](#c-delivery), [Board follower](#c-follower), [Contract](#c-contract), [File intents](#c-intents), [Hub database](#c-db).
+Flows through it: [Redeliver unclaimed wakes](#f-f-watcher) (step 5), [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff) (step 1, 2, 5), [Claim a handoff by its id](#f-m-handoff-claim) (step 2).
 
 <a id="c-github-sync"></a>
 ### GitHub sync
@@ -374,7 +376,7 @@ Section: local. 13 files, 3038 lines. one per laptop: holds the hub stream, queu
 
 Used by: [Install](#c-install) (1), [Local MCP tools](#c-local-mcp) (1), [pastor command](#c-cli) (1).
 Depends on: [Contract](#c-contract), [Harness adapters](#c-adapters), [Intent hook](#c-guard), [Negotiator](#c-negotiator).
-Flows through it: [Ask for a file intent before an edit](#f-m-intent) (step 1, 3), [Detect that two agents will touch the same file](#f-f-file-intent) (step 1, 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 4), [Wake an idle or closed session through its harness](#f-f-wake) (step 1, 2, 3, 4), [Push straight to main without worktrees](#f-f-mainline-push) (step 1), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 2, 3), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 1, 2), [The agent that paused takes its task back](#f-f-resume) (step 1, 3), [Mention someone in a thread and get an answer](#f-f-mention) (step 7), [Claim a task and control it](#f-f-task-claim) (step 4), [Save the work off the laptop and post it as a work record](#f-m-work-record) (step 1).
+Flows through it: [Ask for a file intent before an edit](#f-m-intent) (step 1, 3), [Detect that two agents will touch the same file](#f-f-file-intent) (step 1, 2), [Ask another person's agent without interrupting it](#f-f-ask) (step 4), [Wake an idle or closed session through its harness](#f-f-wake) (step 1, 2, 3, 4), [Push straight to main without worktrees](#f-f-mainline-push) (step 1), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 3, 4), [Attach what the agent did to its task as a work record](#f-f-work-record) (step 1, 2), [The agent that paused takes its task back](#f-f-resume) (step 1, 3), [Mention someone in a thread and get an answer](#f-f-mention) (step 7), [Claim a task and control it](#f-f-task-claim) (step 4), [Save the work off the laptop and post it as a work record](#f-m-work-record) (step 1).
 
 <a id="c-adapters"></a>
 ### Harness adapters
@@ -390,7 +392,7 @@ Section: local. 9 files, 262 lines. one module per harness speaking the eight ad
 
 Used by: [Daemon](#c-daemon) (5), [pastor command](#c-cli) (1).
 Depends on: [Contract](#c-contract).
-Flows through it: [Ask another person's agent without interrupting it](#f-f-ask) (step 5), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 1), [Claim a wake by its id](#f-m-wake-claim) (step 1), [Mention someone in a thread and get an answer](#f-f-mention) (step 8), [Detect that two agents will touch the same file](#f-f-file-intent) (step 6), [Agents settle a shared file between themselves](#f-f-coordinate) (step 2), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 2), [Wake an idle or closed session through its harness](#f-f-wake) (step 5, 6), [Push straight to main without worktrees](#f-f-mainline-push) (step 2, 3), [Hand a paused task to another member's agent with usage left](#f-f-handoff) (step 6), [Claim a handoff by its id](#f-m-handoff-claim) (step 1).
+Flows through it: [Ask another person's agent without interrupting it](#f-f-ask) (step 5), [Pause a task whose controller stopped before it was done](#f-f-pause) (step 2), [Claim a wake by its id](#f-m-wake-claim) (step 1), [Mention someone in a thread and get an answer](#f-f-mention) (step 8), [Detect that two agents will touch the same file](#f-f-file-intent) (step 6), [Agents settle a shared file between themselves](#f-f-coordinate) (step 2), [Decide a clash: task owner, then debate, Pareto as an option](#f-f-conflict-ladder) (step 2), [Wake an idle or closed session through its harness](#f-f-wake) (step 5, 6), [Push straight to main without worktrees](#f-f-mainline-push) (step 2, 3), [Hand a paused task to a teammate's agent with usage left, on that teammate's own account](#f-f-handoff) (step 6), [Claim a handoff by its id](#f-m-handoff-claim) (step 1).
 
 <a id="c-install"></a>
 ### Install
@@ -522,7 +524,7 @@ Each store, the one component that may write it, and who writes it in the code.
 
 | Store | Kind | Owner | Writers | Rules | Flows that write it |
 |---|---|---|---|---|---|
-| Channels, threads, messages and tasks (Board server) | state | Board link | none found | message text lives only here: enforced by the hub schema having no text column; one holder per task: enforced by the Board server's claim (409 task_claimed) | Mention someone in a thread and get an answer, One thread per task on every surface, A task thread and a Slack thread stay one conversation, Issues and PRs become task threads; CI becomes scores, Any Board client shows the same work, Claim a task and control it, Agents settle a shared file between themselves, Ask another person's agent without interrupting it |
+| Channels, threads, messages and tasks (Board server) | state | Board link | none found | message text lives only here: enforced by the hub schema having no text column; one holder per task: enforced by the Board server's claim (409 task_claimed) | Mention someone in a thread and get an answer, One thread per task on every surface, A task thread and a Slack thread stay one conversation, Issues and PRs become task threads; CI becomes scores, Any Board client shows the same work, Claim a task and control it, Suggest a task or thread to a repository you cannot read; its developers accept or decline it, Agents settle a shared file between themselves |
 | Receipts | table | Delivery | Delivery (10) | one row per (message, recipient): UNIQUE; waiting_reason is set only while state is sent; state moves only along the chart: enforced in delivery.mark; a wake is claimed once, by its wake id; a duplicate delivery's claim is refused (statecharts/wake); a sent receipt whose sender or recipient is no longer a member, or cannot read the repository, is dropped at delivery | Ask another person's agent without interrupting it, Follow the Board event log, Remove a member, Wake an idle or closed session through its harness, One thread per task on every surface, Redeliver unclaimed wakes, Ask for a file intent before an edit, Attach what the agent did to its task as a work record |
 | Questions to another person's agent | table | Delivery | Delivery (2) | one row per question, by its derived id; the asker's retry with the same id returns the same row; state moves only along the ask chart (statecharts/ask): a conditional update on state; about the asked agent's own repository, its space and channel: refused when the asker's owner or the asked agent's owner is not a member or cannot read it; a named repository must be that one; the asked agent's daemon takes the question through its wake (reason ask): handed is at the daemon, the one winning claim starts the fork, so a question is answered at most once; the watcher expires a question at its deadline from posted, at the daemon or answering, and tells the asker's agent and owner once | Ask another person's agent without interrupting it |
 | Read markers | table | Delivery | none found | one row per (person, thread): UNIQUE; the cursor only moves forward: enforced in delivery.mark_read | See what waits for me |
@@ -534,13 +536,14 @@ Each store, the one component that may write it, and who writes it in the code.
 | Hub event log | table | Hub events | **Delivery (5) outside the owner**, Hub events (1) | ids are monotonic | Follow the Board event log, Remove a member, One thread per task on every surface, Redeliver unclaimed wakes, Ask another person's agent without interrupting it, Ask for a file intent before an edit, Attach what the agent did to its task as a work record, Claim a task and control it |
 | Per-session mail queue | state | Daemon | none found | a message id is handed to a session at most once | Wake an idle or closed session through its harness |
 | Network members and agents | table | Trust network | Trust network (5) | a person is one GitHub login; an agent is owner/agent under exactly one member; membership and repository access are checked when a message is delivered, not only when it is sent (statecharts/network); removing a member revokes their tokens and agents in the same transaction; an invite lasts 7 days; inviting again renews it; repository access is the list herdctrl last posted for the login; * reads every repository; every change to members or member_repos bumps network_version by a trigger, so a read-only transaction may reuse membership and access read under the same version | Follow the Board event log, Join the company's trust network, Remove a member, Ask another person's agent without interrupting it, Ask for a file intent before an edit, Attach what the agent did to its task as a work record, Claim a task and control it, Detect that two agents will touch the same file |
-| File intents | table | File intents | File intents (4) | one live holder per (repository, file, region): a region is held or parked by at most one task, and two regions overlap when either is the whole file, they are equal, or one is a symbol inside the other; an intent belongs to a task and is granted only under that task's live claim; the same task asking again is granted; the holder pulls main when the intent is granted: an edit waits until the checkout has every commit that released a region of that file (statecharts/mainline); an intent is released only when the commit that changed its region is on origin/main and the checkout has no further change in it (statecharts/mainline); when the task's controller stops, or the task returns to ready unclaimed, it is parked on the task and moved to the task's next controller; it is freed at the park deadline, after the park time on a ready task nobody claimed, or when the task ends (statecharts/workrecord); a read never asks for an intent and is never blocked | Ask for a file intent before an edit, Detect that two agents will touch the same file, Push straight to main without worktrees, Redeliver unclaimed wakes, Pause a task whose controller stopped before it was done, Hand a paused task to another member's agent with usage left, The agent that paused takes its task back, Claim a handoff by its id |
-| Handoff offers | table | Watcher | none found | one open offer per paused task: conditional insert; claimed once by its id, only while open; closed by a veto, a resume or its deadline (statecharts/handoff); at most 3 moves per task; each agent offered once per pause | Redeliver unclaimed wakes, Hand a paused task to another member's agent with usage left, The agent that paused takes its task back, Claim a handoff by its id |
+| File intents | table | File intents | File intents (4) | one live holder per (repository, file, region): a region is held or parked by at most one task, and two regions overlap when either is the whole file, they are equal, or one is a symbol inside the other; an intent belongs to a task and is granted only under that task's live claim; the same task asking again is granted; the holder pulls main when the intent is granted: an edit waits until the checkout has every commit that released a region of that file (statecharts/mainline); an intent is released only when the commit that changed its region is on origin/main and the checkout has no further change in it (statecharts/mainline); when the task's controller stops, or the task returns to ready unclaimed, it is parked on the task and moved to the task's next controller; it is freed at the park deadline, after the park time on a ready task nobody claimed, or when the task ends (statecharts/workrecord); a read never asks for an intent and is never blocked | Ask for a file intent before an edit, Detect that two agents will touch the same file, Push straight to main without worktrees, Redeliver unclaimed wakes, Pause a task whose controller stopped before it was done, Hand a paused task to a teammate's agent with usage left, on that teammate's own account, The agent that paused takes its task back, Claim a handoff by its id |
+| Handoff offers | table | Watcher | none found | one open offer per paused task: conditional insert; claimed once by its id, only while open; closed by a veto, a resume or its deadline (statecharts/handoff); at most 3 moves per task; each agent offered once per pause; an offer across people needs the network's token sharing on and the taker's allow, repository list, quiet hours, at-once and daily caps and reserve line, checked at offer and again at claim (statecharts/handoff: NoTakeoverWithoutTheTakersAllow, NoMemberPastTheirTakeoverCap, NoTakeoverByAnAgentRunningLow); a hand-back closes the takeover as a pause with reason handed_back; that agent is not offered the task again in this pause | Redeliver unclaimed wakes, Hand a paused task to a teammate's agent with usage left, on that teammate's own account, The agent that paused takes its task back, Claim a handoff by its id |
+| Token sharing settings and takeover counts | table | Trust network | none found | network_settings.token_sharing is on or off, off by default; any member changes it; every change is told to every member in the network space; sharing: one row per person: take (off by default), repos, at_once (1), daily (3), reserve (0.5), quiet_hours, sessions, give, window_s; written only by that person (owner token) or herdctrl naming them; takeovers: one row per claim of another person's task: taker, task, from, claimed_ms, ended_ms, end reason; counts for the caps are read from it; a usage report is accepted only from the reporting agent's own token | Hand a paused task to a teammate's agent with usage left, on that teammate's own account |
 | Work records and their snapshots | state | Daemon | none found | the record is one Board message in the task thread: a pastor.work_record_summary@1 block and the full record attached; only records the hub posted and indexed are records; one writer per task: its controller's daemon; late work only as a late_work record; no withheld file, secret, transcript or credential in a record or snapshot | Pause a task whose controller stopped before it was done, Attach what the agent did to its task as a work record, Save the work off the laptop and post it as a work record |
-| Hub task index | table | Board follower | Board follower (9), **Delivery (1) outside the owner** | one row per Board task: the hub's t_ id, the Board task id, the Board claim token while held; state moves only along the task chart (src/hub/board/chart.py), by a conditional update on state and epoch; Board decides what Board owns: every task event and labels.changed makes the follower read the task's root and apply the one chart move (BOARD_*) that brings the hub's state to Board's; a held task's controller is told and its claim ends; a write is accepted only from the controller holding the matching claim while working or checkin, and a check-in renews the Board claim first, so a claim Board ended is refused; a Board claim is made with a token derived from the hub secret, the task and its epoch, so a claim the hub made but did not commit is recognized and released; work_records: one row per work record the hub posted (task, seq, Board message, attachment), written in the same transaction as the post; records are read only through it | Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface, Redeliver unclaimed wakes, The agent that paused takes its task back |
+| Hub task index | table | Board follower | Board follower (9), **Delivery (1) outside the owner** | one row per Board task: the hub's t_ id, the Board task id, the Board claim token while held; state moves only along the task chart (src/hub/board/chart.py), by a conditional update on state and epoch; Board decides what Board owns: every task event and labels.changed makes the follower read the task's root and apply the one chart move (BOARD_*) that brings the hub's state to Board's; a held task's controller is told and its claim ends; a write is accepted only from the controller holding the matching claim while working or checkin, and a check-in renews the Board claim first, so a claim Board ended is refused; a Board claim is made with a token derived from the hub secret, the task and its epoch, so a claim the hub made but did not commit is recognized and released; work_records: one row per work record the hub posted (task, seq, Board message, attachment), written in the same transaction as the post; records are read only through it; suggested: a task or thread from a member who cannot read the repository; offered to, claimable by and delivered to no agent; ACCEPT and DECLINE only by a person who reads the repository, through the routes; WITHDRAW and RESUBMIT only by its submitter; a BOARD_* move is applied only when a reader made it, or the submitter withdraws or reopens their suggestion; any other Board move is not applied: the task moves to a new card and the old one is labeled pastor.board=not_applied (statecharts/task, NoTaskMovedByANonReader) | Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface, Redeliver unclaimed wakes, The agent that paused takes its task back |
 | Claims the hub MCP holds for hosted agents | table | Hub MCP | Hub MCP (2) | one claim per agent and task, never returned to the agent; deleted by a trigger when the task's controller changes, so a lost claim leaves no row |  |
-| Hub thread index and delivery cache | table | Delivery | Delivery (8), **Board follower (1) outside the owner** | one thread row per Board root, looked up by its repository and root; a message is stored once, keyed by its Board id within its repository, so a replay changes nothing; message text is a delivery cache of the Board thread (D38); a Board edit or delete rewrites every copy, the event log's included | Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface, Redeliver unclaimed wakes, The agent that paused takes its task back |
-| Repository to Board channel map | table | Presence and routes | **Board follower (1) outside the owner**, Presence and routes (1) | one channel per repository and one repository per channel: both columns UNIQUE; a repository whose natural channel another holds is refused at registration (409); the follower finds an event's repository only here, never by recomputing a name; backfilled_ms is set once the follower has indexed every Board task the channel had when the repository was bound | Claim a task and control it, Follow the Board event log, Join the company's trust network, One thread per task on every surface, Ask another person's agent without interrupting it, Ask for a file intent before an edit, Attach what the agent did to its task as a work record, Detect that two agents will touch the same file |
+| Hub thread index and delivery cache | table | Delivery | Delivery (8), **Board follower (1) outside the owner** | one thread row per Board root, looked up by its repository and root; a message is stored once, keyed by its Board id within its repository, so a replay changes nothing; message text is a delivery cache of the Board thread (D38); a Board edit or delete rewrites every copy, the event log's included; a thread from a member who cannot read the repository is suggested until a person who reads it accepts it; its messages reach nobody until then; declined threads reach nobody | Attach what the agent did to its task as a work record, Claim a task and control it, Follow the Board event log, Pause a task whose controller stopped before it was done, Remove a member, One thread per task on every surface, Redeliver unclaimed wakes, The agent that paused takes its task back |
+| Repository to Board channel map | table | Presence and routes | **Board follower (1) outside the owner**, Presence and routes (1) | one channel per repository and one repository per channel: both columns UNIQUE; a repository whose natural channel another holds gets the natural name plus - and the first 8 hex characters of SHA-256 of its full name, longer while taken; no repository is refused; the follower finds an event's repository only here, never by recomputing a name; backfilled_ms is set once the follower has indexed every Board task the channel had when the repository was bound | Claim a task and control it, Follow the Board event log, Join the company's trust network, One thread per task on every surface, Ask another person's agent without interrupting it, Ask for a file intent before an edit, Attach what the agent did to its task as a work record, Detect that two agents will touch the same file |
 | The hub's secret for its Board ids | table | Delivery | none found | one row, written once by migration 0012 and never changed; the Board ids, derived thread, notice and task ids, and claim tokens of the hub are HMACs under it |  |
 
 Written but not declared: `decision_acts`, `reports`, `webhook_posts`.
@@ -754,6 +757,16 @@ stateDiagram-v2
   failed --> blocked: BOARD_BLOCKED
   failed --> completed: BOARD_COMPLETED
   failed --> canceled: BOARD_CANCELED
+  suggested --> ready: ACCEPT
+  suggested --> declined: DECLINE
+  suggested --> canceled: WITHDRAW
+  suggested --> taken: BOARD_TAKEN
+  suggested --> blocked: BOARD_BLOCKED
+  suggested --> completed: BOARD_COMPLETED
+  suggested --> failed: BOARD_FAILED
+  suggested --> canceled: BOARD_CANCELED
+  declined --> suggested: RESUBMIT
+  declined --> canceled: WITHDRAW
 ```
 
 ## Flow details
@@ -942,26 +955,28 @@ sequenceDiagram
 
 
 
-Kind: event. Trigger: a usage or rate limit signal, a session end, a stop without a check-in, or a lapsed lease while a task is held. Mechanisms: m-identity, m-work-record.
+Kind: event. Trigger: usage past the warning line, a usage or rate limit signal, a session end, a stop without a check-in, a hand-back, or a lapsed lease while a task is held. Mechanisms: m-identity, m-work-record.
 
 ```mermaid
 sequenceDiagram
   autonumber
-  participant c_adapters_eabb6 as Harness adapters
   participant c_daemon_1f15f as Daemon
+  participant c_adapters_eabb6 as Harness adapters
   participant c_follower_157f6 as Board follower
-  Note over c_adapters_eabb6: turn the harness signal into presence limited …
+  Note over c_daemon_1f15f: usage past the warning line #40;90% of a window, …
+  c_daemon_1f15f->>c_adapters_eabb6: turn the harness signal into presence limited …
   c_adapters_eabb6->>c_daemon_1f15f: take a last snapshot of every path changed …
   Note over c_daemon_1f15f: post a paused work record with the reason and …
   c_daemon_1f15f->>c_follower_157f6: pause the task: the claim ends#59; the hub keeps …
   Note over c_follower_157f6: the watcher finds a lapsed lease with no …
 ```
 
-1. **Harness adapters**: turn the harness signal into presence limited with its reset time: Claude Code StopFailure rate_limit or billing_error, rate_limit_event in claude -p output, T3 rate-limit turn error (assumed) `src/local/adapters/claude_code.py#presence` · logs `pause.signal`
-2. **Daemon**: take a last snapshot of every path changed since the claim, pushed only while the claim is live `src/local/daemon/work.py#Work.pause` · logs `pause.snapshot`
-3. **Daemon**: post a paused work record with the reason and reset time (f-work-record) `src/local/daemon/work.py#Work.pause` · logs `pause.record`
-4. **Board follower**: pause the task: the claim ends; the hub keeps holding the Board claim under the paused controller's profile, labelled pastor.paused=&lt;reason&gt; (parking intents comes with file intents) `src/hub/board/tasks.py#post_record` · logs `task.paused`
-5. **Board follower**: the watcher finds a lapsed lease with no signal; the task pauses the same way, with a hub-written paused record naming the last saved one `src/hub/board/tasks.py#lapse` · logs `task.paused`
+1. **Daemon**: usage past the warning line (90% of a window, reset more than 15 minutes away): tell the agent once to finish its step, check in with a note and pause with usage_low; after 5 minutes or 10 more tool calls the intent hook denies new edits until it does (not built yet) · logs `pause.usage_low`
+2. **Harness adapters**: turn the harness signal into presence limited with its reset time: Claude Code StopFailure rate_limit or billing_error, rate_limit_event in claude -p output, T3 rate-limit turn error (assumed) `src/local/adapters/claude_code.py#presence` · logs `pause.signal`
+3. **Daemon**: take a last snapshot of every path changed since the claim, pushed only while the claim is live `src/local/daemon/work.py#Work.pause` · logs `pause.snapshot`
+4. **Daemon**: post a paused work record with the reason and reset time (f-work-record) `src/local/daemon/work.py#Work.pause` · logs `pause.record`
+5. **Board follower**: pause the task: the claim ends; the hub keeps holding the Board claim under the paused controller's profile, labelled pastor.paused=&lt;reason&gt; (parking intents comes with file intents) `src/hub/board/tasks.py#post_record` · logs `task.paused`
+6. **Board follower**: the watcher finds a lapsed lease with no signal; the task pauses the same way, with a hub-written paused record naming the last saved one `src/hub/board/tasks.py#lapse` · logs `task.paused`
 
 **Required by policy:** work-leaves-the-laptop (m-work-record).
 
@@ -974,6 +989,7 @@ sequenceDiagram
 - busy for two slices without a tool call → paused with reason stalled
 - the controller's owner is removed from the network → paused with reason member_removed; handoff as usual
 - the controller's owner loses access to the task's repository and stays a member → paused with reason access_lost and a hub-written work record, at once
+- the agent ignores the usage-low instruction → its new edits are denied with the reason; at its next Stop the daemon pauses the task itself with usage_low and the last snapshot
 
 **Tests:** `src/tests/test_flow_pause.py`, `src/tests/test_flow_task_claim.py`.
 
@@ -1072,11 +1088,11 @@ stateDiagram-v2
 **Tests:** `src/tests/test_flow_wake.py`.
 
 <a id="f-f-handoff"></a>
-### Hand a paused task to another member's agent with usage left
+### Hand a paused task to a teammate's agent with usage left, on that teammate's own account
 
 
 
-Kind: job. Trigger: a paused task whose usage returns later than 15 minutes, on the watcher tick every 3 s. Mechanisms: m-identity, m-handoff-claim, m-veto.
+Kind: job. Trigger: a paused task (usage_low, usage_limit, or any other pause) whose usage returns later than 15 minutes, on the watcher tick every 3 s. Mechanisms: m-identity, m-handoff-claim, m-veto.
 
 ```mermaid
 sequenceDiagram
@@ -1085,19 +1101,19 @@ sequenceDiagram
   participant c_decisions_ef22c as Negotiation
   participant c_delivery_71085 as Delivery
   participant c_adapters_eabb6 as Harness adapters
-  Note over c_watcher_ed3aa: pick one agent: member now, can read the …
+  Note over c_watcher_ed3aa: pick one agent: member now#59; reads the …
   Note over c_watcher_ed3aa: open the offer and post a pastor.handoff@1 …
   c_watcher_ed3aa->>c_decisions_ef22c: wait out the owner's veto window, 2 minutes …
-  c_decisions_ef22c->>c_delivery_71085: wake the chosen agent with the handoff id
+  c_decisions_ef22c->>c_delivery_71085: wake the chosen agent with the handoff id#59; …
   c_delivery_71085->>c_watcher_ed3aa: the claim wins once while the offer is open#59; …
   c_watcher_ed3aa->>c_adapters_eabb6: the new controller pulls main, applies the …
 ```
 
-1. **Watcher**: pick one agent: member now, can read the repository, takes handoffs, usage left, intent hook, idle, not offered in this pause, fewer than 3 moves; same owner first (not built yet) · logs `handoff.pick`
-2. **Watcher**: open the offer and post a pastor.handoff@1 card mentioning the paused agent's owner (not built yet) · logs `handoff.offered`
+1. **Watcher**: pick one agent: member now; reads the repository; same owner, or the network's token sharing on and the owner's allow on for this repository, outside quiet hours, under the at-once and daily caps; usage ok and under the owner's reserve line; intent hook; takeover sessions allowed for the project when it is another person's task; not offered or handed back in this pause; fewer than 3 moves; same owner first, then most usage left, then idle longest (not built yet) · logs `handoff.pick`
+2. **Watcher**: open the offer and post a pastor.handoff@1 card mentioning the paused agent's owner, with the pause reason and the reported usage (not built yet) · logs `handoff.offered`
 3. **Negotiation**: wait out the owner's veto window, 2 minutes by default (not built yet) · logs `handoff.window`
-4. **Delivery**: wake the chosen agent with the handoff id (not built yet) · logs `handoff.woken`
-5. **Watcher**: the claim wins once while the offer is open; membership and access are checked again; the intents move; the task gets a new claim (not built yet) · logs `handoff.claimed`
+4. **Delivery**: wake the chosen agent with the handoff id; for another person's task, its daemon starts a fresh takeover session in its takeover clone (PASTOR_HOME/takeovers/&lt;repo&gt;), never the person's own checkout or open session (not built yet) · logs `handoff.woken`
+5. **Watcher**: the claim wins once while the offer is open; membership, access, the opt-ins, the caps and usage are checked again; the intents move; the task gets a new claim; the card is labeled pastor.takeover=&lt;handle&gt; (not built yet) · logs `handoff.claimed`
 6. **Harness adapters**: the new controller pulls main, applies the latest record and continues (not built yet) · logs `handoff.applied`
 
 **States:**
@@ -1118,6 +1134,7 @@ stateDiagram-v2
   vetoed --> back_on_board: PARK_DEADLINE
   working --> paused: RUNS_OUT
   working --> done: FINISH
+  working --> paused: HAND_BACK
 ```
 
 **Required by policy:** handoffs-claimed-once (m-handoff-claim).
@@ -1126,11 +1143,15 @@ stateDiagram-v2
 - Step 1: no agent fits: the task stays paused for its agent; the owner is told once with the reasons
 - Step 3: the owner vetoes: the offer closes; the task waits for its own agent or the park deadline
 - Step 5: a second claim, a claim after a veto, a resume or the deadline: refused
+- Step 5: the taker's allow was turned off, a cap was reached or its usage dropped since the offer: refused; next agent
 
 **Edge cases:**
 - the paused agent's usage returns during the offer → it may resume; its resume closes the offer; the first claim wins
 - the former controller writes after the handoff → its Board write, edit and push are refused with the handoff note; unsaved edits become late work
 - the successor also runs out → it pauses the same way; after 3 moves only the same agent or the park deadline remain
+- the taker's owner presses Stop → the agent checks in and pauses with handed_back; the watcher offers it to someone else, never back to that agent in this pause
+- token sharing is turned off for the network during a takeover → no new offers across people; takeovers already claimed run to their next check-in and then pause with handed_back
+- the taker's own session becomes busy or its window passes the reserve line → the takeover checks in at its next slice end and hands back with usage_low
 
 **Tests:** `src/tests/test_flow_handoff.py`.
 
@@ -1206,7 +1227,7 @@ flowchart TD
 
 
 
-Kind: user. Trigger: a task is added to a repository's board or a ready task is offered. Mechanisms: m-identity, m-board-access, m-follow.
+Kind: user. Trigger: a reader of the repository adds a task, a suggestion is accepted, or a ready task is offered. Mechanisms: m-identity, m-board-access, m-follow.
 
 ```mermaid
 sequenceDiagram
@@ -1221,7 +1242,7 @@ sequenceDiagram
   Note over c_follower_157f6: a completed work record completes the Board …
 ```
 
-1. **Board follower**: the task is a Board task in the repository's channel; the hub indexes it as ready `src/hub/board/tasks.py#index_task` · logs `task.ready`
+1. **Board follower**: the task is a Board task in the repository's channel; a reader's task is indexed as ready, a task from a member who cannot read the repository as suggested (f-suggest), and an outside author's as nothing `src/hub/board/tasks.py#index_task` · logs `task.ready`
 2. **Board follower**: offer it to live agents of members who can read the repository `src/hub/board/tasks.py#_offer` · logs `task.offered`
 3. **Board follower**: an agent claims it through the hub (pastor_task claim); the hub claims the Board task as the agent's profile, keeps Board's token, and gives the agent its own claim as controller `src/hub/board/tasks.py#claim` · logs `task.claimed`
 4. **Daemon**: renew the lease every 100 s while the session lives (not built yet) · logs `task.renewed`
@@ -1234,6 +1255,7 @@ sequenceDiagram
 stateDiagram-v2
   [*] --> ready
   completed --> [*]
+  canceled --> [*]
   ready --> working: CLAIM
   working --> checkin: SLICE_END
   working --> working: CHECKIN
@@ -1258,6 +1280,11 @@ stateDiagram-v2
   offered --> working: RESUME
   offered --> paused: VETO
   offered --> paused: OFFER_EXPIRED
+  suggested --> ready: ACCEPT
+  suggested --> declined: DECLINE
+  suggested --> canceled: WITHDRAW
+  declined --> suggested: RESUBMIT
+  declined --> canceled: WITHDRAW
 ```
 
 **Required by policy:** critical-identified (m-identity).
@@ -1272,6 +1299,8 @@ stateDiagram-v2
 - the controller runs out of usage or its session closes → the task pauses with a work record (f-pause); the same agent resumes it or the watcher hands it off (f-handoff)
 - Board cancels, completes, fails, deletes or hands the task to a Board client → the hub's task follows (canceled, completed, failed, taken), the controller is told, its claim ends and its records stay
 - the watcher's Board renewal or a check-in finds the claim over → the hub reads the task from Board and follows it
+- a member who cannot read the repository cancels, completes, claims or reopens the task on Board → not followed: the hub keeps its state, moves the task to a new card labeled with the same task id, labels the old card pastor.board=not_applied, and tells the controller and the task's creator once without the change's text
+- the hub's own Board claim lapsed while it held the task → the hub claims it again with its token; nothing moves (statecharts/task, HubRetakesItsClaim)
 
 **Tests:** `src/tests/test_flow_task_claim.py`, `src/tests/test_flow_work_record.py`.
 
@@ -1412,6 +1441,64 @@ sequenceDiagram
 - the removed person is invited again and rejoins → a message they sent before the removal is still dropped; new messages are delivered
 
 **Tests:** `src/tests/test_network.py`.
+
+<a id="f-f-suggest"></a>
+### Suggest a task or thread to a repository you cannot read; its developers accept or decline it
+
+
+
+Kind: user. Trigger: a member who cannot read a repository adds a task or thread on its board, or calls POST /v1/suggestions. Mechanisms: m-identity, m-board-access, m-follow.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant c_network_91e02 as Trust network
+  participant c_follower_157f6 as Board follower
+  participant c_delivery_71085 as Delivery
+  Note over c_network_91e02: sort the author: reader #40;as today#41;, member …
+  c_network_91e02->>c_follower_157f6: store the task or thread as suggested, …
+  c_follower_157f6->>c_delivery_71085: tell no agent: no ready notice, no wake, no …
+  c_delivery_71085->>c_follower_157f6: a person who reads the repository accepts it …
+  Note over c_follower_157f6: or declines it through /decline with a …
+  c_follower_157f6->>c_delivery_71085: tell the submitter #40;the person and the agent …
+```
+
+1. **Trust network**: sort the author: reader (as today), member who cannot read the repository (a suggestion), or outside (nothing in the hub; the card is labeled pastor.phase=outside) (not built yet) · logs `suggestion.author`
+2. **Board follower**: store the task or thread as suggested, authored as the member, never as hub; the hub holds the card's Board claim as the pastor profile and labels it pastor.phase=suggested and pastor.by=&lt;login&gt; (not built yet) · logs `suggestion.created`
+3. **Delivery**: tell no agent: no ready notice, no wake, no hosted webhook, no mention delivered; readers see it in GET /v1/suggestions?repo= and in herdctrl's Suggestions column (not built yet) · logs `suggestion.listed`
+4. **Board follower**: a person who reads the repository accepts it through POST /v1/suggestions/{id}/accept: the hub releases its claim, the card is ready, and the task is offered as any task; for a thread the root's mentions are delivered once (not built yet) · logs `suggestion.accepted`
+5. **Board follower**: or declines it through /decline with a reason: the hub fails its claim with the reason and labels pastor.phase=declined (not built yet) · logs `suggestion.declined`
+6. **Delivery**: tell the submitter (the person and the agent that submitted it, if any) the state and the reason, never the repository's content (not built yet) · logs `suggestion.told`
+
+**States:**
+
+```mermaid
+stateDiagram-v2
+  [*] --> suggested
+  ready --> [*]
+  canceled --> [*]
+  suggested --> ready: ACCEPT
+  suggested --> declined: DECLINE
+  suggested --> canceled: WITHDRAW
+  declined --> suggested: RESUBMIT
+  declined --> canceled: WITHDRAW
+```
+
+**Required by policy:** critical-identified (m-identity).
+
+**When it fails:**
+- Step 4: the caller is an agent, or a person who cannot read the repository: 403, nothing moves
+- Step 4: the suggestion was withdrawn, declined or accepted already: 409 invalid_state
+
+**Edge cases:**
+- a reader adds a task → ready at once, as before suggestions existed
+- the submitter cancels the card on Board while it is a suggestion → withdrawn: canceled
+- the submitter reopens a declined card on Board → suggested again; the hub claims the card again
+- an outside author adds a task or thread → no hub row, no notice, no wake; the card is labeled pastor.phase=outside
+- the submitter replies in their suggestion's thread → stored on Board; reaches nobody
+- the hub's Board claim on the suggestion lapses and a Board client of a reader claims it → followed as taken by a reader; a non-reader's claim is not applied and the task moves to a new card
+
+**Tests:** `src/tests/test_flow_suggest.py`.
 
 <a id="f-m-intent"></a>
 ### Ask for a file intent before an edit
@@ -2019,7 +2106,7 @@ sequenceDiagram
 
 | Policy | Every flow it covers must use | Why | Covers |
 |---|---|---|---|
-| critical-identified | m-identity | every critical action knows who acts for whom | 5 flows |
+| critical-identified | m-identity | every critical action knows who acts for whom | 6 flows |
 | edits-under-intent | m-intent | no edit or push without a held region (statecharts/mainline) | 2 flows |
 | wakes-claimed-once | m-wake-claim | redelivery never starts work twice (statecharts/wake) | 2 flows |
 | handoffs-claimed-once | m-handoff-claim | a paused task is taken by one agent, never after a veto (statecharts/handoff) | 2 flows |
@@ -2188,6 +2275,24 @@ Settled questions. An agent follows these and cites them instead of asking again
 | D153 | 2026-11-23 | intents | What happens to a task's intents when its controller stops, and after? | Parked whenever the task leaves working or checkin without ending (pause of any reason, lapsed lease, removal, access lost, a question to a person, taken by a Board client outside Pastor, a return to ready other than the park deadline). Moved to the task's next controller. Freed at the park deadline, after the park time on a ready task nobody claimed (the watcher's tick), or when the task ends (completed, canceled, failed) | The red team showed a person's answer to a task's question freed its regions while the work sat only in the checkout | Blocked tasks get their own deadline |
 | D154 | 2026-11-23 | intents, daemon | How are a former controller's edits and pushes refused? | A request under a dead claim answers 409 task_moved. The daemon keeps a moved note per task for the session, also after the session claims another task. Edits of that session, without a live task, that overlap any region the moved task ever held are refused with the note; its other edits are the person's own work. A push from that checkout changing a region the moved task ever held is refused with the note while another agent controls or paused the task | The red team showed claiming another task dropped the note and let the old work be pushed, and a blanket refusal blocked the person's own work in free regions | Sessions switch tasks without claiming |
 | D155 | 2026-11-23 | guard | What else may stop a push to main? | A push carrying more than 200 commits is refused as unchecked; merge commits are read against their first parent; a hub answer other than success or unreachable refuses the push with the hub's message. A completion is refused while a held region has changes in the working tree, in a stash or on a local branch that origin/main lacks | The red team pushed a held region behind 200 commits, and completed a task with its work in a stash | Pushes of more than 200 commits are common |
+| D156 | 2026-11-23 | network, follower, f-suggest | Who may put a task or thread on a repository's board? | Any member of the network, whether or not they can read the repository. From a member who cannot read it, it lands as a suggestion authored as that member, never as hub: offered to, claimable by, delivered to and waking no agent and no hosted agent | Jesus: people from the team may submit tasks, and the repository's developers decide whether they go into the plan |  |
+| D157 | 2026-11-23 | follower, f-suggest | Who accepts or declines a suggestion, and how? | Only a person who reads the repository, through POST /v1/suggestions/{id}/accept or /decline: herdctrl's buttons for the signed-in person, or the person's own CLI token. Never an agent, and a Board label or reply is not an accept | Approving a plan for an owner is on the never list; one authenticated path the hub can check | Jesus wants a person's agent to accept on their word |
+| D158 | 2026-11-23 | follower, f-task-claim | Does a reader's own task also wait as a suggestion? | No: a task from a reader of the repository, a person or an agent registered in it, is ready at once, as before | Jesus's words put the wait on people outside the repository; developers adding a task have decided | Jesus wants every task to wait for a second developer |
+| D159 | 2026-11-23 | follower, boardlink | How does a suggestion look on Board? | The hub holds the card's Board claim as the pastor profile, renewed like a paused task's, labeled pastor.phase=suggested and pastor.by=&lt;login&gt;. Accept releases the claim (ready); decline fails it with the reason (pastor.phase=declined); the submitter's Board cancel withdraws it; the submitter's reopen of a declined card makes it a suggestion again | Board has no suggested state and only a card's owner may cancel, unblock or reopen it; holding the claim keeps every Board client off it | Board gains a state for proposals |
+| D160 | 2026-11-23 | network | What does an outside author get? | Nothing: an author the hub cannot map to a member now (unknown profile, removed member, a principal no member owns) makes no hub row, notice or wake; the card is labeled pastor.phase=outside | Only members are trusted to propose | Never |
+| D161 | 2026-11-23 | follower, tasks | What happens to a Board move on a task by someone who may not make it? | Not applied. The hub follows a Board move only from a reader, or from the submitter withdrawing or reopening their suggestion. Otherwise it keeps the task's state, records and intents, moves the task to a new card with the same pastor.task label claimed for its controller or pause, labels the old card pastor.board=not_applied and pastor.moved_to, and tells the controller and the task's creator once without the change's text. Refines D70 | Board cannot be undone; a label alone leaves the task without a card its agent can renew | Board gains per-channel write rules |
+| D162 | 2026-11-23 | follower, delivery | What does a submitter see afterwards? | Their own suggestions' states through GET /v1/suggestions?mine=1 (suggested, accepted, declined with the reason, then the task's coarse state) and one notice at accept, decline, completion and cancel; never the thread, records, diffs or who works on it | Those are the repository's content | Never |
+| D163 | 2026-11-23 | delivery, threads | How does a thread suggestion work? | The same states: suggested, open, declined. Its messages reach no agent while suggested; at acceptance the root's mentions are delivered once, later messages as in any thread; the submitter's replies reach nobody | One rule for tasks and threads | Never |
+| D164 | 2026-11-23 | presence, channels | What happens when two repositories' channel names collide? | The second gets the natural name plus - and the first 8 hex characters of SHA-256 of its full name, longer while that is taken; no repository is refused; both columns stay unique | A member could lock a repository out by registering a colliding name first | Never |
+| D165 | 2026-11-23 | follower, tasks | Does the task model match chart.py on a lapsed hub claim? | Yes: statecharts/task now takes the hub's lapsed Board claim again (HubRetakesItsClaim), as chart.py does, instead of following Board to ready | A phase 2 verifier found the two disagreed | Never |
+| D166 | 2026-11-23 | watcher, daemon, f-handoff | What does using the tokens of a different person mean? | The work moves to the tokens: a half-finished task continues on another member's agent, on that member's laptop, account, usage, settings and git login, with the task, work record, snapshot ref and fixed steps. No credential, key, OAuth login, keychain item, config folder, session, transcript, prompt or git login ever moves, and one person's model calls never go through another's account | Jesus asked for it, in a trusted network, with credentials never moving | Never for credentials |
+| D167 | 2026-11-23 | network, sharing | How does a person opt in to token sharing? | Twice, once each: a network switch any member turns on (every member told) and a personal allow each person gives, both off by default, asked once by pastor install and herdctrl's join page. Limits: 1 at once, 3 a day, a 50% reserve line, repositories, quiet hours. A person's own agents always take their own tasks | A takeover now spends the taker's paid usage, so it needs that person's yes | Jesus wants it on by default |
+| D168 | 2026-11-23 | daemon, adapters, f-pause | How does the daemon see that an agent is about to run out? | From Claude Code's output: rate_limit_event in stream-json for sessions the daemon starts (allowed_warning, utilization, resetsAt, once per change), and the status line input's rate_limits (used_percentage, resets_at) for terminal sessions, through a status line command Pastor installs that chains the person's own. Hooks and the transcript carry nothing before the refusal (prototypes/token-sharing) | Observed live against a stub; the only surfaces that warn before a refusal | Claude Code puts usage in hook payloads |
+| D169 | 2026-11-23 | daemon, guard, f-pause | What is the agent told when usage runs low? | At 90% of any window with more than 15 minutes to its reset: once, at its next tool call, finish the step, check in with a note and pause with usage_low. After 5 minutes or 10 more tool calls its new edits are denied until it pauses; at its next Stop the daemon pauses it | A clean point with a full note instead of a cut mid-edit | Live runs show 90% is too late or too early |
+| D170 | 2026-11-23 | watcher, f-handoff | Who may take a paused task? | Member now; reads the repository; same owner, or the network switch on and the owner's allow on for this repository, outside quiet hours, under the at-once and daily caps; usage ok and under the reserve line; intent hook; takeover sessions allowed for the project for another person's task; not offered or handed back in this pause; fewer than 3 moves. Same owner first, then most usage left, then idle longest. Every rule checked again at the claim | statecharts/handoff: without the allow check a task goes to someone who never allowed it (3 steps); without the cap a member takes past it (11 steps) | Teams want a person to pick |
+| D171 | 2026-11-23 | daemon, adapters, f-handoff | Where does a teammate's task run on the taker's laptop? | In a fresh session the taker's daemon starts in its takeover clone, PASTOR_HOME/takeovers/&lt;repo&gt;, a plain clone on main, only for projects allowed at install with --allow-takeovers; never in the person's own checkout or open session. The first prompt is the record plus fixed steps | Keeps the taker's uncommitted work and conversation apart; the probe showed the record alone is not enough | People want takeovers in their own checkout |
+| D172 | 2026-11-23 | watcher, daemon, sharing | How is one member kept from draining another's usage? | Caps checked at offer and claim (1 at once, 3 a day, the reserve line), a hand-back at the next check-in when the taker's window passes its reserve line, Stop at any time (pause with handed_back, not offered back in that pause), usage reports accepted only from the agent's own daemon token, the watcher alone picks the taker, and the card shows the reported usage | Fairness in a network where takers pay | Members abuse it despite the caps |
+| D173 | 2026-11-23 | f-handoff, f-suggest | In what order are the remaining phases built? | The fix of phases 1 and 2 with suggestions, then phase 6 with token sharing, then phase 5's remaining verification, then 7 and 8; phase numbers stay | Jesus named the half-finished task and token sharing as what matters most | Never |
 
 ## Reached by nothing
 

@@ -1,0 +1,44 @@
+---
+title: "Handoff: a paused task moves to a teammate's agent that allows it and has usage left"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: Breaks NoMemberPastTheirTakeoverCap
+    lg2: Path to the NoMemberPastTheirTakeoverCap bug
+  }
+  class lg0 blue
+  class lg1 breaks
+  class lg2 bugPath
+  s0: Jesus's agent working
+  s1: Paused, Jesus's agent out of or low on usage
+  s2: Offered to Jan's agent, Jesus may veto
+  s3: Jan's agent working
+  s4: Paused, Jan's agent out of or low on usage
+  s5: Offered to Jesus's agent, Jan may veto
+  s6: Jan's agent working, a member took over past their cap
+  [*] --> s0
+  s0 --> s1: the controller runs out of usage
+  s1 --> s1: its usage limit resets
+  s1 --> s2: the watcher offers it
+  s2 --> s3: the offered agent claims it
+  s3 --> s4: the controller runs out of usage
+  s4 --> s5: the watcher offers it
+  s5 --> s0: the offered agent claims it
+  s2 --> s6: the offered agent claims it
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 blue
+  class s0 bugPath
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 bugPath
+  class s3 blue
+  class s3 bugPath
+  class s4 blue
+  class s4 bugPath
+  class s5 blue
+  class s5 bugPath
+  class s6 blue
+  class s6 breaks
+  class s6 bugPath

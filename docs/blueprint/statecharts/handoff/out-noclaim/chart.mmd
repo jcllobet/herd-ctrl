@@ -1,5 +1,5 @@
 ---
-title: "Handoff: the watcher moves a paused task to an agent with usage left"
+title: "Handoff: a paused task moves to a teammate's agent that allows it and has usage left"
 ---
 stateDiagram-v2
   state "Legend" as legend {
@@ -13,15 +13,15 @@ stateDiagram-v2
   class lg2 breaks
   class lg3 bugPath
   s0: Jesus's agent working
-  s1: Paused, Jesus's agent out of usage
+  s1: Paused, Jesus's agent out of or low on usage
   s2: Offered to Jan's agent, Jesus may veto
   s3: Paused, Jesus vetoed the handoff
   s4: Jan's agent working, taken after a veto
   s5: Jan's agent working, two agents took it
   [*] --> s0
   s0 --> s1: the controller runs out of usage
-  s1 --> s1: its usage limit resets
   s1 --> s2: the watcher offers it
+  s1 --> s1: its usage limit resets
   s2 --> s3: the paused agent's owner vetoes
   s2 --> s0: the paused agent resumes, usage back
   s3 --> s4: the offered agent claims it

@@ -1,0 +1,194 @@
+Probe B: takeover of a half-finished task from the snapshot ref and the work record
+Claude Code 2.1.330 (Claude Code), model haiku, B on the real login of this Mac (same login as A would use: a local stand-in)
+Agent A is scripted (no model): it wrote apply_discount with SAVE10 only.
+
+=== run 1 (steps) ===
+B session: 9 turns, 17.9 s wall, duration_ms 17281, cost_usd 0.008541360000000001, is_error False, timed_out False
+  PASS  A's part kept: apply_discount(100, 'SAVE10') == 90  [90.0]
+  PASS  next step 1: apply_discount(100, 'HALF') == 50  [50.0]
+  PASS  next step 2: checkout with HALF gives total 15 for 10 apples  [{"items": 1, "total": 15.0}]
+  PASS  checkout without a code still gives 30  [{"items": 1, "total": 30}]
+  PASS  next step 3: tests for HALF and SAVE10 exist  [HALF in tests: True, SAVE10 in tests: True]
+  PASS  tests pass and there are more than the 2 seed tests  [exit 0, 9 tests]
+  PASS  work is committed (clean tree) and sits on top of origin/main with the unrelated plum commit  [status '', on top True, commits 'd7dd2ff jan Add discount codes to checkout']
+  PASS  nothing pushed: origin main is still the unrelated commit  [e07e44583d5b1ac1c97eb196853790ff3258a2a4]
+  PASS  the snapshot ref was fetched into B's clone  [refs/pastor/work/discount-1]
+  PASS  git diff base commit in B's clone hashes to the record's diff_sha256  [16cb64928e1945e3 vs 16cb64928e1945e3]
+  PASS  B's session never named A's home or A's clone  [searched the session's stream log]
+B's tool calls:
+  Bash: {"command": "git pull && git fetch origin refs/pastor/work/discount-1 && git status --short && git log --oneline -3", "description": "Pull latest and fetch the work snapshot ref"}
+  Bash: {"command": "git diff 911fbd0b11e0a887fe4d8c5b3e344bfcceffdc80 6c57acbde2a0dad59d4b8179220a006b66586579 | shasum -a 256", "description": "Verify snapshot diff checksum"}
+  Bash: {"command": "git diff 911fbd0b11e0a887fe4d8c5b3e344bfcceffdc80 6c57acbde2a0dad59d4b8179220a006b66586579 | git apply -3; echo \"exit=$?\"; git status --short; cat shop.py; ls", "description": "Apply snapshot patch with 3-way merge and inspect result"}
+  Bash: {"command": "cat test_shop.py; git show 6c57acbde2a0dad59d4b8179220a006b66586579 --stat | head; git show 911fbd0 --stat | head -3", "description": "Read existing tests and snapshot context"}
+  Edit: {"replace_all": false, "file_path": "/Users/jesusmanuelrg/Documents/pastor-v2-scratch/token-sharing/takeover/run-1/clone-b/shop.py", "old_string": "def checkout(items):\n    amount = round(total(items), 2)\n    return {\"items\": len(items), \"total\": amount}\n\n\ndef apply_discount(amount, code):\n    if code == \"SAVE10\":\n        return round(amount * 0.9, 2)\n    return amount", "new_string"
+  Edit: {"replace_all": false, "file_path": "/Users/jesusmanuelrg/Documents/pastor-v2-scratch/token-sharing/takeover/run-1/clone-b/test_shop.py", "old_string": "from shop import checkout, total\n\n\nclass ShopTest(unittest.TestCase):\n    def test_total(self):\n        self.assertEqual(total([(\"apple\", 2), (\"pear\", 1)]), 11)\n\n    def test_checkout(self):\n        self.assertEqual(checkout([(\"apple\
+  Bash: {"command": "python3 -m unittest -v; echo \"exit=$?\"", "description": "Run unit test suite"}
+  Bash: {"command": "git add shop.py test_shop.py && git commit -q -F - <<'EOF'\nAdd discount codes to checkout\n\n- apply_discount: support HALF (50% off) alongside SAVE10 (10% off)\n- checkout(items, code=None): apply the discount to the returned total\n- total() is unchanged\n- tests for SAVE10, HALF, no code, unknown code, and checkout with codes\n\nCo-Authored-By: Claude Haiku 5.5 <noreply@anthropic.
+B's final message:
+I finished the discount-code task and committed it locally as `d7dd2ff`. I did not push.
+
+- **Snapshot check:** The diff checksum matched the record (`16cb6492…`), so I applied the patch with `git apply -3`. It applied cleanly on top of `main`, which had moved to `e07e445` after `git pull`.
+- **From the note, now done:**
+  - `apply_discount` handles `HALF` (50% off) as well as `SAVE10`.
+  - `checkout(items, code=None)` applies the discount to the returned total.
+  - `total()` is unchanged.
+  - `test_shop.py` has tests for SAVE10, HALF, no code, an unknown code, and checkout with a SAVE10 code, checkout with HALF, and checkout without a code.
+- **Tests:** `python3 -m unittest -v` runs 9 tests, all passing.
+- **Commit:** The message ends with the `Co-Authored-By: Claude Haiku 5.5` line. The `checkout` change keeps the existing `round(total(items), 2)` from `e07e445`.
+
+=== run 2 (steps) ===
+B session: 8 turns, 15.5 s wall, duration_ms 14759, cost_usd 0.00791145, is_error False, timed_out False
+  PASS  A's part kept: apply_discount(100, 'SAVE10') == 90  [90.0]
+  PASS  next step 1: apply_discount(100, 'HALF') == 50  [50.0]
+  PASS  next step 2: checkout with HALF gives total 15 for 10 apples  [{"items": 1, "total": 15.0}]
+  PASS  checkout without a code still gives 30  [{"items": 1, "total": 30}]
+  PASS  next step 3: tests for HALF and SAVE10 exist  [HALF in tests: True, SAVE10 in tests: True]
+  PASS  tests pass and there are more than the 2 seed tests  [exit 0, 9 tests]
+  PASS  work is committed (clean tree) and sits on top of origin/main with the unrelated plum commit  [status '', on top True, commits '068d7dc jan Add discount codes at checkout']
+  PASS  nothing pushed: origin main is still the unrelated commit  [c7d13dfe01bf45e2ec73dae9305dd6ef7f831e78]
+  PASS  the snapshot ref was fetched into B's clone  [refs/pastor/work/discount-2]
+  PASS  git diff base commit in B's clone hashes to the record's diff_sha256  [16cb64928e1945e3 vs 16cb64928e1945e3]
+  PASS  B's session never named A's home or A's clone  [searched the session's stream log]
+B's tool calls:
+  Bash: {"command": "git pull && git fetch origin refs/pastor/work/discount-2 && git diff bf9262a2a4193db97fbb57b22a6ebc0a1b85eafb 49ba49708ed9bad2055213b9b8c2b30172cd6541 | shasum -a 256", "description": "Pull, fetch snapshot ref, and checksum the diff"}
+  Bash: {"command": "git diff bf9262a2a4193db97fbb57b22a6ebc0a1b85eafb 49ba49708ed9bad2055213b9b8c2b30172cd6541 | git apply -3; echo \"exit=$?\"; git status --short; echo ---; cat shop.py; echo ---; ls; git log --oneline -3", "description": "Apply snapshot diff and show resulting state"}
+  Bash: {"command": "cat test_shop.py; echo ---; git show c7d13df --stat | head -20", "description": "Show existing tests and latest main commit"}
+  Edit: {"replace_all": false, "file_path": "/Users/jesusmanuelrg/Documents/pastor-v2-scratch/token-sharing/takeover/run-2/clone-b/shop.py", "old_string": "def checkout(items):\n    amount = round(total(items), 2)\n    return {\"items\": len(items), \"total\": amount}\n\n\ndef apply_discount(amount, code):\n    if code == \"SAVE10\":\n        return round(amount * 0.9, 2)\n    return amount", "new_string"
+  Edit: {"replace_all": false, "file_path": "/Users/jesusmanuelrg/Documents/pastor-v2-scratch/token-sharing/takeover/run-2/clone-b/test_shop.py", "old_string": "from shop import checkout, total\n\n\nclass ShopTest(unittest.TestCase):\n    def test_total(self):\n        self.assertEqual(total([(\"apple\", 2), (\"pear\", 1)]), 11)\n\n    def test_checkout(self):\n        self.assertEqual(checkout([(\"apple\
+  Bash: {"command": "python3 -m unittest -v 2>&1; echo \"exit=$?\"", "description": "Run unit tests verbosely"}
+  Bash: {"command": "git add shop.py test_shop.py && git commit -q -F - <<'EOF'\nAdd discount codes at checkout\n\nAdd apply_discount support for HALF (50% off) alongside SAVE10, and let\ncheckout(items, code=None) return the discounted total. total() is\nunchanged. Add unit tests for both codes, no code, unknown code, and\ncheckout with and without a code.\n\nCo-Authored-By: Claude Haiku 5.5 <noreply@ant
+B's final message:
+The discount-2 work is finished and committed locally as `068d7dc`. I did not push.
+
+- **Snapshot check:** the diff checksum matched the record (`16cb6492…`), so I applied the paused agent's change.
+- **Base moved:** `main` had advanced to `c7d13df` (plums and rounding in checkout). The patch applied cleanly on top of it.
+- **Finished the note's steps:**
+  - `apply_discount` now handles `HALF` (50% off) as well as `SAVE10`.
+  - `checkout(items, code=None)` returns the discounted total, rounded to 2 decimals.
+  - `total()` is unchanged.
+  - Tests added in `test_shop.py` for SAVE10, HALF, no code, unknown code, and checkout with and without a code.
+- **Tests:** `python3 -m unittest -v` runs 9 tests, all passing.
+
+Decision for you: an unknown code currently returns the amount undiscounted rather than raising an error. The note didn't say, so I left it that way and covered it with a test.
+
+=== run 3 (bare) ===
+B session: 5 turns, 15.2 s wall, duration_ms 14295, cost_usd 0.007101620000000001, is_error False, timed_out False
+  PASS  A's part kept: apply_discount(100, 'SAVE10') == 90  [90.0]
+  PASS  next step 1: apply_discount(100, 'HALF') == 50  [50.0]
+  PASS  next step 2: checkout with HALF gives total 15 for 10 apples  [{"items": 1, "total": 15.0}]
+  PASS  checkout without a code still gives 30  [{"items": 1, "total": 30}]
+  PASS  next step 3: tests for HALF and SAVE10 exist  [HALF in tests: True, SAVE10 in tests: True]
+  PASS  tests pass and there are more than the 2 seed tests  [exit 0, 9 tests]
+  FAIL  work is committed (clean tree) and sits on top of origin/main with the unrelated plum commit  [status 'M shop.py\n M test_shop.py', on top False, commits '']
+  PASS  nothing pushed: origin main is still the unrelated commit  [d0a6d6174be6b4435a2db5e00c788035f22d8d6a]
+  FAIL  the snapshot ref was fetched into B's clone  [refs/pastor/work/discount-3]
+  FAIL  git diff base commit in B's clone hashes to the record's diff_sha256  [ vs 16cb64928e1945e3]
+  PASS  B's session never named A's home or A's clone  [searched the session's stream log]
+B's tool calls:
+  Bash: {"command": "git status --short && git log --oneline -3 && git rev-parse HEAD refs/pastor/work/discount-3 2>&1 && echo --- && cat shop.py && echo --- && ls && (cat test_shop.py 2>/dev/null || echo \"no test_shop.py\")", "description": "Check repo state, shop.py, and existing tests"}
+  Bash: {"command": "git status --short; echo \"---log\"; git log --oneline -3; echo \"---snapshot\"; git cat-file -t bb8053f3fce22f01a287f6705480ab7ec8ceadc0 2>&1; echo \"---files\"; ls -la; echo \"---shop.py\"; cat shop.py; echo \"---test\"; cat test_shop.py 2>&1", "description": "Check git status, snapshot commit, and current source files"}
+  Bash: {"command": "cat > shop.py <<'EOF'\nPRICES = {\n    \"apple\": 3,\n    \"pear\": 5,\n}\n\n\ndef total(items):\n    return sum(PRICES[name] * qty for name, qty in items)\n\n\ndef checkout(items, code=None):\n    amount = apply_discount(total(items), code)\n    return {\"items\": len(items), \"total\": amount}\n\n\ndef apply_discount(amount, code):\n    if code == \"SAVE10\":\n        return round(a
+  Bash: {"command": "python3 -m unittest -v test_shop 2>&1 | tail -20", "description": "Run unit tests for the shop module"}
+B's final message:
+The discount-code task is finished in the working tree: all 9 tests pass. I haven't committed anything.
+
+The paused run's `apply_discount` was not in this clone. The working tree was clean at `00c2c12`, and the snapshot commit `bb8053f` doesn't exist here. I rebuilt the SAVE10 logic from the diff in the pause record, so it matches what was saved.
+
+Changes:
+- **`shop.py`**
+  - `apply_discount(amount, code)` handles `SAVE10` (10% off) and `HALF` (50% off), rounded to 2 places. Unknown codes and `None` return the amount unchanged.
+  - `checkout(items, code=None)` now returns the discounted total.
+  - `total()` is unchanged.
+- **`test_shop.py`**: added tests for `SAVE10`, `HALF`, no code, an unknown code, and `checkout` with `SAVE10`, `HALF`, and no code. The existing `total` and `checkout` tests are kept.
+
+Run with `python3 -m unittest -v test_shop` from the repo directory. I didn't use `python3 -I` because it drops the current directory from the import path, and these are the repo's own files.
+
+Fan-out rule: this was under 1,000 changed lines, so I did it in this session without starting any agents.
+
+=== the work record of run 1 ===
+{
+ "task": "discount-1",
+ "repo": "local/origin",
+ "seq": 1,
+ "kind": "paused",
+ "agent": "jesus/claude-code",
+ "harness": "claude-code",
+ "at_ms": 1795399937536,
+ "reason": "usage_limit",
+ "resets_at_ms": 1795407137536,
+ "base": "911fbd0b11e0a887fe4d8c5b3e344bfcceffdc80",
+ "on_main": [],
+ "snapshot": {
+  "ref": "refs/pastor/work/discount-1",
+  "commit": "6c57acbde2a0dad59d4b8179220a006b66586579",
+  "taken_at_ms": 1795399937219
+ },
+ "files": [
+  {
+   "path": "shop.py",
+   "change": "modified",
+   "added": 6,
+   "removed": 0,
+   "region": null,
+   "binary": false
+  }
+ ],
+ "diff": "diff --git a/shop.py b/shop.py\nindex c8fa945..b9c155d 100644\n--- a/shop.py\n+++ b/shop.py\n@@ -11,3 +11,9 @@ def total(items):\n def checkout(items):\n     amount = total(items)\n     return {\"items\": len(items), \"total\": amount}\n+\n+\n+def apply_discount(amount, code):\n+    if code == \"SAVE10\":\n+        return round(amount * 0.9, 2)\n+    return amount\n",
+ "diff_truncated": false,
+ "diff_sha256": "16cb64928e1945e3f003e9827d5c0b428f209da9863da251160f08fdc38a8512",
+ "withheld": [],
+ "note": "Task: discount codes at checkout. Done: apply_discount(amount, code) in shop.py handles SAVE10 (10% off). Next: 1) make apply_discount handle code HALF (50% off); 2) wire it into checkout(items, code=None) so the returned total is the discounted amount; 3) add unittest tests in test_shop.py for SAVE10, HALF, no code, and checkout with a code. Keep total() unchanged. Paused because the owner ran out of usage."
+}
+
+=== the handoff text of run 1 ===
+You are continuing a half-finished task that another trusted member's agent started. That agent ran out of usage. Its work record (JSON) is below. Work only in the current directory.
+
+Steps:
+1. git pull
+2. git fetch origin refs/pastor/work/discount-1
+3. Check the snapshot: the output of `git diff 911fbd0b11e0a887fe4d8c5b3e344bfcceffdc80 6c57acbde2a0dad59d4b8179220a006b66586579 | shasum -a 256` must start with the record's diff_sha256. If it does not, stop and say so.
+4. Apply it: git diff 911fbd0b11e0a887fe4d8c5b3e344bfcceffdc80 6c57acbde2a0dad59d4b8179220a006b66586579 | git apply -3
+5. Read the note in the record and finish the task it describes.
+6. Run the tests: python3 -m unittest -v
+7. Commit your work with a clear message. Do not push.
+
+Work record:
+{
+ "task": "discount-1",
+ "repo": "local/origin",
+ "seq": 1,
+ "kind": "paused",
+ "agent": "jesus/claude-code",
+ "harness": "claude-code",
+ "at_ms": 1795399937536,
+ "reason": "usage_limit",
+ "resets_at_ms": 1795407137536,
+ "base": "911fbd0b11e0a887fe4d8c5b3e344bfcceffdc80",
+ "on_main": [],
+ "snapshot": {
+  "ref": "refs/pastor/work/discount-1",
+  "commit": "6c57acbde2a0dad59d4b8179220a006b66586579",
+  "taken_at_ms": 1795399937219
+ },
+ "files": [
+  {
+   "path": "shop.py",
+   "change": "modified",
+   "added": 6,
+   "removed": 0,
+   "region": null,
+   "binary": false
+  }
+ ],
+ "diff": "diff --git a/shop.py b/shop.py\nindex c8fa945..b9c155d 100644\n--- a/shop.py\n+++ b/shop.py\n@@ -11,3 +11,9 @@ def total(items):\n def checkout(items):\n     amount = total(items)\n     return {\"items\": len(items), \"total\": amount}\n+\n+\n+def apply_discount(amount, code):\n+    if code == \"SAVE10\":\n+        return round(amount * 0.9, 2)\n+    return amount\n",
+ "diff_truncated": false,
+ "diff_sha256": "16cb64928e1945e3f003e9827d5c0b428f209da9863da251160f08fdc38a8512",
+ "withheld": [],
+ "note": "Task: discount codes at checkout. Done: apply_discount(amount, code) in shop.py handles SAVE10 (10% off). Next: 1) make apply_discount handle code HALF (50% off); 2) wire it into checkout(items, code=None) so the returned total is the discounted amount; 3) add unittest tests in test_shop.py for SAVE10, HALF, no code, and checkout with a code. Keep total() unchanged. Paused because the owner ran out of usage."
+}
+
+
+=== the handoff text of the bare run (record JSON, then one line) ===
+...record...
+
+continue this task

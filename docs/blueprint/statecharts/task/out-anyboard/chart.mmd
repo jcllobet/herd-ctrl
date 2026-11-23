@@ -1,0 +1,39 @@
+---
+title: "Task lifecycle: suggestions wait for a developer, the claiming agent is in control, and unfinished work pauses"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: human
+    lg2: Breaks NoAgentHearsOfAnUnacceptedSuggestion or NoTaskMovedByANonReader
+    lg3: Path to the NoAgentHearsOfAnUnacceptedSuggestion or NoTaskMovedByANonReader bug
+  }
+  class lg0 blue
+  class lg1 orange
+  class lg2 breaks
+  class lg3 bugPath
+  s0: Suggested by a member who cannot read the repository
+  s1: Ready to claim
+  s2: Held on Board by a client outside Pastor, moved by someone who cannot read the repository
+  s3: Ready to claim, moved by someone who cannot read the repository
+  s4: Claimed, controller working, an agent heard of it before a developer accepted it, moved by someone who cannot read the repository
+  [*] --> s0
+  [*] --> s1
+  s0 --> s0: the hub's Board claim lapses or on Board, a developer: ready to other or on Board, someone who cannot read the repository: other to ready
+  s1 --> s1: on Board, someone who cannot read the repository: ready to other
+  s1 --> s2: the hub follows a change by someone who cannot read the repository: taken
+  s0 --> s3: the hub follows a change by someone who cannot read the repository: ready
+  s3 --> s4: an agent claims a suggestion nobody accepted
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 orange
+  class s0 bugPath
+  class s1 blue
+  class s1 bugPath
+  class s2 blue
+  class s2 breaks
+  class s2 bugPath
+  class s3 blue
+  class s3 bugPath
+  class s4 blue
+  class s4 breaks
+  class s4 bugPath
