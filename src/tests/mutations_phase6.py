@@ -15,6 +15,7 @@ RESTART = CASE + "HandoffTest.test_the_watcher_carries_on_a_handoff_from_the_sto
 VETO = CASE + "HandoffTest.test_the_owners_veto_setting_decides_when_the_taker_is_woken"
 BACK = CASE + "HandoffTest.test_a_takeover_handed_back_by_its_taker_or_past_the_reserve_line_is_not_offered_back"
 HOPS = CASE + "HandoffTest.test_a_task_stops_moving_after_three_moves_and_its_owner_is_told_once"
+PROMPT = CASE + "TakeoverTest.test_the_takeover_prompt_applies_only_a_well_formed_snapshot_of_the_newest_saved_record"
 TAKEOVER = (CASE + "TakeoverTest."
             "test_a_handoff_wake_claims_once_and_starts_one_session_in_the_takeover_clone_with_only_the_record")
 LOW = ("tests.test_flow_pause.UsageLowTest."
@@ -128,6 +129,22 @@ cases = [
     ("the owner is not told the task moved", HANDOFF, "        delivery.notify(tx, thread=row[\"id\"], space=row[\"space\"], "
      "to=[offer[\"owner\"]], urgency=\"normal\",", "        delivery.notify(tx, thread=row[\"id\"], space=row[\"space\"], "
      "to=[], urgency=\"normal\",", WALK),
+    ("the daemon's own instruction is fenced as a peer's data", "local/daemon/model.py",
+     "    if message.get(\"local\") and sender == HUB:", "    if False:", LOW),
+    ("the takeover prompt leaves out the task", TAKER, "The task: {title}", "The task:", TAKEOVER),
+    ("a busy takeover agent is offered a second task", HANDOFF,
+     *rule("takeover_busy", "ALL, lambda t, p: not t.takeover or t.holding == 0"), TABLE),
+    ("record fields reach the takeover's shell steps unchecked", TAKER,
+     "    if (HEX.match(str(snap.get(\"commit\"))) and HEX.match(str(record.get(\"base\")))",
+     "    if (snap.get(\"commit\") and record.get(\"base\")", PROMPT),
+    ("late work hides the snapshot from the taker", TAKER,
+     "if r.get(\"kind\") != \"late_work\"), {\"diff_sha256\": \"\"})", "), {\"diff_sha256\": \"\"})", PROMPT),
+    ("a takeover session edits outside its clone", "local/daemon/seams.py",
+     "        late = self.d.work.past_grace(s) or self._outside_clone(s, tool_input)",
+     "        late = self.d.work.past_grace(s)", TAKEOVER),
+    ("two repositories with one name share a clone", TAKER,
+     "    return re.sub(r\"[^A-Za-z0-9._-]+\", \"-\", space).strip(\"-.\") + \"-\" + hashlib.sha256(space.encode()).hexdigest()[:8]",
+     "    return space.rsplit(\"/\", 1)[-1]", TAKEOVER),
 ]
 env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 survived = 0

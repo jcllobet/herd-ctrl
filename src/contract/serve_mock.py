@@ -21,6 +21,11 @@ LAST_MOVES = {(json.loads(line)["data"]["file"], json.loads(line)["data"]["regio
 EVENT_SPACE = json.loads(EVENTS[0])["space"]
 INTENTS = [{k: data[k] for k in INTENT_FIELDS} for data in LAST_MOVES.values() if data["state"] in ("held", "parked")]
 WEEK_MS = 7 * 24 * 60 * 60 * 1000
+HANDOFFS = {h["handoff"]: dict(h) for h in json.loads((Path(__file__).parent / "fixtures" / "handoff@1.json").read_text())["valid"]}
+NETWORK_SETTINGS = {"token_sharing": "off", "changed_by": None, "changed_ms": None}
+SHARING = {"take": "off", "give": "window", "window_s": 120, "repos": "*", "at_once": 1, "daily": 3, "reserve": 0.5,
+           "quiet_hours": None, "sessions": "off"}
+TAKEOVERS = []
 WAKES = {"w_01JDA0MOCK": {"wake": "w_01JDA0MOCK", "agent": "jan/t3#mock", "space": "github.com/jcllobet/pastor-ai",
                           "thread": "t_01JDA0", "reason": "resume", "message": None, "task": "t_01JDA0",
                           "state": "queued", "deliveries": 0, "deadline_ms": 4102444800000}}
@@ -74,6 +79,28 @@ def _wake(path):
     return 409, {"error": "claim_lost", "message": f"wake {wake['wake']} is {wake['state']}", "hint": "Start nothing."}
 
 
+def _handoff(path, body):
+    parts = path.strip("/").split("/")
+    found = HANDOFFS.get(parts[2]) if len(parts) == 4 else None
+    if found is None or parts[3] not in ("claim", "veto", "approve"):
+        return 404, {"error": "not_found", "message": f"no handoff {path}", "hint": "Use h_01JDA0."}
+    if found["state"] != "open":
+        return 409, {"error": "claim_lost", "message": f"handoff {found['handoff']} is {found['state']}",
+                     "hint": "Start nothing."}
+    if parts[3] == "veto":
+        found.update(state="vetoed", ended=body.get("reason") or "vetoed")
+        return 200, found
+    if parts[3] == "approve":
+        found["opens_ms"] = int(time.time() * 1000)
+        return 200, found
+    found.update(state="claimed", ended="claim")
+    TAKEOVERS.append({"task": found["task"], "repo": found["repo"], "from": found["owner"], "agent": found["agent"],
+                      "state": "running", "started_ms": int(time.time() * 1000)})
+    task = {**TASKS.get(found["task"], {"id": found["task"]}), "state": "working", "controller": found["agent"]}
+    return 200, {"task": task, "claim": "tc_mock", "epoch": 1, "lease_until_ms": 4102444800000,
+                 "slice_ends_ms": 4102444800000, "handoff": found["handoff"], "record_seq": found["record_seq"]}
+
+
 def _suggest(body):
     id = "t_mock_" + str(len(SUGGESTIONS) + 1)
     SUGGESTIONS[id] = {"id": id, "repo": body["repo"], "kind": body["kind"], "title": body["title"], "by": "ana",
@@ -115,8 +142,28 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_PUT(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path == "/v1/network/settings":
+            NETWORK_SETTINGS.update(token_sharing=body["token_sharing"], changed_by=body.get("by", "jesus"),
+                                    changed_ms=int(time.time() * 1000))
+            self._json(NETWORK_SETTINGS)
+        elif self.path == "/v1/network/me/handoffs":
+            SHARING.update({k: v for k, v in body.items() if k in SHARING})
+            self._json({"login": body.get("by", "jesus"), **SHARING})
+        else:
+            self.send_error(404)
+
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path.startswith("/v1/handoffs/"):
+            status, payload = _handoff(self.path, body)
+            self._json(payload, status)
+            return
+        if self.path.startswith("/v1/tasks/") and self.path.endswith("/hand-back"):
+            task = {**TASKS.get(self.path.split("/")[3], {"id": self.path.split("/")[3]}), "state": "paused"}
+            self._json({**task, "paused": {"reason": "handed_back"}})
+            return
         if self.path.startswith("/v1/wakes/"):
             status, payload = _wake(self.path)
             self._json(payload, status)
@@ -147,6 +194,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/v1/network":
             self._json(MEMBERS)
+            return
+        if url.path == "/v1/handoffs/next":
+            agent = (parse_qs(url.query).get("agent") or [""])[0]
+            self._json(next(({"handoff": h["handoff"], "task": h["task"], "record_seq": h["record_seq"],
+                              "deadline_ms": h["deadline_ms"]} for h in HANDOFFS.values()
+                             if h["agent"] == agent and h["state"] == "open"), None))
+            return
+        if url.path == "/v1/network/settings":
+            self._json(NETWORK_SETTINGS)
+            return
+        if url.path == "/v1/network/me/handoffs":
+            self._json({"login": "jesus", **SHARING})
+            return
+        if url.path == "/v1/network/me/takeovers":
+            self._json({"takeovers": TAKEOVERS})
             return
         if url.path == "/v1/suggestions":
             query = parse_qs(url.query)

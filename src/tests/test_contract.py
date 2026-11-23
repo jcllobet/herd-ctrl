@@ -76,10 +76,17 @@ class FixtureTest(unittest.TestCase):
             self.assertEqual(json.loads(answer.read())["state"], "declined")
         with urllib.request.urlopen(suggestions + "?repo=github.com/acme/payments") as answer:
             self.assertEqual([s["state"] for s in json.loads(answer.read())["suggestions"]], ["accepted", "declined"])
+        handoff = f"http://127.0.0.1:{server.server_address[1]}/v1/handoffs/h_01JDA0/claim"
+        with urllib.request.urlopen(urllib.request.Request(handoff, data=b"{}", method="POST")) as answer:
+            self.assertEqual(json.loads(answer.read())["task"]["controller"], "jan/claude-code#tk9f2c1e0a")
+        with self.assertRaises(urllib.error.HTTPError) as again:
+            urllib.request.urlopen(urllib.request.Request(handoff, data=b"{}", method="POST"))
+        self.assertEqual(again.exception.code, 409)
+        again.exception.close()
 
     def test_the_mock_feed_matches_the_frozen_event_schema(self):
         lines = (CONTRACT / "mock-events.jsonl").read_text().splitlines()
-        self.assertEqual(len(lines), 64)
+        self.assertEqual(len(lines), 66)
         for line in lines:
             parse("event@1", json.loads(line))
 

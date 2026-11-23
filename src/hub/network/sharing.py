@@ -82,6 +82,9 @@ def _view(login: str, terms: Terms) -> dict:
 def set_terms(tx, login: str, body: dict) -> dict:
     was = terms_of(tx, login)
     repos = body.get("repos", list(was.repos))
+    if isinstance(repos, str) and repos != "*":
+        raise PastorError("invalid_input", f"$.repos: {repos!r} is neither * nor a list",
+                          "Send \"*\" or a list of repositories such as [\"github.com/acme/payments\"].")
     terms = Terms(take=body.get("take", was.take), give=body.get("give", was.give),
                   window_s=body.get("window_s", was.window_s),
                   repos=("*",) if repos == "*" else tuple(sorted({str(r) for r in repos})),

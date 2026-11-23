@@ -50,6 +50,7 @@ class Taker(NamedTuple):
     running: int
     today: int
     terms: sharing.Terms
+    holding: int = 0
 
 
 class Pause(NamedTuple):
@@ -75,6 +76,7 @@ RULES: Tuple[Rule, ...] = (
     ("usage_not_ok", ALL, lambda t, p: t.usage == "ok"),
     ("takeover_sessions_off", ALL, lambda t, p: not t.takeover or t.terms.sessions == "on"),
     ("session_busy", OWN, lambda t, p: t.takeover or t.presence == "idle"),
+    ("takeover_busy", ALL, lambda t, p: not t.takeover or t.holding == 0),
     ("token_sharing_off", OTHERS, lambda t, p: p.sharing_on),
     ("owner_never_gives", OTHERS, lambda t, p: p.give != "never"),
     ("allow_off", OTHERS, lambda t, p: t.terms.take == "on"),
@@ -135,13 +137,16 @@ def _takers(tx, pause: Pause, handoff: Optional[str] = None, agent: Optional[str
                            row["presence_ms"] or 0, usage, utilization, network.member_of(tx, owner),
                            network.can_read(tx, owner, pause.space), offered,
                            handed and network.owner_of(pause.paused_by) == owner, running, today,
-                           sharing.terms_of(tx, owner)))
+                           sharing.terms_of(tx, owner),
+                           tx.execute("SELECT count(*) FROM tasks WHERE controller = ?", (row["id"],)).fetchone()[0]))
     return found
 
 
 def pick(tx, pause: Pause) -> Tuple[Optional[Taker], List[Tuple[Taker, str]]]:
     judged = [(t, refusal(t, pause)) for t in _takers(tx, pause)]
     fit = sorted((t for t, why in judged if why is None), key=lambda t: rank(t, pause))
+    log_event("handoff.pick", task=pause.task, agent=fit[0].agent if fit else None, fit=len(fit),
+              refused=len(judged) - len(fit))
     return (fit[0] if fit else None), [(t, why) for t, why in judged if why]
 
 
@@ -194,6 +199,8 @@ WINDOWS = {"five_hour": "5-hour", "seven_day": "7-day"}
 
 
 def _usage_text(tx, row) -> str:
+    if network.owner_of(row["paused_by"]) != row["owner"]:
+        return ""
     card = registry.card_of(tx, row["paused_by"]) if "/" in row["paused_by"] else {}
     used = tx.execute("SELECT utilization, window, resets_at_ms FROM usage_accounts WHERE owner = ? AND harness = ?",
                       (network.owner_of(row["paused_by"]), card.get("harness") or "none")).fetchone()
@@ -204,9 +211,9 @@ def _usage_text(tx, row) -> str:
 
 
 def _card(tx, task_row, offer, usage: str) -> str:
-    wait = ("at once" if offer["opens_ms"] is not None and offer["opens_ms"] <= offer["created_ms"]
-            else "once its owner says yes" if offer["opens_ms"] is None
-            else f"in {round((offer['opens_ms'] - offer['created_ms']) / 60000, 1):g} minutes")
+    seconds = round(((offer["opens_ms"] or 0) - offer["created_ms"]) / 1000)
+    wait = ("once its owner says yes" if offer["opens_ms"] is None else "at once" if seconds <= 0
+            else f"in {seconds} s" if seconds < 120 else f"in {round(seconds / 60)} minutes")
     veto = "" if offer["give"] == "auto" else (" Allow it to hand it over." if offer["give"] == "ask"
                                                 else " Veto to keep it.")
     line = (f"{offer['paused_by']} paused ({task_row['paused_reason']}{usage}). Task {offer['task']} goes to "
@@ -241,6 +248,7 @@ def _wake(tx, offer, now: int) -> None:
     wakes.queue(tx, agent=offer["agent"], space=offer["space"], thread=offer["task"], reason=wakes.HANDOFF,
                 task=offer["task"], handoff=offer["id"], deadline_ms=offer["deadline_ms"])
     tx.execute("UPDATE handoffs SET woken_ms = ?, updated_ms = ? WHERE id = ?", (now, now, offer["id"]))
+    log_event("handoff.woken", handoff=offer["id"], task=offer["task"], agent=offer["agent"])
 
 
 def _tell_once(tx, row, pause: Pause, kind: str, text: str) -> None:
@@ -319,6 +327,7 @@ def _advance(tx, row, offer, now: int) -> None:
     if why:
         _close_offer(tx, row, offer, "WITHDRAW", why, delivery.HUB)
         return
+    log_event("handoff.window", handoff=offer["id"], task=offer["task"], waited_ms=now - offer["created_ms"])
     _wake(tx, offer, now)
 
 
@@ -369,6 +378,7 @@ def claim(tx, caller, id: str) -> Tuple[Optional[dict], Optional[PastorError]]:
                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                    (id, offer["taker"], caller.agent, row["id"], row["epoch"] + 1, offer["owner"], now))
     _move(tx, offer, "CLAIM", caller.agent)
+    log_event("handoff.claimed", handoff=id, task=row["id"], agent=caller.agent, hops=row["hops"] + 1)
     wakes.end_handoff(tx, id, True)
     held = tasks.hand_to(tx, caller, row)
     if offer["taker"] != offer["owner"]:

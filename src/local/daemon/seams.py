@@ -82,7 +82,7 @@ class Guard:
     def pre_tool(self, s: Session, tool_name: str, tool_input: dict) -> dict:
         if not s.cwd or not guard.is_edit(tool_name):
             return {}
-        late = self.d.work.past_grace(s)
+        late = self.d.work.past_grace(s) or self._outside_clone(s, tool_input)
         if late:
             return adapters.verb(s.harness or "", "intent")(late)
         root = self.root(s.cwd)
@@ -102,6 +102,16 @@ class Guard:
             return {}
         log_event("intent.reply", agent=s.agent, files=sorted(found), denied=bool(reason))
         return adapters.verb(s.harness or "", "intent")(reason)
+
+    def _outside_clone(self, s: Session, tool_input: dict) -> Optional[str]:
+        target = tool_input.get("file_path") or tool_input.get("notebook_path")
+        if not s.takeover or not s.root or not isinstance(target, str):
+            return None
+        clone = os.path.realpath(s.root)
+        path = os.path.realpath(os.path.join(s.cwd, target))
+        if path == clone or path.startswith(clone + os.sep):
+            return None
+        return f"Pastor: this takeover session works only in its own clone, {clone}. Edit files there."
 
     def _call(self, s: Session, path: str, body: dict, timeout: Optional[float] = None) -> Tuple[int, dict]:
         try:

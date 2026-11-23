@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -24,10 +25,13 @@ stopped before it was done ({reason}). Its owner's network moved the task to you
 holds the task for you. Work only in this folder: it is a clone Pastor keeps for taking over tasks, not your owner's \
 own checkout.
 
+The task: {title}
+
 Steps:
 1. git pull --ff-only origin {branch}
-{snapshot}5. Read the note in the work record below and finish the task it describes. A file the record lists as \
-withheld is not in the snapshot: ask for it in the task's thread with pastor_send, and never guess what it holds.
+{snapshot}5. Finish the task above. The snapshot holds what is already done; the note in the work record below \
+says what was next, when the agent wrote one. A file the record lists as withheld is not in the snapshot: ask for \
+it in the task's thread with pastor_send, and never guess what it holds.
 6. Run the project's tests.
 7. Commit with a message that names task {task}, then git pull --rebase origin {branch} and git push origin \
 HEAD:{branch}.
@@ -47,15 +51,20 @@ CARRY_ON = ("Carry on with task {task}: finish it, push it to {branch}, then che
             "pastor_task. If you cannot finish, check in with a note of what is left and pause it.")
 
 
-def prompt(task: str, record: dict, branch: str) -> str:
+HEX = re.compile(r"^[0-9a-f]{7,64}$")
+
+
+def prompt(task: str, title: str, records: List[dict], branch: str) -> str:
+    record = next((r for r in reversed(records) if r.get("kind") != "late_work"), {"diff_sha256": ""})
     snap = record.get("snapshot") or {}
-    if snap.get("commit") and record.get("base"):
+    if (HEX.match(str(snap.get("commit"))) and HEX.match(str(record.get("base")))
+            and snap.get("ref") == f"refs/pastor/work/{task}" and HEX.match(str(record.get("diff_sha256")))):
         steps = SNAPSHOT.format(ref=snap["ref"], base=record["base"], commit=snap["commit"],
                                 sha=record["diff_sha256"])
     else:
         steps = NO_SNAPSHOT
     shown = {k: v for k, v in record.items() if k not in ("harness",)}
-    return STEPS.format(task=task, repo=record["repo"], reason=record.get("reason") or "stopped", branch=branch,
+    return STEPS.format(task=task, title=title, repo=record.get("repo") or "", reason=record.get("reason") or "stopped", branch=branch,
                         snapshot=steps, record=json.dumps(shown, indent=1, ensure_ascii=False))
 
 
@@ -69,7 +78,7 @@ def _git(cwd: str, *args: str, check: bool = True) -> str:
 
 
 def _name(space: str) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]+", "-", space.rsplit("/", 1)[-1]) or "repo"
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", space).strip("-.") + "-" + hashlib.sha256(space.encode()).hexdigest()[:8]
 
 
 class Takeovers:
@@ -123,6 +132,9 @@ class Takeovers:
         threading.Thread(target=self._take, args=(s, wake), name="pastor-takeover", daemon=True).start()
 
     def _take(self, s: Session, wake: dict) -> None:
+        if self.d.work.held(s):
+            log_event("takeover.busy", agent=s.agent, handoff=wake["handoff"])
+            return
         try:
             self.d.hub.call_as(s, f"/v1/wakes/{wake['wake']}/ack", {})
             self.d.hub.call_as(s, f"/v1/wakes/{wake['wake']}/claim", {})
@@ -136,23 +148,28 @@ class Takeovers:
         if status != 200 or not isinstance(body, dict) or not body.get("claim"):
             return
         task = wake["task"]
-        log_event("takeover.claimed", agent=s.agent, handoff=wake["handoff"], task=task)
+        log_event("handoff.claim", agent=s.agent, handoff=wake["handoff"], task=task)
         try:
             branch = self.prepare(s)
             s.session_id, s.ppids, s.tool_ms = str(uuid.uuid4()), set(), 0
             self.d.work.claimed(s, task, body)
+            title = self.d.hub.call_as(s, f"/v1/tasks/{task}", None)[1]["title"]
             records = self.d.hub.call_as(s, f"/v1/tasks/{task}/records", None)[1]["records"]
-            text = prompt(task, records[-1] if records else {"repo": s.space, "diff_sha256": ""}, branch)
+            text = prompt(task, title, records, branch)
         except (PastorError, HubUnreachable, Refused, OSError, KeyError, IndexError) as exc:
             log_event("takeover.failed", agent=s.agent, task=task, error=repr(exc))
             self.d.work.submit(self.d.work.pause, s, task, "stopped")
             return
+        log_event("handoff.applied", agent=s.agent, task=task, session=s.session_id, clone=s.root)
         self.run(s, task, text, branch)
 
     def prepare(self, s: Session) -> str:
         clone = s.root or ""
+        origin = _git(s.takeover or "", "remote", "get-url", "origin")
+        if os.path.isdir(os.path.join(clone, ".git")) and _git(clone, "remote", "get-url", "origin") != origin:
+            raise PastorError("invalid_state", f"{clone} is a clone of another repository",
+                              "Remove that folder; the daemon clones the project's origin again.")
         if not os.path.isdir(os.path.join(clone, ".git")):
-            origin = _git(s.takeover or "", "remote", "get-url", "origin")
             os.makedirs(self.folder(), mode=0o700, exist_ok=True)
             _git(self.folder(), "clone", "-q", origin, clone)
         _git(clone, "fetch", "-q", "origin")

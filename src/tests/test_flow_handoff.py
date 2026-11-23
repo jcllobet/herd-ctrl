@@ -10,6 +10,7 @@ from contract.platform import now_ms
 from hub.db import open_db
 from hub.network import sharing
 from hub.watcher import handoff, watch_tick
+from local.daemon import takeover
 from tests.fake_hub import LocalDaemon
 from tests.task_support import JAN, JESUS, SPACE, HeldCase, TaskHubCase, git, record
 
@@ -52,6 +53,7 @@ class EligibilityTest(unittest.TestCase):
             (taker(today=3), PAUSE, "daily_cap"),
             (taker(utilization=0.5), PAUSE, "reserve_line"),
             (taker(takeover=False), PAUSE, "not_a_takeover_session"),
+            (taker(holding=1), PAUSE, "takeover_busy"),
             (taker(owner="jesus", takeover=False, terms=sharing.DEFAULT), PAUSE._replace(sharing_on=False), None),
         ]
         for one, pause, expected in rows:
@@ -144,7 +146,6 @@ class HandoffTest(HandoffCase):
     def test_a_claim_wins_once_only_while_its_offer_is_open_and_its_taker_still_fits(self):
         self.share(jan={"at_once": 5})
         ends = {
-            "claimed": lambda task, offer: self.ok(f"/v1/handoffs/{offer}/claim", {}, self.tokens[TAKER]),
             "vetoed": lambda task, offer: self.ok(f"/v1/handoffs/{offer}/veto", {}, self.hub.owner_tokens["jesus"]),
             "resumed": lambda task, offer: self.ok(f"/v1/tasks/{task}/resume", {}, self.tokens[JESUS]),
             "expired": lambda task, offer: self.expire(offer),
@@ -152,11 +153,14 @@ class HandoffTest(HandoffCase):
             "taker_low": lambda task, offer: self.ok(f"/v1/agents/{quote(TAKER, safe='')}/usage", {
                 "state": "low", "utilization": 0.95, "window": "five_hour", "resets_at_ms": now_ms() + HOURS_3,
                 "source": "status_line"}, self.tokens[TAKER]),
+            "claimed": lambda task, offer: self.ok(f"/v1/handoffs/{offer}/claim", {}, self.tokens[TAKER]),
         }
         controllers = {}
         for end, act in ends.items():
             with self.subTest(end):
                 self.put("/v1/network/me/handoffs", {"take": "on"}, "jan")
+                self.ok(f"/v1/agents/{quote(TAKER, safe='')}/usage", {"state": "ok", "source": "status_line"},
+                        self.tokens[TAKER])
                 task = self.paused(reason="stopped")["task"]
                 self.tick()
                 offer = self.offer(task)["handoff"]["id"]
@@ -233,13 +237,14 @@ class HandoffTest(HandoffCase):
     def test_a_takeover_handed_back_by_its_taker_or_past_the_reserve_line_is_not_offered_back(self):
         self.share(jan={"at_once": 5})
         self.tokens["jan/claude-code#tk2"] = self.takeover_agent("jan", "jan/claude-code#tk2")
-        stopped, reserve = self.paused(reason="stopped"), self.paused(reason="stopped")
-        self.tick()
         taken = {}
-        for held in (stopped, reserve):
+        for _ in range(2):
+            held = self.paused(reason="stopped")
+            self.tick()
             offer = self.offer(held["task"])["handoff"]
             taken[held["task"]] = (offer["agent"], self.ok(f"/v1/handoffs/{offer['id']}/claim", {},
                                                            self.tokens[offer["agent"]])["claim"])
+        stopped, reserve = ({"task": task} for task in taken)
         status, _ = self.hub.post(f"/v1/tasks/{stopped['task']}/hand-back", {}, self.hub.owner_tokens["jesus"])
         self.assertEqual(status, 403)
         self.ok(f"/v1/tasks/{stopped['task']}/hand-back", {"reason": "my machine"}, self.hub.owner_tokens["jan"])
@@ -249,6 +254,8 @@ class HandoffTest(HandoffCase):
                 {"state": "ok", "utilization": 0.6, "window": "five_hour", "source": "status_line"}, self.tokens[agent])
         checkin = record(reserve["task"], 2, agent=agent, kind="checkin")
         self.ok(f"/v1/tasks/{reserve['task']}/records", {"claim": claim, "record": checkin}, self.tokens[agent])
+        self.ok(f"/v1/agents/{quote(agent, safe='')}/usage", {"state": "ok", "utilization": 0.1, "source": "status_line"},
+                self.tokens[agent])
         self.tick()
         for held, last in ((stopped, ("paused", "handed_back")), (reserve, ("checkin", None))):
             shown = self.offer(held["task"])
@@ -311,7 +318,10 @@ class TakeoverTest(HeldCase):
             self.assertEqual(self.hub.post(path, body, owners[owner], method="PUT")[0], 200)
 
         session = "s-jesus-first"
-        task = self.hold(session)
+        self.hook(session, "session_start")
+        task = self.daemon.local("pastor_task", {"action": "create", "text": "Add the refunds export"},
+                                 self.caller(session))[1]["id"]
+        self.daemon.local("pastor_task", {"action": "claim", "task": task}, self.caller(session))
         self.edit(session, "refunds.py", "def refund(amount):\n    return amount\n")
         status, _ = self.daemon.local("pastor_task", {"action": "pause", "task": task, "text": "refund next"},
                                       self.caller(session))
@@ -328,12 +338,17 @@ class TakeoverTest(HeldCase):
         self.assertEqual(len(started), 1)
         claimed = [e["actor"] for e in self.events(owners["jan"]) if e["type"] == "handoff.claimed"]
         self.assertEqual([actor.split("#")[0] for actor in claimed], ["jan/claude-code"])
-        clone = os.path.join(jan_home, "takeovers", "payments")
+        clone = os.path.join(jan_home, "takeovers", "github.com-acme-payments-5d2d0c30")
         self.assertEqual(os.path.realpath(first["cwd"]), os.path.realpath(clone))
         snapshot = self.records(task)[0]["snapshot"]
-        for step in ("git pull --ff-only origin main", f"git fetch origin {snapshot['ref']}", "shasum -a 256",
+        for step in ("The task: Add the refunds export", "git pull --ff-only origin main", f"git fetch origin {snapshot['ref']}", "shasum -a 256",
                      "git apply -3", "pastor_task(action=\"complete\""):
             self.assertIn(step, first["prompt"])
+        outside = jan.hook("/hook/pre-tool", {"session_id": first["argv"][first["argv"].index("--session-id") + 1],
+                                              "cwd": clone, "hook_event_name": "PreToolUse", "tool_name": "Write",
+                                              "tool_input": {"file_path": os.path.join(jan_checkout, "mine.py"),
+                                                             "content": "x = 1\n"}})
+        self.assertIn("works only in its own clone", json.dumps(outside))
         mine = self.daemon.daemon.state.sessions[f"claude-code:{session}"]
         for private in (self.repo, os.path.join(self.folder, "home"), session, mine.transcript):
             with self.subTest(private=private):
@@ -351,3 +366,14 @@ class TakeoverTest(HeldCase):
             return []
         with open(log) as file:
             return [json.loads(line) for line in file if line.strip()]
+
+    def test_the_takeover_prompt_applies_only_a_well_formed_snapshot_of_the_newest_saved_record(self):
+        good = record("t_1", 1, kind="paused", reason="usage_low",
+                      snapshot={"ref": "refs/pastor/work/t_1", "commit": "c0ffee12", "taken_at_ms": 1})
+        late = record("t_1", 2, kind="late_work")
+        forged = {**good, "base": "HEAD;touch /tmp/pwned;:"}
+        steps = {name: takeover.prompt("t_1", "Add refunds", records, "main").split("The work record")[0]
+                 for name, records in (("late", [good, late]), ("forged", [forged]))}
+        self.assertIn("git fetch origin refs/pastor/work/t_1", steps["late"])
+        self.assertNotIn("touch", steps["forged"])
+        self.assertIn("nothing to apply", steps["forged"])

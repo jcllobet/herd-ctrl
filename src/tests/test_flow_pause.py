@@ -105,6 +105,8 @@ class UsageLowTest(HeldCase):
                           tool_name="Read", tool_input={}) for _ in range(2)]
         said = [json.dumps(reply) for reply in told]
         self.assertEqual([s.count("Your usage is at 92% of the 5-hour window") for s in said], [1, 0])
+        self.assertIn("From your owner's Pastor daemon on this laptop", said[0])
+        self.assertNotIn("PASTOR_DATA", said[0])
         self.assertEqual(self.wait_for(self.account), ("low", 0.92))
 
         def write(name: str) -> str:

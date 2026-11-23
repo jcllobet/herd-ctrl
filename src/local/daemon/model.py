@@ -136,6 +136,9 @@ def presence_step(activity: str, tools: int, event: str) -> Tuple[str, int, List
 
 def frame(message: dict, my_owner: str, repeat: bool = False) -> str:
     mid, sender = message["id"], message.get("from", "unknown")
+    if message.get("local") and sender == HUB:
+        return f"[Pastor] From your owner's Pastor daemon on this laptop, about task {message.get('task')}:\n" \
+               f"{message.get('text', '')}"
     who = ("the Pastor hub, not your owner" if sender == HUB
            else "another agent of your own, not your owner" if sender.split("/", 1)[0] == my_owner
            else "another person's agent, not your owner")
