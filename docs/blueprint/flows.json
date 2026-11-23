@@ -5526,35 +5526,34 @@
    "owner": "intents",
    "names": [
     "intents",
-    "interests"
+    "intent_labels"
    ],
    "rules": [
-    "one live holder per (repository, file, region)",
-    "the holder pulls main when the intent is granted (statecharts/mainline)",
-    "an intent is released only when the holder's commit is on origin/main; when its controller stops it is parked on the task, moved to the next controller, or freed at the park deadline (statecharts/mainline, statecharts/workrecord)",
-    "a read records interest only; it never blocks and never sends a message"
+    "one live holder per (repository, file, region): a region is held or parked by at most one task, and two regions overlap when either is the whole file, they are equal, or one is a symbol inside the other",
+    "an intent belongs to a task and is granted only under that task's live claim; the same task asking again is granted",
+    "the holder pulls main when the intent is granted: an edit waits until the checkout has every commit that released a region of that file (statecharts/mainline)",
+    "an intent is released only when the commit that changed its region is on origin/main and the checkout has no further change in it (statecharts/mainline)",
+    "when the task's controller stops it is parked on the task and moved to the next controller of the task; it is freed when the task goes back on the board (the park deadline) or ends (statecharts/workrecord)",
+    "a read never asks for an intent and is never blocked"
    ],
    "states": {
     "field": "state",
     "initial": "held",
+    "module": "src/hub/intents/chart.py",
     "states": {
      "held": {
       "on": {
-       "COMMITTED": "committed",
-       "CONTROLLER_STOPPED": "parked"
-      }
-     },
-     "committed": {
-      "on": {
        "ON_MAIN": "released",
-       "CONTROLLER_STOPPED": "parked"
+       "CONTROLLER_STOPPED": "parked",
+       "BACK_ON_BOARD": "freed",
+       "TASK_ENDED": "freed"
       }
      },
      "parked": {
       "on": {
-       "RESUMED": "held",
-       "HANDED_OFF": "held",
-       "PARK_DEADLINE": "freed"
+       "NEXT_CONTROLLER": "held",
+       "BACK_ON_BOARD": "freed",
+       "TASK_ENDED": "freed"
       }
      },
      "released": {

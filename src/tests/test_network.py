@@ -239,10 +239,14 @@ class NetworkTest(unittest.TestCase):
         act = {"id": "01LEDGERACT", "from": "jan/a#led", "act": "share_context", "text": SECRET,
                "thread": opened["thread"]["id"], "to": [{"kind": "thread", "id": opened["thread"]["id"]}]}
         self.assertEqual(self.hub.post("/v1/decide", act, jan)[0], 200)
-        touch = {"file": "ledger/SECRET_FILE.py", "symbol": "settle", "kind": "signature", "base_hash": "b0"}
-        self.assertEqual(self.hub.post("/v1/touches", touch, jesus)[0], 200)
+        edits = [{"file": "ledger/SECRET_FILE.py", "regions": ["settle"]}]
+        status, held = self.hub.post("/v1/tasks", {"text": SECRET + " intent"}, jesus)
+        self.assertEqual(status, 200, held)
+        claim = self.hub.post(f"/v1/tasks/{held['id']}/claim", {}, jesus)[1]["claim"]
+        intent = {"task": held["id"], "claim": claim, "edits": edits}
+        self.assertEqual(self.hub.post("/v1/intents/request", intent, jesus)[1]["granted"], True)
         return jan, {"thread": opened["thread"]["id"], "decision": opened["decision"]["id"], "task": task["id"],
-                     "act": act, "touch": touch, "jesus": jesus, "root": opened["thread"]["board_root"]}
+                     "act": act, "intent": intent, "jesus": jesus, "root": opened["thread"]["board_root"]}
 
     def park_in_ledger(self, root):
         follow_step(self.hub.db)
@@ -300,8 +304,12 @@ class NetworkTest(unittest.TestCase):
             ("POST", "/v1/tasks/{id}/resume"): {"agent": (f"{task}/resume", {})},
             ("POST", "/v1/tasks/{id}/ask"): {"agent": (f"{task}/ask", {**claim, "question": "q"})},
             ("POST", "/v1/tasks/{id}/answer"): {"owner": (f"{task}/answer", {"text": "t"})},
-            ("POST", "/v1/touches"): {"agent": ("/v1/touches", work["touch"])},
-            ("POST", "/v1/hold"): {"agent": ("/v1/hold", {})},
+            ("POST", "/v1/intents/request"): {"agent": ("/v1/intents/request", {**work["intent"], "claim": "c"})},
+            ("POST", "/v1/intents/check"): {"agent": ("/v1/intents/check", {"edits": work["intent"]["edits"]})},
+            ("POST", "/v1/intents/release"): {"agent": ("/v1/intents/release", {
+                "task": work["intent"]["task"], "claim": "c", "commit": "9f" * 20,
+                "intents": [{"file": "ledger/SECRET_FILE.py", "region": "settle"}]})},
+            ("GET", "/v1/intents"): {"owner": (f"/v1/intents?repo={OTHER}", None), "agent": ("/v1/intents", None)},
             ("POST", "/v1/webhook"): {"owner": ("/v1/webhook", {"agent": "jan/grok", "url": "https://example.com/w",
                                                                "secret": "s" * 32})},
             ("GET", "/v1/network"): {"agent": ("/v1/network", None)},
@@ -350,10 +358,12 @@ class NetworkTest(unittest.TestCase):
         woken = {**said, "id": "01BETAWAKE", "to": [{"kind": "agent", "id": "jan/a#b"}]}
         self.assertEqual(self.hub.post("/v1/send", woken, beta["jesus"])[0], 200)
         wake = self.hub.get("/v1/wakes/next", beta["jan"])[1]["wake"]
-        touch = {"file": "ledger/settle.py", "symbol": "settle", "kind": "signature", "base_hash": "b0"}
-        self.assertEqual(self.hub.post("/v1/touches", touch, beta["jesus"])[0], 200)
         status, task = self.hub.post("/v1/tasks", {"text": SECRET}, beta["jesus"])
         self.assertEqual(status, 200, task)
+        claim = self.hub.post(f"/v1/tasks/{task['id']}/claim", {}, beta["jesus"])[1]["claim"]
+        edits = [{"file": "ledger/settle.py", "regions": ["settle"]}]
+        self.assertEqual(self.hub.post("/v1/intents/request", {"task": task["id"], "claim": claim, "edits": edits},
+                                       beta["jesus"])[1]["granted"], True)
         jan, mcp = alpha["jan"], Client(self.hub, alpha["jan"])
         fresh = lambda: {"id": new_id(), "from": "jan/a#a", "act": "say", "text": "t"}
         to_thread = lambda i: [{"kind": "thread", "id": i}]
@@ -387,10 +397,10 @@ class NetworkTest(unittest.TestCase):
             "register": self.hub.post("/v1/agents/register", {"agent": "jan/a#b", "owner": "jan", "space": REPO,
                                                               "kind": "local_harness"}, self.hub.owner_tokens["jan"]),
         }
-        unnamed = {"inbox": http("/v1/inbox", {"after_seq": 0}), "hold": http("/v1/hold", {"files": [touch["file"]]}),
-                   "touch": http("/v1/touches", {**touch, "symbol": "other"})}
+        unnamed = {"inbox": http("/v1/inbox", {"after_seq": 0}), "check": http("/v1/intents/check", {"edits": edits}),
+                   "intents": http("/v1/intents", None)}
         own = {key for key, route in self.hub.server.routes.items() if route.scope == network.OWN}
-        nothing_named = {("POST", "/v1/agents/signal"), ("GET", "/mcp"), ("POST", "/v1/hold"), ("POST", "/v1/touches"),
+        nothing_named = {("POST", "/v1/agents/signal"), ("GET", "/mcp"), ("POST", "/v1/intents/check"),
                          ("GET", "/v1/wakes/next"), ("POST", "/v1/agents/{handle}/usage")}
         self.assertEqual(own - {key[:2] for key in named} - nothing_named, set())
         for key, call in named.items():

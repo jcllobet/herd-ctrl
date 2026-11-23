@@ -8,8 +8,9 @@ from hub.db import transaction
 from local.daemon.model import agent_id
 from contract.platform import new_id
 from tests.fake_hub import LocalDaemon
-from tests.support import LiveHub
-from tests.test_integration_guard import CODEX, wait_for
+from tests.support import LiveHub, wait_for
+
+CODEX = "jesus/codex#01a1"
 
 
 class JanSession(unittest.TestCase):

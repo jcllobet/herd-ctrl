@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, O
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from contract import SCHEMAS
-from hub import board, conflicts, decisions, delivery, events, mcp, network, registry, reports, watcher, webhooks
+from hub import board, decisions, delivery, events, intents, mcp, network, registry, reports, watcher, webhooks
 from hub.db import transaction
 from hub.delivery import asks
 from contract.platform import PastorError, log_event
@@ -16,7 +16,7 @@ ROLES = frozenset({"owner", "agent", "hosted", "frontend"})
 MAX_BODY = 1024 * 1024
 STATUS = {
     "invalid_input": 400, "unauthorized": 401, "forbidden": 403, "not_found": 404,
-    "claim_lost": 409, "task_claimed": 409, "record_required": 409, "act_not_allowed": 409, "invalid_state": 409,
+    "claim_lost": 409, "task_moved": 409, "task_claimed": 409, "record_required": 409, "act_not_allowed": 409, "invalid_state": 409,
     "board_refused": 502, "board_unavailable": 503,
     "internal_error": 500, "not_built": 501, "database_error": 503,
 }
@@ -80,7 +80,7 @@ def _route_table(sources: Iterable[Tuple[str, List[dict]]]) -> Dict[Tuple[str, s
 
 def component_routes() -> List[Tuple[str, List[dict]]]:
     return [("hub-api", ROUTES), ("registry", registry.ROUTES), ("delivery", delivery.ROUTES + asks.ROUTES),
-            ("decisions", decisions.ROUTES), ("follower", board.ROUTES), ("conflicts", conflicts.ROUTES),
+            ("decisions", decisions.ROUTES), ("follower", board.ROUTES), ("intents", intents.ROUTES),
             ("webhooks", webhooks.ROUTES), ("remote-mcp", mcp.ROUTES), ("reports", reports.ROUTES),
             ("network", network.ROUTES)]
 
@@ -88,8 +88,8 @@ def component_routes() -> List[Tuple[str, List[dict]]]:
 def component_ticks() -> List[Tuple[str, Callable[[Any], None]]]:
     return [("registry.expire_presence", registry.expire_presence), ("delivery.expire_due", delivery.expire_due),
             ("delivery.forget_text", delivery.forget_text),
-            ("watcher.watch_tick", watcher.watch_tick), ("decisions.tick", decisions.tick),
-            ("conflicts.tick", conflicts.tick), ("webhooks.deliver_wakes", webhooks.deliver_wakes)]
+            ("watcher.watch_tick", watcher.watch_tick), ("intents.sync_labels", intents.sync_labels),
+            ("decisions.tick", decisions.tick), ("webhooks.deliver_wakes", webhooks.deliver_wakes)]
 
 
 class HubServer(ThreadingHTTPServer):

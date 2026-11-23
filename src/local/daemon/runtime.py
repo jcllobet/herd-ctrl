@@ -31,7 +31,7 @@ class Daemon:
         self.owner, self.home, self.linger_s, self.wait_s = owner, home, linger_s, wait_s
         self.state = State(owner, home)
         self.hub = Hub(hub_url, owner_token, self.state, space)
-        self.guard = Guard(self.hub, self.state)
+        self.guard = Guard(self)
         self.negotiator = Negotiator(self.hub, self.state)
         self.work = Work(self)
         self.asked = Asked(self)
@@ -52,7 +52,6 @@ class Daemon:
 
     def start(self) -> None:
         jobs = [("pastor-hub-queue", self.hub.run_queue), ("pastor-stream", lambda: self.hub.stream(self.on_event)),
-                ("pastor-guard", lambda: self.guard.run(self.stop)),
                 ("pastor-negotiator", lambda: self.negotiator.run(self.stop)), ("pastor-flush", self._flush),
                 ("pastor-work", lambda: self.work.run(self.stop)),
                 ("pastor-heartbeat", self._heartbeat)]
@@ -304,7 +303,7 @@ class Daemon:
         with self.state.lock:
             sessions = [{"agent": s.agent, "harness": s.harness, "presence": s.presence, "cwd": s.cwd, "space": s.space,
                          "waiting": s.key in self.state.waiters, "unread": len(self.state.unread_for(s)),
-                         "held": self.guard.held(s)}
+                         "held": [task for task, _ in self.work.held(s)]}
                         for s in self.state.sessions.values() if s.harness]
             inbox = len(self.state.inbox)
         return {"owner": self.owner, "hub": self.hub.url, "hub_connected": self.hub.connected, "sessions": sessions,

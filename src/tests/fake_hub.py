@@ -37,6 +37,7 @@ class FakeHub:
         self.claimed: Dict[str, str] = {}
         self.deadlines: Dict[str, int] = {}
         self.asks: Dict[str, dict] = {}
+        self.intent_denial: Optional[str] = None
         self.generation = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
         self.server.daemon_threads = True
@@ -169,6 +170,10 @@ class FakeHub:
                     return 409, {"error": "claim_lost", "message": f"wake {wake} is already claimed", "hint": None}
                 self.claimed[wake] = agent
             return {"wake": wake, "state": "claimed"}
+        if path == "/v1/intents/request":
+            if self.intent_denial:
+                return {"granted": False, "reason": self.intent_denial, "holder": {"task": "t_held", "agent": "jesus/a"}}
+            return {"granted": True, "landed": {}}
         if path.startswith("/v1/tasks/") and path.endswith("/claim"):
             return {"task": {"id": path.split("/")[3], "state": "working"}, "claim": "clm-secret", "epoch": 1}
         return {"ok": True}

@@ -73,6 +73,21 @@ class ClaudeCodeDriver:
     def send(self, name: str, **changes) -> None:
         self.daemon.hook("/hook/session", {**self.payload(name), **changes})
 
+    def edit(self, old: str, new: str) -> str:
+        path = os.path.join(self.project, "calc.py")
+        if not os.path.exists(path):
+            with open(path, "w") as out:
+                out.write("def total(rows):\n    return sum(rows)\n")
+        body = {**self.payload("session_start"), "hook_event_name": "PreToolUse", "tool_name": "Edit",
+                "tool_input": {"file_path": path, "old_string": old, "new_string": new}}
+        reply = self.daemon.hook("/hook/pre-tool", body)
+        return (reply.get("hookSpecificOutput") or {}).get("permissionDecisionReason", "")
+
+    def claim(self, task: str) -> None:
+        caller = {"session": self.session_id, "harness": "claude-code"}
+        status, body = self.daemon.local("pastor_task", {"action": "claim", "task": task}, caller)
+        assert status == 200, body
+
     def tool(self) -> dict:
         body = {**self.payload("session_start"), "tool_name": "Read", "tool_input": {"file_path": "README.md"}}
         self.daemon.hook("/hook/pre-tool", {**body, "hook_event_name": "PreToolUse"})
@@ -219,9 +234,17 @@ class AdapterConformance(unittest.TestCase):
         self.hub.wait_for(lambda: self.hub.receipts(message=sent["id"], state="delivered", via="resume"))
         self.hub.wait_for(lambda: not self.daemon.daemon._resuming, timeout=10)
 
-    def test_intent(self):
+    def test_intent_asks_before_an_edit_and_denies_with_the_holders_note(self):
         self.built("intent")
-        self.fail(f"{ADAPTER} says intent is built; write its conformance check")
+        self.harness.send("session_start")
+        self.harness.claim("t_conformance")
+        self.assertEqual(self.harness.edit("sum(rows)", "sum(rows) or 0"), "")
+        self.hub.intent_denial = "Pastor: calc.py#total is held by task t_held (jesus/a)."
+        self.assertEqual(self.harness.edit("sum(rows)", "sum(rows) or 0"), self.hub.intent_denial)
+        self.harness.tool()
+        asked = self.hub.called("/v1/intents/request")
+        self.assertEqual([(c["body"]["task"], c["body"]["edits"]) for c in asked],
+                         [("t_conformance", [{"file": "calc.py", "regions": ["total"]}])] * 2)
 
     def test_fork_ask_answers_once_and_never_writes_to_the_asked_session(self):
         self.built("fork_ask")

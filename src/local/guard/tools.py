@@ -60,6 +60,11 @@ def _write(tool_input: dict, read: ReadFile) -> List[FileChange]:
     return [FileChange(path, read(path), _text(tool_input, "content"))]
 
 
+def _notebook(tool_input: dict, read: ReadFile) -> List[FileChange]:
+    path = _text(tool_input, "notebook_path")
+    return [FileChange(path, read(path) or "", None)]
+
+
 def _find(lines: List[str], wanted: List[str], start: int, at_end: bool) -> int:
     if not wanted:
         return len(lines)
@@ -142,5 +147,5 @@ def _patch(tool_input: dict, read: ReadFile) -> List[FileChange]:
 
 
 APPLY: Dict[str, Callable[[dict, ReadFile], List[FileChange]]] = {
-    "Edit": _edit, "MultiEdit": _multi_edit, "Write": _write, "apply_patch": _patch,
+    "Edit": _edit, "MultiEdit": _multi_edit, "Write": _write, "NotebookEdit": _notebook, "apply_patch": _patch,
 }

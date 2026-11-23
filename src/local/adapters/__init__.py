@@ -6,6 +6,7 @@ from typing import Callable, Dict, Iterator, NamedTuple, Optional, Tuple
 VERBS = ("identify", "presence", "intent", "inject", "wake", "resume", "fork_ask", "board_verbs")
 BUILT = "built"
 BOARD = ("spawn", "send", "wait", "stop", "idle")
+DENY = "deny"
 START, PROMPT, STOP, END, LIMITED, TROUBLE = "start", "prompt", "stop", "end", "limited", "trouble"
 MODULES = {"claude-code": "local.adapters.claude_code"}
 
@@ -59,6 +60,13 @@ def fork_prompt(owner: str, asker: str, repo: str, question: str) -> str:
 def identify(payload: dict) -> Identity:
     return Identity(*(value if isinstance(value, str) else "" for value in
                       (payload.get("session_id"), payload.get("cwd"), payload.get("transcript_path"))))
+
+
+def intent(denied: Optional[str]) -> dict:
+    if not denied:
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": DENY,
+                                   "permissionDecisionReason": denied}}
 
 
 def inject(text: str) -> dict:

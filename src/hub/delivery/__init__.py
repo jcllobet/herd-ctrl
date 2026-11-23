@@ -30,11 +30,11 @@ REPOSITORY_EVENTS = frozenset({
     "agent.joined", "agent.left", "agent.presence", "thread.opened", "thread.participant_joined",
     "thread.participant_left", "thread.closed", "message.sent", "receipt.updated", "decision.opened", "decision.act",
     "decision.mode_changed", "decision.escalated", "decision.vetoed", "decision.reopened", "decision.timed_out",
-    "decision.closed", "decision.made", "decision.step_done", "owner.decision", "report.delivered", "coding.touch",
-    "coding.edit_denied", "coding.conflict_opened", "coding.conflict_state", "wake.sent", "wake.failed", "wake.queued",
-    "wake.handed", "wake.claimed", "wake.expired", "task.ready",
-    "task.claimed", "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed",
-    "task.taken", "task.failed", "task.canceled", "record.posted", "ask.updated",
+    "decision.closed", "decision.made", "decision.step_done", "owner.decision", "report.delivered", "wake.sent",
+    "wake.failed", "wake.queued", "wake.handed", "wake.claimed", "wake.expired", "task.ready", "task.claimed",
+    "task.slice_ended", "task.checkin", "task.completed", "task.blocked", "task.paused", "task.resumed", "task.taken",
+    "task.failed", "task.canceled", "record.posted", "ask.updated", "intent.granted", "intent.denied", "intent.released",
+    "intent.parked", "intent.moved", "intent.freed",
 })
 OWN_ASKS = "m.thread IN (SELECT thread FROM asks WHERE asker = ?)"
 

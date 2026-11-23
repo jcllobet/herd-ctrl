@@ -4,7 +4,7 @@ import hmac
 import json
 import os
 import secrets
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 import boardlink
 from contract import BLOCK_SCHEMA, SCHEMAS, check_work_record, diff_sha256, summary
@@ -24,6 +24,7 @@ EVENT_TYPE = {"CLAIM": "task.claimed", "SLICE_END": "task.slice_ended", "CHECKIN
               "BOARD_READY": "task.ready", "BOARD_TAKEN": "task.taken", "BOARD_BLOCKED": "task.blocked",
               "BOARD_COMPLETED": "task.completed", "BOARD_FAILED": "task.failed", "BOARD_CANCELED": "task.canceled"}
 PASTOR_LABELS = ("pastor.task", "pastor.phase", "pastor.paused")
+FOLLOWERS: List[Callable] = []
 RECORD_MOVES = {"checkin": "CHECKIN", "completed": "COMPLETE", "paused": "PAUSE"}
 COLUMNS = ("id, space, board_task, title, state, controller, claim_hash, epoch, lease_until_ms, slice_ends_ms, "
            "board_epoch, board_token, board_until_ms, paused_by, paused_reason, resets_at_ms, park_deadline_ms, "
@@ -62,7 +63,7 @@ def no_task(task: str) -> PastorError:
     return PastorError("not_found", f"no task {task}", "Use a task id from GET /v1/tasks/{id} or task.ready.")
 
 
-def _row(tx, task: str):
+def task_row(tx, task: str):
     row = tx.execute(f"SELECT {COLUMNS} FROM tasks WHERE id = ?", (task,)).fetchone()
     if row is None:
         raise no_task(task)
@@ -70,7 +71,7 @@ def _row(tx, task: str):
 
 
 def show(tx, task: str) -> dict:
-    return view(_row(tx, task))
+    return view(task_row(tx, task))
 
 
 def held_by(tx, caller) -> List[dict]:
@@ -103,6 +104,10 @@ def _labels(tx, row, root: Optional[dict] = None) -> None:
                   unset=None if "pastor.paused" in wanted else ["pastor.paused"])
 
 
+def on_move(follow: Callable) -> None:
+    FOLLOWERS.append(follow)
+
+
 def _move(tx, row, event: str, actor: str, root: Optional[dict] = None, **changes):
     to = chart.next(row["state"], event)
     if to is None:
@@ -118,10 +123,12 @@ def _move(tx, row, event: str, actor: str, root: Optional[dict] = None, **change
                        "AND epoch = ?", (*sets.values(), row["id"], row["state"], row["epoch"])).rowcount
     if moved != 1:
         raise PastorError("invalid_state", f"task {row['id']} changed while {actor} acted on it", "Read it and retry.")
-    after = _row(tx, row["id"])
+    after = task_row(tx, row["id"])
     _labels(tx, after, root)
     append(tx, space=after["space"], type=EVENT_TYPE[event], actor=actor, data=view(after), thread=after["id"])
     log_event(EVENT_TYPE[event], task=after["id"], actor=actor, state=to)
+    for follow in FOLLOWERS:
+        follow(tx, row, after, event)
     return after
 
 
@@ -164,7 +171,7 @@ def index_task(tx, space: str, root: dict, author: Optional[str] = None, id: Opt
     now = now_ms()
     tx.execute("INSERT INTO tasks(id, space, board_task, title, state, created_ms, updated_ms) "
                "VALUES (?, ?, ?, ?, ?, ?, ?)", (thread["id"], space, root["id"], title, chart.INITIAL, now, now))
-    row = _row(tx, thread["id"])
+    row = task_row(tx, thread["id"])
     append(tx, space=space, type="task.ready", actor=author or HUB, data=view(row), thread=row["id"])
     log_event("task.indexed", task=row["id"], board_task=root["id"])
     row = follow_board(tx, row, root, offer=False)
@@ -204,7 +211,7 @@ def _claimed(tx, row, token: str) -> dict:
 
 
 def claim(tx, caller, task: str) -> dict:
-    row = _row(tx, task)
+    row = task_row(tx, task)
     if row["state"] != chart.INITIAL:
         raise PastorError("task_claimed" if row["state"] in chart.RUNNING else "invalid_state",
                           f"task {task} is {row['state']}" + (f", held by {row['controller']}" if row["controller"] else ""),
@@ -225,7 +232,7 @@ def holds(row, agent: str, claim: str) -> bool:
 
 
 def _held(tx, caller, task: str, claim: str):
-    row = _row(tx, task)
+    row = task_row(tx, task)
     if not holds(row, caller.agent, claim):
         raise PastorError("claim_lost", f"{caller.agent} holds no live claim on task {task}, which is {row['state']}",
                           "Stop writing to it; read it with GET /v1/tasks/{id} and claim or resume it if you may.")
@@ -237,7 +244,7 @@ def renew(tx, caller, task: str, claim: str) -> dict:
     tx.execute("UPDATE tasks SET lease_until_ms = ?, updated_ms = ? WHERE id = ?",
                (now_ms() + lease_ms(), now_ms(), task))
     log_event("task.renewed", task=task, agent=caller.agent)
-    return view(_row(tx, task))
+    return view(task_row(tx, task))
 
 
 def snapshot(tx, caller, task: str, claim: str, snap: Optional[dict]) -> dict:
@@ -245,7 +252,7 @@ def snapshot(tx, caller, task: str, claim: str, snap: Optional[dict]) -> dict:
     if snap:
         _keep_snapshot(tx, task, snap)
         log_event("task.snapshot", task=task, agent=caller.agent, commit=snap["commit"])
-    return view(_row(tx, task))
+    return view(task_row(tx, task))
 
 
 def _keep_snapshot(tx, task: str, snap: dict) -> None:
@@ -346,7 +353,7 @@ def post_record(tx, caller, task: str, claim: str, record, result: Optional[str]
 
 
 def late_work(tx, caller, task: str, claim: str, record: dict) -> dict:
-    row = _row(tx, task)
+    row = task_row(tx, task)
     named = _hash(claim)
     held = (row["claim_hash"] is not None and hmac.compare_digest(row["claim_hash"], named)) or tx.execute(
         "SELECT 1 FROM work_records WHERE task = ? AND claim_hash = ? LIMIT 1", (task, named)).fetchone() is not None
@@ -357,7 +364,7 @@ def late_work(tx, caller, task: str, claim: str, record: dict) -> dict:
     record = _check_record(row, caller, record)
     record, posted = _post_record(tx, row, record, caller.agent)
     log_event("record.late_work", task=task, agent=caller.agent, seq=record["seq"])
-    return {"task": view(_row(tx, task)), "record": posted}
+    return {"task": view(task_row(tx, task)), "record": posted}
 
 
 def _apply_record(tx, caller, row, record: dict, result: Optional[str]) -> dict:
@@ -365,7 +372,7 @@ def _apply_record(tx, caller, row, record: dict, result: Optional[str]) -> dict:
     keep_board_claim(tx, row, now_ms())
     record, posted = _post_record(tx, row, record, caller.agent)
     event = RECORD_MOVES[record["kind"]]
-    row = _row(tx, task)
+    row = task_row(tx, task)
     now = now_ms()
     if event == "CHECKIN":
         after = _move(tx, row, event, caller.agent, slice_ends_ms=now + slice_ms(), lease_until_ms=now + lease_ms())
@@ -386,7 +393,7 @@ def _stop(tx, row, event: str, actor: str, reason: str, resets_at_ms: Optional[i
 
 
 def resume(tx, caller, task: str) -> dict:
-    row = _row(tx, task)
+    row = task_row(tx, task)
     if row["state"] not in chart.STOPPED or row["paused_by"] != caller.agent:
         raise PastorError("invalid_state", f"task {task} is {row['state']}"
                           + (f", paused by {row['paused_by']}" if row["paused_by"] else ""),
@@ -411,7 +418,7 @@ def _ask_owner(tx, task: str, space: str, agent: str, question: str) -> None:
 
 
 def answer(tx, caller, task: str, text: str) -> dict:
-    row = _row(tx, task)
+    row = task_row(tx, task)
     if row["state"] != "blocked":
         raise PastorError("invalid_state", f"task {task} is {row['state']}, not waiting for a person",
                           "Answer a task that asked a question.")
@@ -443,7 +450,7 @@ def stop_by_hub(tx, row, event: str, reason: str):
     record = check_work_record(_hub_record(row, reason))
     registry.register_agent(tx, delivery.HUB_CARD, "owner")
     _post_record(tx, row, record, HUB)
-    return _stop(tx, _row(tx, row["id"]), event, HUB, reason)
+    return _stop(tx, task_row(tx, row["id"]), event, HUB, reason)
 
 
 def _access_lost(tx, login: str) -> None:
@@ -482,7 +489,8 @@ def park(tx, row) -> None:
     if owner != HUB and network.member_of(tx, owner):
         delivery.notify(tx, thread=row["id"], space=row["space"], to=[owner], urgency="normal",
                         text=f"Task {row['id']} sat paused past its park deadline and is back on the board as ready. "
-                             "Its work records stay in the thread.")
+                             "The parts of files it held are free for other tasks; its work records stay in the "
+                             "thread.")
 
 
 def keep_board_claim(tx, row, now: int) -> None:
@@ -537,14 +545,14 @@ def follow_board(tx, row, root: dict, offer: bool = True):
     lapsed = task["state"] == "ready" and row["board_token"] is not None
     unknown = task["state"] == "claimed" and not held and row["state"] not in chart.FINAL
     if (lapsed or unknown) and _own_claim(tx, row):
-        return _row(tx, row["id"])
+        return task_row(tx, row["id"])
     event = chart.follow(row["state"], task["state"], held)
     if event is None:
         _labels(tx, row, root)
         return row
     if row["state"] in chart.RUNNING:
         _recover_record(tx, row)
-        row = _row(tx, row["id"])
+        row = task_row(tx, row["id"])
     changes = {"board_epoch": None, "board_token": None, "board_until_ms": None}
     if event == "BOARD_BLOCKED":
         changes["question"] = ((task.get("blocked") or {}).get("reason")

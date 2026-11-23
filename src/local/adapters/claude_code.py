@@ -12,10 +12,10 @@ from typing import Iterator, List, Optional
 
 from contract.platform import log_event, read_regular, reset_at
 from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, Boundary, ForkFailed, Identity, Signal,
-                            Turn, identify, inject, wake)
+                            Turn, identify, inject, intent, wake)
 
 HARNESS = "claude-code"
-VERBS = {"identify": BUILT, "presence": BUILT, "intent": "phase 5", "inject": BUILT, "wake": BUILT, "resume": BUILT,
+VERBS = {"identify": BUILT, "presence": BUILT, "intent": BUILT, "inject": BUILT, "wake": BUILT, "resume": BUILT,
          "fork_ask": BUILT, "board_verbs": BUILT}
 EVENTS = {"SessionStart": START, "UserPromptSubmit": PROMPT, "Stop": STOP, "SessionEnd": END}
 LIMITS = ("rate_limit", "billing_error")
@@ -128,10 +128,6 @@ def _lines(proc: subprocess.Popen, deadline: float) -> Iterator[bytes]:
             yield from lines
         elif proc.poll() is not None:
             break
-
-
-def intent(*_args, **_kwargs):
-    raise NotImplementedError("intent lands in phase 5; the edit guard in local/guard answers PreToolUse until then")
 
 
 def _config_dir() -> str:

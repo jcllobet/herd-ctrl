@@ -1,8 +1,7 @@
 import unittest
 
 from contract.platform import new_id
-from tests.support import LiveHub
-from tests.test_conflicts import logged
+from tests.support import LiveHub, logged
 
 CODEX, CLAUDE = "jesus/codex#01a1", "jan/claude-code#9a1"
 PLAN = {"steps": [{"step": 1, "agent": CODEX, "does": "add reason to refund()", "refs": ["src/payments.py#refund"]},

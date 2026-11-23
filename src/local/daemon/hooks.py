@@ -120,6 +120,11 @@ def session(d, req: Request) -> Reply:
     return Reply({})
 
 
+def pre_push(d, req: Request) -> Reply:
+    return Reply(d.guard.pre_push(req.body.get("root") or "", req.body.get("remote") or "origin",
+                                  [u for u in req.body.get("updates") or [] if isinstance(u, dict)]))
+
+
 HOOKS = {
     ("POST", "/hook/pre-tool"): pre_tool,
     ("POST", "/hook/post-tool"): post_tool,
@@ -127,4 +132,5 @@ HOOKS = {
     ("POST", "/hook/wait"): wait,
     ("POST", "/hook/linger"): linger,
     ("POST", "/hook/session"): session,
+    ("POST", "/hook/pre-push"): pre_push,
 }

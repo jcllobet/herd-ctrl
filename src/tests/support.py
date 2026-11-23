@@ -3,8 +3,9 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import urllib.request
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 from urllib.error import HTTPError
 
@@ -14,6 +15,23 @@ from hub.db import open_db, transaction
 from hub.network import found
 from hub.registry import register_agent
 from tests.fake_board import FakeBoard
+
+
+def wait_for(predicate, timeout: float = 8.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("condition not met within %.1fs" % timeout)
+
+
+def logged(db, *types: str) -> List[dict]:
+    with transaction(db, write=False) as tx:
+        rows = tx.execute("SELECT type, actor, thread, data FROM events ORDER BY id").fetchall()
+    return [{"type": t, "actor": a, "thread": th, "data": json.loads(d)} for t, a, th, d in rows
+            if not types or t in types]
 
 
 def with_board(test, db, board: Optional[FakeBoard] = None) -> FakeBoard:

@@ -14,10 +14,10 @@ CHARTS = [
     ("receipts", "state", "hub.delivery.receipts"),
     ("decisions", "phase", "hub.decisions.engine"),
     ("tasks", "state", "hub.board.chart"),
-    ("conflicts", "state", "hub.conflicts.detector"),
+    ("intents", "state", "hub.intents.chart"),
 ]
-CONFLICT = ("INSERT INTO conflicts(id, space, file, symbol, severity, first_party, second_party, hold_until_ms, "
-            "opened_ms, updated_ms) VALUES (?, 's', 'f.py', 'refund', 'breaking', 'jesus/codex#1', 'jan/claude-code#1', 0, 0, 0)")
+INTENT = ("INSERT INTO intents(id, space, file, region, task, holder, note, state, since_ms, updated_ms) "
+          "VALUES (?, 's', 'f.py', 'refund', 't', 'jesus/codex#1', 'x', 'held', 0, 0)")
 WAKE = "INSERT INTO webhook_posts(agent, thread, next_at_ms, created_ms) VALUES ('jan/claude-code#1', 't', 0, 0)"
 REPORT = "INSERT INTO reports(id, record, owner, kind, task, text, created_ms) VALUES (?, 'r', 'jan', 'plan', 't', 'x', 0)"
 
@@ -36,7 +36,7 @@ def seed(tx):
                "VALUES ('r', 'd', 'parties', 0, '[]', 0)")
     tx.execute("INSERT INTO tasks(id, space, board_task, title, state, created_ms, updated_ms) "
                "VALUES ('t', 's', '7', 'x', 'ready', 0, 0)")
-    tx.execute(CONFLICT, ("c",))
+    tx.execute(INTENT, ("i",))
 
 
 def set_state(table, column, state):
@@ -45,6 +45,8 @@ def set_state(table, column, state):
         return ("UPDATE tasks SET state = ?, controller = ?, paused_by = ?, paused_reason = ?",
                 (state, "jesus/codex#1" if running else None, "jesus/codex#1" if stopped else None,
                  "lease_lapsed" if stopped else None))
+    if table == "intents":
+        return "UPDATE intents SET state = ?, landed_commit = ?", (state, "9f" * 20 if state == "released" else None)
     if table == "decisions":
         return ("UPDATE decisions SET phase = ?, mode = ?",
                 (state, state.split(".")[1] if state.startswith("resolving.") else "peers"))
@@ -134,8 +136,8 @@ class DbTest(unittest.TestCase):
                 "UPDATE tasks SET state = 'paused', paused_by = 'jesus/codex#1', paused_reason = 'bored'", ()),
             "one task per board task": ("INSERT INTO tasks(id, space, board_task, title, state, created_ms, "
                                         "updated_ms) VALUES ('t2', 's', '7', 'x', 'ready', 0, 0)", ()),
-            "one open conflict per symbol": (CONFLICT, ("c2",)),
-            "conflict parties are frozen": ("UPDATE conflicts SET second_party = 'jesus'", ()),
+            "one live holder per region": (INTENT, ("i2",)),
+            "a released intent names its commit": ("UPDATE intents SET state = 'released'", ()),
             "one record per decision": ("INSERT INTO decision_records(id, decision, decided_by, provisional, plan, at_ms) "
                                         "VALUES ('r2', 'd', 'rule', 1, '[]', 0)", ()),
             "a token belongs to one agent": ("UPDATE agents SET token_hash = 'same'", ()),
@@ -149,11 +151,11 @@ class DbTest(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.refused(sql, params)
 
-    def test_a_resolved_conflict_frees_its_symbol(self):
+    def test_a_released_intent_frees_its_region(self):
         self.seeded()
         with transaction(self.db) as tx:
-            tx.execute("UPDATE conflicts SET state = ?", ("resolved",))
-            tx.execute(CONFLICT, ("c2",))
+            tx.execute("UPDATE intents SET state = 'released', landed_commit = ?", ("9f" * 20,))
+            tx.execute(INTENT, ("i2",))
 
     def test_one_pending_wake_per_agent_and_thread_whose_attempts_never_drop(self):
         self.seeded()

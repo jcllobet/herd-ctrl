@@ -106,6 +106,12 @@ def install(argv: List[str]) -> int:
     return targets[argv[0]](argv[1:])
 
 
+def pre_push(argv: List[str]) -> int:
+    from local.guard.push import main as check_push
+
+    return check_push(argv)
+
+
 def codex(argv: List[str]) -> int:
     from local.codex import launch_codex
 
@@ -114,6 +120,7 @@ def codex(argv: List[str]) -> int:
 
 COMMANDS: Dict[str, Callable[[List[str]], int]] = {
     "serve": serve, "daemon": daemon, "send": send, "status": status, "mcp": mcp, "install": install, "codex": codex,
+    "pre-push": pre_push,
 }
 USAGE = f"usage: pastor {{{','.join(COMMANDS)}}} [options]"
 

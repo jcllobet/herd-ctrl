@@ -41,10 +41,6 @@
         "decision.step_done",
         "owner.decision",
         "report.delivered",
-        "coding.touch",
-        "coding.edit_denied",
-        "coding.conflict_opened",
-        "coding.conflict_state",
         "wake.sent",
         "wake.failed",
         "wake.queued",
@@ -67,7 +63,13 @@
         "task.failed",
         "task.canceled",
         "record.posted",
-        "ask.updated"
+        "ask.updated",
+        "intent.granted",
+        "intent.denied",
+        "intent.released",
+        "intent.parked",
+        "intent.moved",
+        "intent.freed"
       ]
     },
     "actor": {

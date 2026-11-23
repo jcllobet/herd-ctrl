@@ -2,9 +2,11 @@ import queue
 import threading
 import time
 from concurrent.futures import Future, TimeoutError as Late
-from typing import Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
+from contract import regions
+from local import guard
 from local.daemon import snapshot
 from local.daemon.hub import HubUnreachable, Refused
 from local.daemon.model import Session
@@ -17,6 +19,7 @@ RESCAN_MS = 5 * 1000
 FIRST_RETRY_MS = 5 * 1000
 TROUBLE_MS = 10 * 60 * 1000
 RETRY_MS = 60 * 1000
+SKEW_S = 5
 STOPPED = ("paused", "offered")
 KINDS = {"checkin": "checkin", "complete": "completed", "pause": "paused"}
 WRITES = {"renew": "renew", "checkin": "records", "complete": "records", "pause": "records"}
@@ -29,6 +32,15 @@ BEFORE = ("Pastor keeps {paths} on this laptop for task {task}: they held your o
           "so none of their changes are shared. Say in your check-in note what you changed in them.")
 RESUMED = ("Your usage is back, and task {task} is yours again with a new claim. Read its records with "
            "pastor_task(action=\"records\", task=\"{task}\") and carry on where you stopped.")
+
+
+def _moved(task: str, agent: str, view: dict) -> Optional[str]:
+    who = view.get("controller") or (view.get("paused") or {}).get("by")
+    if who and who != agent:
+        return f"task {task} moved to {who}"
+    if view.get("state") == "ready":
+        return f"task {task} went back on the board"
+    return None
 
 
 class Work:
@@ -90,7 +102,15 @@ class Work:
             return refused.status, refused.payload
 
     def held(self, s: Session):
-        return [(task, held) for task, held in list(s.claims.items()) if not held.get("paused")]
+        live = [(task, held) for task, held in list(s.claims.items()) if not held.get("paused") and not held.get("moved")]
+        return sorted(live, key=lambda item: -item[1].get("claimed_ms", 0))
+
+    def paused(self, s: Session):
+        stopped = [(task, held) for task, held in list(s.claims.items()) if held.get("paused") and not held.get("moved")]
+        return sorted(stopped, key=lambda item: -item[1].get("claimed_ms", 0))
+
+    def moved(self, s: Session) -> Optional[str]:
+        return next((held["moved"] for held in list(s.claims.values()) if held.get("moved")), None)
 
     def claimed(self, s: Session, task: str, body: dict) -> None:
         self.ask(self._claimed, s, task, body)
@@ -98,6 +118,9 @@ class Work:
     def _claimed(self, s: Session, task: str, body: dict) -> None:
         now = now_ms()
         root = self.d.guard.root(s.cwd) if s.cwd else ""
+        for other, kept in list(s.claims.items()):
+            if kept.get("moved"):
+                self.d.state.keep_claim(s, other, None)
         held = dict(s.claims.get(task) or {})
         if root and "baseline" not in held:
             try:
@@ -106,7 +129,7 @@ class Work:
                 log_event("record.baseline_failed", agent=s.agent, task=task, error=str(exc))
                 root = "" if not snapshot.toplevel(root) else root
         held.update({"claim": body["claim"], "epoch": body.get("epoch", 0), "root": root,
-                     "paused": None, "claimed_ms": now,
+                     "paused": None, "late": False, "claimed_ms": now,
                      "renew_ms": now + max(1, (body.get("lease_until_ms") or now) - now) // 3,
                      "slice_ms": max(1000, (body.get("slice_ends_ms") or now + 900_000) - now),
                      "checked": False, "asked": False, "scan_ms": 0, "retry_ms": 0, "backoff_ms": 0})
@@ -210,9 +233,11 @@ class Work:
     def _write(self, s: Session, task: str, action: str, args: dict,
                shareable: Callable[[Any], Any]) -> Tuple[int, Any]:
         held = s.claims.get(task)
-        if held is None:
-            raise PastorError("claim_lost", f"{s.agent} holds no claim on task {task}",
-                              "Claim it first with pastor_task(action=\"claim\", task=...).")
+        if held is None or held.get("moved"):
+            why = held["moved"] if held else f"{s.agent} holds no claim on task {task}"
+            raise PastorError("claim_lost", why, "Claim it first with pastor_task(action=\"claim\", task=...).")
+        if action == "complete":
+            self.on_main_first(s, task, held)
         body = {"claim": held["claim"]}
         if action != "renew" and "record" in args:
             body["record"] = shareable(args["record"])
@@ -235,7 +260,7 @@ class Work:
 
     def pause(self, s: Session, task: str, reason: str, resets_at_ms: Optional[int] = None) -> None:
         held = s.claims.get(task)
-        if not held or held.get("paused"):
+        if not held or held.get("paused") or held.get("moved"):
             return
         log_event("pause.snapshot", agent=s.agent, task=task)
         try:
@@ -277,7 +302,7 @@ class Work:
         if status == 200 and view["state"] in STOPPED and (view.get("paused") or {}).get("by") == s.agent \
                 and self.d.state.alive(s) and self._resumed(s, task):
             return
-        if status == 200 and held.get("root"):
+        if status == 200 and held.get("root") and not held.get("late"):
             try:
                 record = self.record(s, task, held, "late_work", "Late work: edited after the last snapshot, "
                                                                  "never pushed.")
@@ -287,8 +312,17 @@ class Work:
                               files=[f["path"] for f in record["files"]])
             except (HubUnreachable, PastorError) as exc:
                 log_event("daemon.late_work_failed", agent=s.agent, task=task, error=repr(exc))
-        self.d.state.keep_claim(s, task, None)
-        log_event("daemon.claim_lost", agent=s.agent, task=task, state=view.get("state") if status == 200 else None)
+        why = _moved(task, s.agent, view) if status == 200 else None
+        mine = status == 200 and view["state"] in STOPPED and (view.get("paused") or {}).get("by") == s.agent
+        if why:
+            self.d.state.keep_claim(s, task, {"moved": why, "claim": held["claim"]})
+        elif mine:
+            self.d.state.keep_claim(s, task, {**held, "late": True,
+                                              "paused": view["paused"].get("reason") or "paused"})
+        else:
+            self.d.state.keep_claim(s, task, None)
+        log_event("daemon.claim_lost", agent=s.agent, task=task, state=view.get("state") if status == 200 else None,
+                  moved=why)
 
     def renew(self, s: Session, task: str, held: dict, alive: bool) -> None:
         if alive:
@@ -320,9 +354,73 @@ class Work:
             return
         if held["root"] and self._due(s, held, now):
             self.share(s, task, held)
+        if s.claims.get(task) is held and held["root"]:
+            self.land(s, task, held)
         if s.claims.get(task) is held and alive and s.activity == "busy" and \
                 now - max(s.tool_ms, held["claimed_ms"]) >= 2 * held["slice_ms"]:
             self.pause(s, task, "stalled")
+
+    def _intents(self, s: Session, task: str) -> List[dict]:
+        status, body = self._call(s, f"/v1/intents?task={quote(task, safe='')}", None)
+        if status != 200 or not isinstance(body, dict):
+            raise PastorError("hub_unavailable", f"the hub did not list the intents of task {task} ({status})",
+                              "Try again shortly.")
+        return [i for i in body["intents"] if i["state"] == "held" and i["task"] == task]
+
+    def _unlanded(self, root: str, ref: str, held: List[dict]) -> List[dict]:
+        found: Dict[str, List[str]] = {}
+        out = []
+        for i in held:
+            if i["file"] not in found:
+                found[i["file"]] = guard.pending(root, ref, i["file"])
+            if any(regions.overlaps(p, i["region"]) for p in found[i["file"]]):
+                out.append(i)
+        return out
+
+    def on_main_first(self, s: Session, task: str, held: dict) -> None:
+        ref = guard.main_ref(held["root"]) if held.get("root") else None
+        if not ref:
+            return
+        waiting = self._unlanded(held["root"], ref, self._intents(s, task))
+        if waiting:
+            names = ", ".join(regions.label(i["file"], i["region"]) for i in waiting[:5])
+            raise PastorError("invalid_state", f"{names} of task {task} has changes that are not on origin/main",
+                              "Commit and push them to main first; Pastor releases each region once its change is "
+                              "on origin/main. Then complete the task.")
+
+    def land(self, s: Session, task: str, held: dict) -> None:
+        root = held["root"]
+        ref = guard.main_ref(root)
+        tip = guard.git(root, "rev-parse", ref) if ref else None
+        mark = [tip.strip() if tip else None, s.tool_ms]
+        if not tip or held.get("landed_at") == mark:
+            return
+        try:
+            mine = self._intents(s, task)
+        except (PastorError, HubUnreachable):
+            return
+        waiting = {id(i) for i in self._unlanded(root, ref, mine)}
+        seen: Dict[Tuple[str, str], List[str]] = {}
+        landed: Dict[str, List[dict]] = {}
+        for i in mine:
+            if id(i) in waiting:
+                continue
+            base = self.d.guard.bases.get((task, regions.label(i["file"], i["region"])))
+            span = [f"{base}..{ref}"] if base else [f"--since={i['since_ms'] // 1000 - SKEW_S}", ref]
+            listed = guard.git(root, "rev-list", "--max-count=50", *span, "--", i["file"]) or ""
+            for commit in listed.split():
+                if (commit, i["file"]) not in seen:
+                    seen[(commit, i["file"])] = guard.changed_in(root, commit, i["file"])
+                if any(regions.overlaps(r, i["region"]) for r in seen[(commit, i["file"])]):
+                    landed.setdefault(commit, []).append({"file": i["file"], "region": i["region"]})
+                    break
+        for commit, items in landed.items():
+            status, body = self._call(s, "/v1/intents/release", {"task": task, "claim": held["claim"], "commit": commit,
+                                                                 "intents": items})
+            log_event("intent.released" if status == 200 else "intent.release_refused", agent=s.agent, task=task,
+                      commit=commit, intents=[regions.label(i["file"], i["region"]) for i in items], status=status)
+        held["landed_at"] = mark
+        self.d.state.keep_claim(s, task, held)
 
     def at_stop(self, s: Session) -> None:
         self.submit(self._at_stop, s)
