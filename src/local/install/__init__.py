@@ -275,10 +275,27 @@ def _msg_command(path: str) -> Change:
     return Change(path, read(path), MSG_COMMAND)
 
 
+def _own_status_line(old: dict) -> str:
+    line = old.get("statusLine")
+    if not isinstance(line, dict):
+        user = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
+        try:
+            line = json.loads(read(user) or "{}").get("statusLine")
+        except (ValueError, AttributeError):
+            line = None
+    command = line.get("command") if isinstance(line, dict) else None
+    if not isinstance(command, str):
+        return ""
+    ours = shlex.split(command) if "/local/hooks/statusline.sh" in command else None
+    return (ours[4] if len(ours) > 4 else "") if ours is not None else command
+
+
 def _claude_settings(path: str, url: str) -> Change:
     text = read(path)
     old = json_object(text, path)
-    new = {**old, "hooks": merge_hooks(object_at(old, "hooks", path), claude_hooks(url), path)}
+    new = {**old, "hooks": merge_hooks(object_at(old, "hooks", path), claude_hooks(url), path),
+           "statusLine": {"type": "command",
+                          "command": f"{_command('statusline.sh', url, CLAUDE)} {shlex.quote(_own_status_line(old))}"}}
     approved = new.get("enabledMcpjsonServers", [])
     if isinstance(approved, list) and "pastor" not in approved:
         new["enabledMcpjsonServers"] = [*approved, "pastor"]

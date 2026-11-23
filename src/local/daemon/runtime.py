@@ -246,11 +246,14 @@ class Daemon:
         self.delivered(s, entries, "resume")
         for event in turn.events:
             signal = adapters.verb(harness, "presence")(event)
-            if signal and signal.kind == adapters.LIMITED:
+            if signal and signal.kind in (adapters.LIMITED, adapters.USAGE):
                 self.usage_signal(s, signal)
         log_event("wake.resume_ended", agent=s.agent, pid=turn.pid)
 
     def usage_signal(self, s: Session, signal: adapters.Signal) -> None:
+        if signal.kind == adapters.USAGE:
+            self.work.usage(s, signal)
+            return
         if signal.kind == adapters.TROUBLE:
             log_event("pause.trouble", agent=s.agent, error=signal.detail)
             self.work.trouble(s, signal.detail or "unknown")

@@ -181,7 +181,7 @@ class Takeovers:
             log_event("takeover.session", agent=s.agent, task=task, pid=started.pid, turn=turn)
             for event in started.events:
                 found = adapters.verb(HARNESS, "presence")(event)
-                if found and found.kind in (adapters.LIMITED, adapters.TROUBLE, adapters.LOW):
+                if found and found.kind in (adapters.LIMITED, adapters.TROUBLE, adapters.USAGE):
                     self.d.usage_signal(s, found)
             self.running.pop(task, None)
             entries = self.d.state.due(s, ("interrupt", "normal"))

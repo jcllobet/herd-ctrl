@@ -48,6 +48,7 @@ def pre_tool(d, req: Request) -> Reply:
     main = not req.body.get("agent_id")
     s = _arrive(d, req, "turn" if main else None)
     s.tool_ms = now_ms()
+    s.calls += 1
     reply = d.guard.pre_tool(s, req.body.get("tool_name") or "", req.body.get("tool_input") or {})
     if main and not denied(reply):
         d.signal(s, *d.state.step(s, "tool_pre"))
@@ -122,6 +123,14 @@ def session(d, req: Request) -> Reply:
     return Reply({})
 
 
+def status_line(d, req: Request) -> Reply:
+    s = _arrive(d, req, None)
+    found = adapters.verb(req.harness, "presence")(req.body)
+    if found and found.kind == adapters.USAGE:
+        d.usage_signal(s, found)
+    return Reply({})
+
+
 def pre_push(d, req: Request) -> Reply:
     return Reply(d.guard.pre_push(req.body.get("root") or "", req.body.get("remote") or "origin",
                                   [u for u in req.body.get("updates") or [] if isinstance(u, dict)]))
@@ -135,4 +144,5 @@ HOOKS = {
     ("POST", "/hook/linger"): linger,
     ("POST", "/hook/session"): session,
     ("POST", "/hook/pre-push"): pre_push,
+    ("POST", "/hook/statusline"): status_line,
 }

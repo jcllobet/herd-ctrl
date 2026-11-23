@@ -4,6 +4,7 @@ import sys
 import time
 import unittest
 from unittest import mock
+from urllib.parse import quote
 
 from contract.platform import now_ms
 from hub.db import open_db
@@ -146,6 +147,9 @@ class HandoffTest(HandoffCase):
             "resumed": lambda task, offer: self.ok(f"/v1/tasks/{task}/resume", {}, self.tokens[JESUS]),
             "expired": lambda task, offer: self.expire(offer),
             "allow_off": lambda task, offer: self.put("/v1/network/me/handoffs", {"take": "off"}, "jan"),
+            "taker_low": lambda task, offer: self.ok(f"/v1/agents/{quote(TAKER, safe='')}/usage", {
+                "state": "low", "utilization": 0.95, "window": "five_hour", "resets_at_ms": now_ms() + HOURS_3,
+                "source": "status_line"}, self.tokens[TAKER]),
         }
         controllers = {}
         for end, act in ends.items():
@@ -161,7 +165,8 @@ class HandoffTest(HandoffCase):
                                        "vetoed": (409, "claim_lost", "paused", None),
                                        "resumed": (409, "claim_lost", "working", JESUS),
                                        "expired": (409, "claim_lost", "paused", None),
-                                       "allow_off": (403, "forbidden", "paused", None)})
+                                       "allow_off": (403, "forbidden", "paused", None),
+                                       "taker_low": (403, "forbidden", "paused", None)})
         self.assertEqual(self.hub.post(f"/v1/handoffs/{offer}/claim", {}, self.tokens[JAN])[0], 404)
 
     def expire(self, offer: str) -> None:

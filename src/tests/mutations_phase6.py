@@ -14,7 +14,10 @@ SOON = CASE + "HandoffTest.test_a_usage_pause_that_resets_soon_waits_for_its_own
 RESTART = CASE + "HandoffTest.test_the_watcher_carries_on_a_handoff_from_the_stored_rows_after_a_restart"
 TAKEOVER = (CASE + "TakeoverTest."
             "test_a_handoff_wake_claims_once_and_starts_one_session_in_the_takeover_clone_with_only_the_record")
+LOW = ("tests.test_flow_pause.UsageLowTest."
+       "test_usage_past_the_line_tells_the_agent_once_denies_its_edits_after_the_grace_and_pauses_it_at_stop")
 HANDOFF, TASKS = "hub/watcher/handoff.py", "hub/board/tasks.py"
+WORK, ADAPTER = "local/daemon/work.py", "local/adapters/claude_code.py"
 TAKER = "local/daemon/takeover.py"
 
 
@@ -91,6 +94,22 @@ cases = [
      "            s.takeover, s.space, s.cwd, s.root = project, space, project, project", TAKEOVER),
     ("the takeover prompt leaves out the three-way merge", TAKER, "4. Apply it: git diff {base} {commit} | git apply -3",
      "4. Apply it.", TAKEOVER),
+    ("the status line's percentage is read as a fraction", ADAPTER,
+     "return _used(payload[\"rate_limits\"], \"used_percentage\", \"resets_at\", 100.0, \"status_line\")",
+     "return _used(payload[\"rate_limits\"], \"used_percentage\", \"resets_at\", 1.0, \"status_line\")", LOW),
+    ("a warning names only the top-level window", ADAPTER,
+     "        windows = dict(info.get(\"unifiedWindows\") or {})", "        windows = {}", LOW),
+    ("the agent is told on every reading", WORK, "            if held.get(\"low_ms\"):\n                continue\n", "",
+     LOW),
+    ("usage past the line is not low", WORK, "used.utilization >= _env(\"PASTOR_USAGE_LINE\", 0.9)",
+     "used.utilization > 1", LOW),
+    ("edits are never denied after the grace", WORK, "                return DENIED.format(task=task)",
+     "                return None", LOW),
+    ("a low agent is asked to check in at Stop, not paused", WORK,
+     "            if held.get(\"low_ms\"):\n                self.pause(s, task, \"usage_low\", held.get(\"low_resets\"))\n"
+     "            elif", "            if", LOW),
+    ("the hub reads the taker's account as always ok", HANDOFF,
+     "    if row is None:\n        return \"ok\", None", "    if True:\n        return \"ok\", None", CLAIM),
 ]
 env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 survived = 0

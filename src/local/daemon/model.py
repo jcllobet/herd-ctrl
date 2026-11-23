@@ -56,6 +56,8 @@ class Session:
     limited: bool = False
     announced: bool = True
     takeover: Optional[str] = None
+    calls: int = 0
+    usage_seen: Optional[tuple] = None
 
     def saved(self) -> dict:
         return {"key": self.key, "agent": self.agent, "harness": self.harness, "session_id": self.session_id,

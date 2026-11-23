@@ -82,6 +82,9 @@ class Guard:
     def pre_tool(self, s: Session, tool_name: str, tool_input: dict) -> dict:
         if not s.cwd or not guard.is_edit(tool_name):
             return {}
+        late = self.d.work.past_grace(s)
+        if late:
+            return adapters.verb(s.harness or "", "intent")(late)
         root = self.root(s.cwd)
         try:
             found = guard.edit_regions(tool_name, tool_input, root=root, cwd=s.cwd)

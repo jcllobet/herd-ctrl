@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import threading
@@ -6,6 +7,7 @@ from unittest import mock
 from urllib.parse import quote
 
 from hub.watcher import watch_tick
+from local import adapters
 from tests.task_support import SPACE, HeldCase
 
 
@@ -78,3 +80,45 @@ class LeaseTest(HeldCase):
         watch_tick(self.hub.db)
         self.assertEqual(self.task(task)["paused"]["reason"], "lease_lapsed")
         self.assertEqual(self.records(task)[-1]["snapshot"]["commit"], self.on_origin(task))
+
+
+class UsageLowTest(HeldCase):
+    def test_usage_past_the_line_tells_the_agent_once_denies_its_edits_after_the_grace_and_pauses_it_at_stop(self):
+        resets_s = int(time.time()) + 3 * 3600
+        warning = {"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed_warning", "resetsAt": resets_s + 86400, "rateLimitType": "seven_day", "utilization": 0.2,
+            "surpassedThreshold": 0.8, "unifiedWindows": {
+                "five_hour": {"utilization": 0.92, "resetsAt": resets_s, "status": "allowed_warning"},
+                "seven_day": {"utilization": 0.2, "resetsAt": resets_s + 86400, "status": "allowed"}}}}
+        status_line = {"rate_limits": {"five_hour": {"used_percentage": 92, "resets_at": resets_s},
+                                       "seven_day": {"used_percentage": 20, "resets_at": resets_s + 86400}}}
+        read = [adapters.verb("claude-code", "presence")(payload) for payload in (warning, status_line)]
+        self.assertEqual({(r.kind, r.utilization, r.window, r.resets_at_ms) for r in read},
+                         {(adapters.USAGE, 0.92, "five_hour", resets_s * 1000)})
+
+        session = "s-low"
+        task = self.hold(session)
+        self.edit(session, "refunds.py", "def refund(amount):\n    return amount\n")
+        for _ in range(2):
+            self.hook(session, "session_start", "/hook/statusline", **status_line)
+        told = [self.hook(session, "session_start", "/hook/post-tool", hook_event_name="PostToolUse",
+                          tool_name="Read", tool_input={}) for _ in range(2)]
+        said = [json.dumps(reply) for reply in told]
+        self.assertEqual([s.count("Your usage is at 92% of the 5-hour window") for s in said], [1, 0])
+        self.assertEqual(self.wait_for(self.account), ("low", 0.92))
+
+        def write(name: str) -> str:
+            return json.dumps(self.hook(session, "session_start", "/hook/pre-tool", hook_event_name="PreToolUse",
+                                        tool_name="Write", tool_input={"file_path": os.path.join(self.repo, name),
+                                                                       "content": "x = 1\n"}))
+        with mock.patch.dict(os.environ, {"PASTOR_USAGE_GRACE_TOOLS": "2"}):
+            replies = [write(f"later_{n}.py") for n in range(3)]
+        self.assertEqual(["Usage low: check in and pause task" in reply for reply in replies], [False, False, True])
+        threading.Thread(target=self.hook, args=(session, "stop", "/hook/wait"), daemon=True).start()
+        paused = self.wait_for(lambda: self.task(task)["paused"])
+        self.assertEqual((paused["reason"], paused["resets_at_ms"]), ("usage_low", resets_s * 1000))
+
+    def account(self):
+        with self.hub.db.connect() as db:
+            row = db.execute("SELECT state, utilization FROM usage_accounts WHERE owner = 'jesus'").fetchone()
+        return tuple(row) if row else None

@@ -7,7 +7,7 @@ VERBS = ("identify", "presence", "intent", "inject", "wake", "resume", "fork_ask
 BUILT = "built"
 BOARD = ("spawn", "send", "wait", "stop", "idle")
 DENY = "deny"
-START, PROMPT, STOP, END, LIMITED, TROUBLE, LOW = "start", "prompt", "stop", "end", "limited", "trouble", "low"
+START, PROMPT, STOP, END, LIMITED, TROUBLE, USAGE = "start", "prompt", "stop", "end", "limited", "trouble", "usage"
 MODULES = {"claude-code": "local.adapters.claude_code"}
 
 

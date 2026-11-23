@@ -11,8 +11,8 @@ import time
 from typing import Iterator, List, Optional
 
 from contract.platform import log_event, read_regular, reset_at
-from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, Boundary, ForkFailed, Identity, Signal,
-                            Turn, identify, inject, intent, wake)
+from local.adapters import (BUILT, END, LIMITED, PROMPT, START, STOP, TROUBLE, USAGE, Boundary, ForkFailed, Identity,
+                            Signal, Turn, identify, inject, intent, wake)
 
 HARNESS = "claude-code"
 VERBS = {"identify": BUILT, "presence": BUILT, "intent": BUILT, "inject": BUILT, "wake": BUILT, "resume": BUILT,
@@ -55,10 +55,28 @@ def _last_error(transcript: str) -> dict:
     return {}
 
 
+def _used(windows: dict, fraction: str, reset: str, scale: float, source: str) -> Optional[Signal]:
+    read = [(name, float(w[fraction]) / scale, reset_at(w.get(reset), 1000)) for name, w in windows.items()
+            if isinstance(w, dict) and isinstance(w.get(fraction), (int, float)) and not isinstance(w[fraction], bool)]
+    if not read:
+        return None
+    window, used, resets = max(read, key=lambda item: item[1])
+    return Signal(USAGE, "usage_low", resets, source, utilization=min(1.0, max(0.0, used)), window=window)
+
+
 def presence(payload: dict) -> Optional[Signal]:
     if payload.get("type") == "rate_limit_event":
-        resets = _rejected(payload.get("rate_limit_info") or {})
-        return None if resets is None else Signal(LIMITED, "usage_limit", resets or None, "rate_limit_event")
+        info = payload.get("rate_limit_info") or {}
+        resets = _rejected(info)
+        if resets is not None:
+            return Signal(LIMITED, "usage_limit", resets or None, "rate_limit_event")
+        windows = dict(info.get("unifiedWindows") or {})
+        if info.get("rateLimitType"):
+            windows.setdefault(info["rateLimitType"], {"utilization": info.get("utilization"),
+                                                       "resetsAt": info.get("resetsAt")})
+        return _used(windows, "utilization", "resetsAt", 1.0, "rate_limit_event")
+    if isinstance(payload.get("rate_limits"), dict):
+        return _used(payload["rate_limits"], "used_percentage", "resets_at", 100.0, "status_line")
     event = payload.get("hook_event_name")
     if event in EVENTS:
         return Signal(EVENTS[event])

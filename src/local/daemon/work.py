@@ -1,3 +1,5 @@
+import datetime
+import os
 import queue
 import threading
 import time
@@ -9,6 +11,7 @@ from contract import regions
 from local import guard
 from local.daemon import snapshot
 from local.daemon.hub import HubUnreachable, Refused
+from local.adapters import Signal
 from local.daemon.model import Session
 from contract.platform import PastorError, log_event, now_ms
 
@@ -20,11 +23,18 @@ FIRST_RETRY_MS = 5 * 1000
 TROUBLE_MS = 10 * 60 * 1000
 RETRY_MS = 60 * 1000
 STOPPED = ("paused", "offered")
+WINDOWS = {"five_hour": "5-hour", "seven_day": "7-day"}
 KINDS = {"checkin": "checkin", "complete": "completed", "pause": "paused"}
 WRITES = {"renew": "renew", "checkin": "records", "complete": "records", "pause": "records"}
 CHECK_IN = ("You ended your turn while you hold task {task}, without checking in. Check in now with "
             "pastor_task(action=\"checkin\", task=\"{task}\", text=\"<what you did and what is next>\"), or complete "
             "it. If you stop again without checking in, Pastor pauses the task with your saved work.")
+USAGE_LOW = ("Your usage is at {used}% of the {window} window and resets at {resets}. Finish the step you are on, "
+             "check in on task {task} with pastor_task(action=\"checkin\", task=\"{task}\", text=\"<what is done and "
+             "what is next>\"), then pause it with pastor_task(action=\"pause\", task=\"{task}\"). Start no new edits: "
+             "another agent with usage left carries it on from your note.")
+DENIED = ("Usage low: check in and pause task {task} with pastor_task(action=\"pause\", task=\"{task}\"). Pastor "
+          "denies new edits until then.")
 RETRY = ("Your last turn on task {task} ended on a passing API error ({error}). Carry on where you stopped; "
          "Pastor pauses the task if this lasts 10 minutes.")
 BEFORE = ("Pastor keeps {paths} on this laptop for task {task}: they held your owner's changes from before the claim, "
@@ -44,6 +54,17 @@ def _moved(task: str, agent: str, view: dict) -> Optional[str]:
     if view.get("state") == "ready":
         return f"task {task} went back on the board"
     return None
+
+
+def _env(name: str, default: float) -> float:
+    text = os.environ.get(name, "")
+    return float(text) if text else default
+
+
+def _clock(ms: Optional[int]) -> str:
+    if not ms:
+        return "an unknown time"
+    return datetime.datetime.fromtimestamp(ms / 1000, datetime.timezone.utc).strftime("%H:%M UTC")
 
 
 class Work:
@@ -244,8 +265,10 @@ class Work:
         if action != "renew" and "record" in args:
             body["record"] = shareable(args["record"])
         elif action in KINDS:
+            low = action == "pause" and held.get("low_ms")
             body["record"] = self.record(s, task, held, KINDS[action], args.get("text") or "",
-                                         "stopped" if action == "pause" else None)
+                                         ("usage_low" if low else "stopped") if action == "pause" else None,
+                                         held.get("low_resets") if low else None)
         if action == "complete" and args.get("text"):
             body["result"] = args["text"]
         status, answer = self._call(s, f"/v1/tasks/{task}/{WRITES[action]}", body)
@@ -440,7 +463,9 @@ class Work:
     def _at_stop(self, s: Session) -> None:
         for task, held in self.held(s):
             held["scan_ms"] = 0
-            if held.get("checked"):
+            if held.get("low_ms"):
+                self.pause(s, task, "usage_low", held.get("low_resets"))
+            elif held.get("checked"):
                 held["checked"], held["asked"] = False, False
                 self.d.state.keep_claim(s, task, held)
             elif not held.get("asked"):
@@ -458,6 +483,36 @@ class Work:
     def limited(self, s: Session, reason: str, resets_at_ms: Optional[int]) -> None:
         for task, _ in self.held(s):
             self.submit(self.pause, s, task, reason, resets_at_ms)
+
+    def usage(self, s: Session, used: Signal) -> None:
+        now = now_ms()
+        low = (used.utilization is not None and used.utilization >= _env("PASTOR_USAGE_LINE", 0.9)
+               and used.resets_at_ms is not None and used.resets_at_ms - now > _env("PASTOR_SAME_AGENT_S", 900) * 1000)
+        seen = ("low" if low else "ok", round(used.utilization or 0, 2), used.window)
+        if s.usage_seen != seen:
+            s.usage_seen = seen
+            self.d.hub.later(s, f"/v1/agents/{quote(s.agent, safe='')}/usage",
+                             {"state": seen[0], "utilization": used.utilization, "window": used.window,
+                              "resets_at_ms": used.resets_at_ms if low else None, "source": used.source})
+        if not low:
+            return
+        for task, held in self.held(s):
+            if held.get("low_ms"):
+                continue
+            held.update(low_ms=now, low_calls=s.calls, low_resets=used.resets_at_ms)
+            self.d.state.keep_claim(s, task, held)
+            self.d.state.tell(s, f"ul_{task}_{now}", task, USAGE_LOW.format(
+                used=round(used.utilization * 100), window=WINDOWS.get(used.window or "", used.window or "usage"),
+                resets=_clock(used.resets_at_ms), task=task))
+            log_event("pause.usage_low", agent=s.agent, task=task, utilization=used.utilization, source=used.source)
+
+    def past_grace(self, s: Session) -> Optional[str]:
+        for task, held in self.held(s):
+            low = held.get("low_ms")
+            if low and (now_ms() - low >= _env("PASTOR_USAGE_GRACE_S", 300) * 1000
+                        or s.calls - held.get("low_calls", 0) > _env("PASTOR_USAGE_GRACE_TOOLS", 10)):
+                return DENIED.format(task=task)
+        return None
 
     def trouble(self, s: Session, error: str) -> None:
         now = now_ms()
