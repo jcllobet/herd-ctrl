@@ -81,7 +81,21 @@
         "handoff.closed",
         "handoff.expired",
         "takeover.started",
-        "takeover.ended"
+        "takeover.ended",
+        "intent.overlap",
+        "coord.opened",
+        "coord.joined",
+        "coord.plans",
+        "coord.apart",
+        "coord.shape",
+        "coord.clash",
+        "ladder.owner_call",
+        "ladder.reply",
+        "ladder.debate",
+        "ladder.pareto",
+        "ladder.owners_asked",
+        "ladder.settled",
+        "decision.override"
       ]
     },
     "actor": {

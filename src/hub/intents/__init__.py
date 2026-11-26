@@ -106,7 +106,25 @@ def _deny(tx, caller, task, wanted: Wanted, clashes) -> dict:
            data={"file": file, "region": region, "state": "denied", "task": task["id"], "agent": caller.agent,
                  "note": task["title"], "wanted": [regions.label(f, r) for f, r in wanted], "holder": holder})
     log_event("intent.denied", task=task["id"], holder=held["task"], file=file, region=region)
-    return {"granted": False, "reason": reason, "holder": holder}
+    coord_id = None
+    if held["state"] == "held" and held["holder"] != caller.agent:
+        from hub import conflicts
+        coord = conflicts.open_from_denial(
+            tx,
+            space=task["space"],
+            holder_task=held["task"],
+            holder_agent=held["holder"],
+            requester_task=task["id"],
+            requester_agent=caller.agent,
+            file=file,
+            region=region,
+            note=task["title"],
+        )
+        coord_id = coord["id"]
+    out = {"granted": False, "reason": reason, "holder": holder}
+    if coord_id is not None:
+        out["coordination"] = coord_id
+    return out
 
 
 def landed(tx, space: str, files: Iterable[str]) -> Dict[str, List[str]]:

@@ -28,7 +28,7 @@ EVENT_TYPE = {"CLAIM": "task.claimed", "SLICE_END": "task.slice_ended", "CHECKIN
               "OFFER_EXPIRED": "task.paused", "CLAIM_HANDOFF": "task.claimed"}
 UNPLANNED = (chart.SUGGESTED, "declined", "canceled")
 PASTOR_LABELS = ("pastor.task", "pastor.phase", "pastor.paused", "pastor.by", "pastor.handoff", "pastor.reserved",
-                 "pastor.takeover")
+                 "pastor.takeover", "pastor.decision")
 NOT_APPLIED_LABELS = ("pastor.board", "pastor.moved_to")
 FOLLOWERS: List[Callable] = []
 WATCHERS: List[Callable] = []
@@ -124,6 +124,12 @@ def _labels(tx, row, root: Optional[dict] = None) -> None:
     if row["state"] in chart.STOPPED:
         wanted["pastor.paused"] = row["paused_reason"]
     wanted.update(_handoff_labels(tx, row))
+    coord = tx.execute(
+        "SELECT id FROM coordinations WHERE task = ? AND phase != 'settled' ORDER BY opened_ms DESC, id DESC LIMIT 1",
+        (row["id"],),
+    ).fetchone()
+    if coord is not None:
+        wanted["pastor.decision"] = coord["id"]
     suggested = suggestion_of(tx, row["id"])
     if suggested is not None:
         wanted["pastor.by"] = network.owner_of(suggested["by"])
