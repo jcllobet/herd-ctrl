@@ -38,15 +38,15 @@ class GitHubApp:
         query = urlencode({"client_id": self.client_id, "redirect_uri": redirect_uri, "state": state})
         return "https://github.com/login/oauth/authorize?" + query
 
-    def repositories(self, token):
-        """Return the user and every repository they may use through this App, as {id, name, pushed}.
-
-        pushed is GitHub's ISO 8601 UTC time of the latest push to any branch, or None for an
-        empty repository.
+    def repositories(self, token, since=""):
+        """Return the user and every repository they may use through this App, as {id, name}.
 
         This applies membership()'s rule to all installations at once: the App is installed
         on the repository, and the user can read it as a private repository or collaborates
-        on it as a public one.
+        on it as a public one. since is an ISO 8601 UTC time such as "2026-11-06T00:00:00Z";
+        repositories without a push to any branch at or after it, and empty repositories,
+        are left out. The collaborator check reads the user's repositories newest push first
+        and stops at since, so a recent cutoff keeps sign-in to a few GitHub requests.
         """
         user = github("https://api.github.com/user", token)
         found, public = {}, {}
@@ -57,12 +57,16 @@ class GitHubApp:
             for repository in self.pages(path, "repositories", token):
                 if repository["owner"]["id"] != installation["account"]["id"]:
                     continue
-                (found if repository["private"] else public)[repository["id"]] = (repository["full_name"], repository.get("pushed_at"))
+                if since and (repository.get("pushed_at") or "") < since:
+                    continue
+                (found if repository["private"] else public)[repository["id"]] = repository["full_name"]
         if public:
-            mine = {r["id"] for r in self.pages("/user/repos", None, token)}
-            found.update({rid: name for rid, name in public.items() if rid in mine})
-        return user, [{"id": rid, "name": name, "pushed": pushed}
-                      for rid, (name, pushed) in sorted(found.items(), key=lambda item: item[1][0].lower())]
+            for repository in self.pages("/user/repos?sort=pushed&direction=desc", None, token):
+                if since and (repository.get("pushed_at") or "") < since:
+                    break
+                if repository["id"] in public:
+                    found[repository["id"]] = public[repository["id"]]
+        return user, [{"id": rid, "name": name} for rid, name in sorted(found.items(), key=lambda item: item[1].lower())]
 
     def exchange(self, **fields):
         result = github("https://github.com/login/oauth/access_token", form={
@@ -76,7 +80,7 @@ class GitHubApp:
 
     def pages(self, path, field, token):
         for page in range(1, 10001):
-            response = github(f"https://api.github.com{path}?per_page=100&page={page}", token)
+            response = github(f"https://api.github.com{path}{'&' if '?' in path else '?'}per_page=100&page={page}", token)
             batch = response[field] if field else response
             yield from batch
             if len(batch) < 100:
