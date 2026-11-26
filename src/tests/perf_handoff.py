@@ -32,7 +32,6 @@ request = urllib.request.Request(url + "/hook/pre-tool?harness=" + harness, data
                                           open(key).read().split(":", 1)[0].strip(): open(key).read().split(":", 1)[1].strip()}})
 urllib.request.urlopen(request, timeout=10).read()
 open(path, "w").write("taken = 1\\n")
-time.sleep(900)
 """
 
 
@@ -48,10 +47,13 @@ class Synthetic:
         self.label, self.session_id = f"perf-{n}", f"perf-session-{n}-{int(time.time())}"
         self.stack = stack
 
-    def hook(self, route: str, event: str, **extra) -> tuple:
+    def hook(self, route: str, event: str, **extra) -> Optional[tuple]:
         body = {"session_id": self.session_id, "cwd": self.stack.jesus.clone, "transcript_path": "",
                 "hook_event_name": event, **extra}
-        return self.stack.jesus.hook(route, body)
+        try:
+            return self.stack.jesus.hook(route, body)
+        except ValueError:
+            return None
 
     def hold(self) -> str:
         self.hook("/hook/session", "SessionStart")
@@ -75,18 +77,22 @@ def first_edit_ms(stack: Stack, task: str, timeout: float) -> Optional[int]:
     return found[0]["at_ms"] if found else None
 
 
-def signal_to_offer(stack: Stack, samples: int) -> List[float]:
-    took = []
+def simulated(stack: Stack, samples: int) -> tuple:
+    to_offer, to_edit = [], []
     for n in range(samples):
         agent = Synthetic(stack, n)
         task = agent.hold()
         began = int(time.time() * 1000)
         status_line(stack, agent, 99)
         threading.Thread(target=agent.hook, args=("/hook/wait", "Stop"), daemon=True).start()
-        at = offered_ms(stack, task, 90)
-        if at:
-            took.append((at - began) / 1000)
-    return took
+        offered = offered_ms(stack, task, 90)
+        edited = first_edit_ms(stack, task, 60) if offered else None
+        if offered:
+            to_offer.append((offered - began) / 1000)
+        if offered and edited:
+            to_edit.append((edited - offered) / 1000)
+        wait_until(lambda: (stack.task(task).get("paused") or {}).get("by", "").startswith("jan/"), 60)
+    return to_offer, to_edit
 
 
 def offer_to_first_edit(stack: Stack, tasks: List[str], timeout: float) -> List[float]:
@@ -108,16 +114,16 @@ def run(stack: Stack, args) -> dict:
     os.chmod(fake, 0o755)
     stack.jesus.start(PASTOR_SAME_AGENT_S="10", PASTOR_USAGE_LINE="0.99")
     stack.jan.start(PASTOR_CLAUDE_BIN=fake, PASTOR_USAGE_LINE="0.99")
-    stack.put("/v1/network/settings", {"token_sharing": "on"}, "jesus")
-    stack.put("/v1/network/me/handoffs", {"give": "auto"}, "jesus")
-    stack.put("/v1/network/me/handoffs", {"take": "on", "sessions": "on", "daily": 100, "at_once": 100,
-                                          "reserve": 1.0}, "jan")
+    answers = [stack.put("/v1/network/settings", {"token_sharing": "on"}, "jesus"),
+               stack.put("/v1/network/me/handoffs", {"give": "auto"}, "jesus"),
+               stack.put("/v1/network/me/handoffs", {"take": "on", "sessions": "on", "daily": 100, "at_once": 20,
+                                                     "reserve": 1.0}, "jan")]
+    if any(status != 200 for status, _ in answers):
+        raise SystemExit(f"FAIL setup: the sharing settings were refused: {answers}")
     results = {}
-    signal = signal_to_offer(stack, args.samples)
-    results["usage signal to offer (simulated agents, status line then Stop)"] = signal
-    simulated = [e["thread"] for e in stack.of_type("handoff.offered")]
-    results["offer to the successor's first edit (simulated takeover sessions)"] = offer_to_first_edit(
-        stack, simulated, 60)
+    to_offer, to_edit = simulated(stack, args.samples)
+    results["usage signal to offer (simulated agents, status line then Stop)"] = to_offer
+    results["offer to the successor's first edit (simulated takeover sessions)"] = to_edit
     stack.jan.stop()
     stack.jan.start(PASTOR_USAGE_LINE="0.99", PASTOR_TAKEOVER_MODEL="haiku",
                     PASTOR_TAKEOVER_SETTING_SOURCES="project,local")
@@ -129,6 +135,7 @@ def run(stack: Stack, args) -> dict:
         threading.Thread(target=agent.hook, args=("/hook/wait", "Stop"), daemon=True).start()
         real.append(task)
         offer_to_first_edit(stack, [task], 300)
+        wait_until(lambda: stack.task(task)["state"] in ("completed", "paused", "ready"), 300, 2)
     results["offer to the successor's first edit (real Claude Code takeovers)"] = offer_to_first_edit(stack, real, 5)
     lapse = Synthetic(stack, 200)
     task = lapse.hold()

@@ -145,6 +145,9 @@ cases = [
     ("two repositories with one name share a clone", TAKER,
      "    return re.sub(r\"[^A-Za-z0-9._-]+\", \"-\", space).strip(\"-.\") + \"-\" + hashlib.sha256(space.encode()).hexdigest()[:8]",
      "    return space.rsplit(\"/\", 1)[-1]", TAKEOVER),
+    ("a turn with no reading clears a low account", "hub/registry/__init__.py",
+     " WHERE NOT (excluded.state = 'ok' AND \"\n               \"excluded.utilization IS NULL AND usage_accounts.state = 'low')\"",
+     "\"", LOW),
 ]
 env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 survived = 0

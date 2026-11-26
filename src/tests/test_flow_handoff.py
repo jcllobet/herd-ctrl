@@ -159,7 +159,7 @@ class HandoffTest(HandoffCase):
         for end, act in ends.items():
             with self.subTest(end):
                 self.put("/v1/network/me/handoffs", {"take": "on"}, "jan")
-                self.ok(f"/v1/agents/{quote(TAKER, safe='')}/usage", {"state": "ok", "source": "status_line"},
+                self.ok(f"/v1/agents/{quote(TAKER, safe='')}/usage", {"state": "ok", "utilization": 0.1, "source": "status_line"},
                         self.tokens[TAKER])
                 task = self.paused(reason="stopped")["task"]
                 self.tick()

@@ -6,6 +6,8 @@ import time
 from unittest import mock
 from urllib.parse import quote
 
+from hub.db import transaction
+from hub.registry import set_usage
 from hub.watcher import watch_tick
 from local import adapters
 from tests.task_support import SPACE, HeldCase
@@ -108,6 +110,9 @@ class UsageLowTest(HeldCase):
         self.assertIn("From your owner's Pastor daemon on this laptop", said[0])
         self.assertNotIn("PASTOR_DATA", said[0])
         self.assertEqual(self.wait_for(self.account), ("low", 0.92))
+        with transaction(self.hub.db) as tx:
+            set_usage(tx, self.daemon.daemon.state.sessions[f"claude-code:{session}"].agent, "ok", None, "turn_ok")
+        self.assertEqual(self.account(), ("low", 0.92))
 
         def write(name: str) -> str:
             return json.dumps(self.hook(session, "session_start", "/hook/pre-tool", hook_event_name="PreToolUse",

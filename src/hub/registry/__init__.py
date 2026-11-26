@@ -235,7 +235,8 @@ def set_usage(tx, agent: str, state: str, resets_at_ms: Optional[int], source: s
     tx.execute("INSERT INTO usage_accounts(owner, harness, state, utilization, window, resets_at_ms, source, at_ms) "
                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, harness) DO UPDATE SET state = excluded.state, "
                "utilization = excluded.utilization, window = excluded.window, resets_at_ms = excluded.resets_at_ms, "
-               "source = excluded.source, at_ms = excluded.at_ms",
+               "source = excluded.source, at_ms = excluded.at_ms WHERE NOT (excluded.state = 'ok' AND "
+               "excluded.utilization IS NULL AND usage_accounts.state = 'low')",
                (card["owner"], card.get("harness") or "none", state, utilization, window, resets, source, now_ms()))
     log_event("presence.usage", agent=agent, usage=state, utilization=utilization, resets_at_ms=resets, source=source)
     return {"agent": agent, "state": shown(row["presence"], usage), "usage": state, "utilization": utilization,

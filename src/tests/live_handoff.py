@@ -24,7 +24,7 @@ from tests.live_wake import Laptop, Session
 
 MAIN = os.path.join(SRC, "pastor.py")
 SPACE = "local/origin"
-WINDOW_S = 5
+WINDOW_S = 30
 LINE, USED = "0.99", 99
 FIXTURES = os.path.join(SRC, "tests", "fixtures", "claude_code.json")
 HUB_ENV = {"PASTOR_TASK_LEASE_S": "120", "PASTOR_HANDOFF_OFFER_S": "120", "PASTOR_SAME_AGENT_S": "10",
@@ -229,7 +229,8 @@ def story(stack: Stack, steps: Steps) -> Optional[str]:
     steps.check("(i) Jesus's old session's next edit and push are refused with the note",
                 "deny" in reason and "jan/claude-code#" in reason and push.returncode != 0
                 and "(jan/claude-code#" in push.stderr,
-                f"edit: {json.loads(reason)['hookSpecificOutput']['permissionDecisionReason'][:110]}; push: "
+                f"edit: {(json.loads(reason).get('hookSpecificOutput') or {}).get('permissionDecisionReason', reason)[:110]}; "
+                f"push: "
                 f"{next((l for l in push.stderr.splitlines() if 'refused' in l), push.stderr)[:200]}")
     claimed = wait_until(lambda: stack.of_type("handoff.claimed", task), 30)
     waited = (claimed[0]["at_ms"] - stack.of_type("handoff.offered", task)[0]["at_ms"]) / 1000 if claimed else None
@@ -283,7 +284,9 @@ def proactive(stack: Stack, steps: Steps) -> None:
     held = wait_until(lambda: jesus.session_id and stack.task(task).get("controller"), 120)
     wait_until(lambda: os.path.exists(os.path.join(stack.jesus.clone, "shout.py")), 120)
     told = [status_line(stack, jesus, USED) for _ in range(2)]
-    paused = wait_until(lambda: stack.task(task).get("paused"), 240, 2) or {}
+    wait_until(lambda: stack.task(task).get("paused"), 240, 2)
+    paused = next((e["data"]["paused"] for e in stack.of_type("task.paused", task)
+                   if e["actor"].startswith("jesus/")), None) or {}
     lows = [e for e in stack.log_of(stack.jesus) if e.get("event") == "pause.usage_low" and e.get("task") == task]
     records = [r for r in stack.records(task) if r["agent"].startswith("jesus/")]
     steps.check(f"(ii) the status line passes the line ({USED}%): Jesus's agent is told once and pauses with usage_low",
