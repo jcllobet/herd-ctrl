@@ -3,13 +3,6 @@
     {
       "decision": "d_01JDA0",
       "choice": "veto"
-    },
-    {
-      "part": "p_01JDA0",
-      "choice": "drop",
-      "value": {
-        "cascade": true
-      }
     }
   ],
   "invalid": [
@@ -18,6 +11,12 @@
       "value": {
         "decision": "d_01JDA0",
         "choice": "ignore"
+      }
+    },
+    {
+      "path": "$.decision",
+      "value": {
+        "choice": "veto"
       }
     }
   ]

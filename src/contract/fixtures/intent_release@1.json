@@ -1,0 +1,31 @@
+{
+  "valid": [
+    {
+      "task": "t_01JDA0",
+      "claim": "tc_01JDA0",
+      "commit": "9f2c1e0a9f2c1e0a9f2c1e0a9f2c1e0a9f2c1e0a",
+      "intents": [
+        {
+          "file": "src/a.py",
+          "region": "total"
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.commit",
+      "value": {
+        "task": "t_01JDA0",
+        "claim": "tc_01JDA0",
+        "commit": "9f2c",
+        "intents": [
+          {
+            "file": "src/a.py",
+            "region": "total"
+          }
+        ]
+      }
+    }
+  ]
+}

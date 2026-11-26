@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 from contract import parse
-from hub import decisions, threads
+from hub import decisions, delivery
 from hub.db import transaction
 from hub.events import append
 from hub.registry import record_signal
@@ -37,7 +37,6 @@ class ThreadsTest(unittest.TestCase):
         self.tokens = {agent: self.hub.register(agent.split("/")[0], agent, space=SPACE)
                        for agent in (JESUS, JAN, "jan/claude-code#2", "jan/codex#3")}
         self.hub.register("jesus", "jesus/grok", space=SPACE, kind="hosted_agent")
-        self.elsewhere = self.hub.register("jan", "jan/codex#9", space="github.com/jan/other")
         with transaction(self.hub.db) as tx:
             for agent in (JESUS, JAN, "jan/codex#3"):
                 record_signal(tx, agent, "session_start")
@@ -73,7 +72,8 @@ class ThreadsTest(unittest.TestCase):
 
     def join(self, thread, agent, role="party", consenting=()):
         with transaction(self.hub.db) as tx:
-            return threads.join(tx, thread=thread, agent=agent, role=role, consenting=consenting)
+            return delivery.join(tx, thread=thread, space=SPACE, agent=agent, role=role,
+                                  consenting=consenting)
 
     def assertRefused(self, code, call, *args, **kwargs):
         with self.assertRaises(PastorError) as raised:
@@ -137,8 +137,9 @@ class ThreadsTest(unittest.TestCase):
         self.assertEqual(status, 200, body)
         thread = body["thread"]
         self.assertEqual((thread["app"], thread["decision"], body["decision"]["id"]), ("discuss", "d_1", "d_1"))
-        self.assertEqual(opener.call_args.kwargs, {"thread": thread["id"], "question": "refunds test db",
-                                                   "mode": "debate", "mode_set_by": "parties"})
+        self.assertEqual(opener.call_args.kwargs, {"thread": thread["id"], "space": SPACE,
+                                                   "question": "refunds test db", "mode": "debate",
+                                                   "mode_set_by": "parties"})
         refusal = PastorError("invalid_state", "the decision cannot open", "a hint")
         with mock.patch.object(decisions, "open_decision", side_effect=refusal):
             status, body = self.open(self.tokens[JESUS], app="task")
@@ -174,12 +175,6 @@ class ThreadsTest(unittest.TestCase):
         self.log("decision.made", record("r_2", "d_2"), thread)
         self.log("decision.step_done", done, thread)
         self.assertEqual(self.show(thread, self.tokens[JAN])[1]["record"], done)
-
-    def test_show_hides_a_thread_of_another_space_as_if_it_did_not_exist(self):
-        thread = self.opened()
-        hidden, unknown = self.show(thread, self.elsewhere), self.show("t_unknown", self.tokens[JAN])
-        self.assertEqual((hidden[0], hidden[1]["error"]), (404, "not_found"))
-        self.assertEqual(hidden[1]["hint"], unknown[1]["hint"])
 
     def test_a_thread_without_a_decision_takes_a_new_party_once(self):
         thread = self.opened()

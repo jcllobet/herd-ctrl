@@ -10,7 +10,7 @@ from typing import List, NamedTuple, Optional, Tuple
 from urllib.parse import urlsplit
 
 from contract import parse
-from hub import delivery, registry
+from hub import delivery, network, registry
 from hub.db import transaction
 from hub.events import append
 from contract.platform import PastorError, log_event, now_ms
@@ -150,7 +150,7 @@ def _gather(tx, now: int) -> None:
         agent, thread = waiting.agent, waiting.thread
         if registry.presence_of(tx, agent) == registry.OFFLINE or registry.webhook_of(tx, agent) is None:
             continue
-        rows = tx.execute("SELECT id, messages, outcome, done_ms FROM wakes WHERE agent = ? AND thread = ?",
+        rows = tx.execute("SELECT id, messages, outcome, done_ms FROM webhook_posts WHERE agent = ? AND thread = ?",
                           (agent, thread)).fetchall()
         woken = {m for row in rows if row["outcome"] == SENT for m in json.loads(row["messages"])}
         fresh = [m for m in waiting.messages if m not in woken]
@@ -159,18 +159,18 @@ def _gather(tx, now: int) -> None:
         pending = next((row for row in rows if row["outcome"] is None), None)
         if pending is not None:
             merged = list(dict.fromkeys(json.loads(pending["messages"]) + fresh))
-            tx.execute("UPDATE wakes SET messages = ?, reply_by_ms = ?, nudge = ? WHERE id = ?",
+            tx.execute("UPDATE webhook_posts SET messages = ?, reply_by_ms = ?, nudge = ? WHERE id = ?",
                        (json.dumps(merged), waiting.reply_by_ms, int(waiting.nudge), pending["id"]))
             continue
         last = max((row["done_ms"] for row in rows if row["outcome"] == SENT), default=None)
-        tx.execute("INSERT INTO wakes(agent, thread, messages, reply_by_ms, nudge, attempts, next_at_ms, created_ms) "
+        tx.execute("INSERT INTO webhook_posts(agent, thread, messages, reply_by_ms, nudge, attempts, next_at_ms, created_ms) "
                    "VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
                    (agent, thread, json.dumps(fresh), waiting.reply_by_ms, int(waiting.nudge),
                     now if last is None else max(now, last + DEBOUNCE_MS), now))
 
 
 def _due(tx, now: int) -> List[Tuple[Pending, Tuple[str, str]]]:
-    rows = tx.execute("SELECT id, agent, thread, messages, reply_by_ms, nudge, attempts FROM wakes "
+    rows = tx.execute("SELECT id, agent, thread, messages, reply_by_ms, nudge, attempts FROM webhook_posts "
                       "WHERE outcome IS NULL AND next_at_ms <= ? ORDER BY next_at_ms, id", (now,)).fetchall()
     due = []
     for row in rows:
@@ -186,7 +186,7 @@ def _settle(tx, wake: Pending, failed: Optional[str]) -> None:
     attempt, now = wake.attempts + 1, now_ms()
     outcome = SENT if failed is None else FAILED if attempt >= FAILURES_TO_OFFLINE else None
     retry_at = now + BACKOFF_MS[attempt - 1] if outcome is None else None
-    moved = tx.execute("UPDATE wakes SET attempts = ?, outcome = ?, done_ms = ?, next_at_ms = coalesce(?, next_at_ms) "
+    moved = tx.execute("UPDATE webhook_posts SET attempts = ?, outcome = ?, done_ms = ?, next_at_ms = coalesce(?, next_at_ms) "
                        "WHERE id = ? AND outcome IS NULL AND attempts = ?",
                        (attempt, outcome, None if outcome is None else now, retry_at, wake.id, wake.attempts)).rowcount
     if not moved:
@@ -198,7 +198,7 @@ def _settle(tx, wake: Pending, failed: Optional[str]) -> None:
     if failed is None:
         registry.record_signal(tx, wake.agent, "wake")
     elif outcome == FAILED:
-        tx.execute("UPDATE wakes SET outcome = ?, done_ms = ? WHERE agent = ? AND outcome IS NULL",
+        tx.execute("UPDATE webhook_posts SET outcome = ?, done_ms = ? WHERE agent = ? AND outcome IS NULL",
                    (FAILED, now, wake.agent))
         registry.record_signal(tx, wake.agent, "run_end")
         registry.record_signal(tx, wake.agent, "webhook_fails_3x")
@@ -236,6 +236,11 @@ def _register(ctx, body: dict) -> dict:
     return {"ok": True}
 
 
+def _agent_space(tx, ctx, body: dict) -> network.Located:
+    return network.located(registry.agent_space(tx, body["agent"]), registry.no_agent(body["agent"]))
+
+
 ROUTES = [
-    {"method": "POST", "path": "/v1/webhook", "roles": ("owner",), "schema": "webhook@1", "handler": _register},
+    {"method": "POST", "path": "/v1/webhook", "scope": _agent_space, "roles": ("owner",), "schema": "webhook@1",
+     "handler": _register},
 ]

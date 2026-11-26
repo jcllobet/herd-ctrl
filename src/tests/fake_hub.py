@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from local.daemon.client import KEY_HEADER
 from local.daemon.runtime import Daemon
 from local.daemon.server import DaemonServer
 from contract.platform import new_id, now_ms
@@ -33,6 +34,10 @@ class FakeHub:
         self.fail: Dict[str, int] = {}
         self.threads: Dict[str, dict] = {}
         self.stream_headers: List[dict] = []
+        self.claimed: Dict[str, str] = {}
+        self.deadlines: Dict[str, int] = {}
+        self.asks: Dict[str, dict] = {}
+        self.intent_denial: Optional[str] = None
         self.generation = 0
         self.server = ThreadingHTTPServer(("127.0.0.1", port), _Handler)
         self.server.daemon_threads = True
@@ -66,17 +71,40 @@ class FakeHub:
             return event
 
     def message(self, sender: str, to: List[dict], text: str, urgency: str = "interrupt", act: str = "ask",
-                thread: str = "t_demo", message_id: Optional[str] = None) -> dict:
+                thread: str = "t_demo", message_id: Optional[str] = None, wake_ms: Optional[int] = None) -> dict:
         with self.cond:
             stored = {"id": message_id or new_id(), "space": "demo", "thread": thread, "from": sender, "to": to,
                       "act": act, "text": text, "urgency": urgency, "seq": len(self.messages) + 1, "sent_ms": now_ms()}
             self.messages[stored["id"]] = stored
         self.push("message.sent", stored, actor=sender, thread=thread)
+        woken = None
         for recipient in dict.fromkeys(r["id"] for r in to if r["kind"] in ("agent", "owner")):
             if recipient != sender and recipient != sender.split("/")[0]:
+                if wake_ms is not None and "/" in recipient:
+                    woken = self.wake(recipient, stored["id"], deadline_ms=now_ms() + wake_ms)
                 self.push("receipt.updated", {"message": stored["id"], "recipient": recipient, "state": "sent",
                                               "attempts": 0, "updated_ms": now_ms(), "via": None}, thread=thread)
-        return stored
+        return {**stored, "wake": woken} if woken else stored
+
+    def wake(self, agent: str, message: str, wake: Optional[str] = None, deadline_ms: Optional[int] = None) -> dict:
+        data = {"wake": wake or new_id("w_"), "agent": agent, "space": "demo", "thread": "t_demo", "reason": "message",
+                "message": message, "task": None, "state": "queued", "deliveries": 0,
+                "deadline_ms": deadline_ms or now_ms() + 60000}
+        with self.cond:
+            self.deadlines[data["wake"]] = data["deadline_ms"]
+        self.push("wake.queued", data, thread="t_demo")
+        return data
+
+    def ask(self, agent: str, text: str, wake: Optional[str] = None, ask: Optional[str] = None) -> dict:
+        ask = ask or new_id("q_")
+        with self.cond:
+            self.asks[ask] = {"ask": ask, "space": "demo", "repo": "demo", "asker": "jesus/codex#01a1", "asked": agent,
+                              "state": "posted", "thread": "t_ask", "text": text}
+        data = {"wake": wake or new_id("w_"), "agent": agent, "space": "demo", "thread": "t_ask", "reason": "ask",
+                "message": None, "task": None, "ask": ask, "state": "queued", "deliveries": 0,
+                "deadline_ms": now_ms() + 60000}
+        self.push("wake.queued", data, thread="t_ask")
+        return data
 
     def drop_streams(self) -> None:
         with self.cond:
@@ -131,8 +159,23 @@ class FakeHub:
                                  if any(r.get("id") == agent for r in m["to"])]}
         if path == "/v1/threads/show" and body.get("thread") in self.threads:
             return self.threads[body["thread"]]
-        if path == "/v1/tasks/claim":
-            return {"part": body["part"], "epoch": 1, "claim": "clm-secret", "deadline_ms": now_ms() + 60_000}
+        if path.startswith("/v1/wakes/"):
+            wake = path.split("/")[3]
+            if path.endswith("/ack"):
+                return {"wake": wake, "state": "handed"}
+            with self.cond:
+                if now_ms() >= self.deadlines.get(wake, now_ms() + 1):
+                    return None
+                if wake in self.claimed:
+                    return 409, {"error": "claim_lost", "message": f"wake {wake} is already claimed", "hint": None}
+                self.claimed[wake] = agent
+            return {"wake": wake, "state": "claimed"}
+        if path == "/v1/intents/request":
+            if self.intent_denial:
+                return {"granted": False, "reason": self.intent_denial, "holder": {"task": "t_held", "agent": "jesus/a"}}
+            return {"granted": True, "landed": {}}
+        if path.startswith("/v1/tasks/") and path.endswith("/claim"):
+            return {"task": {"id": path.split("/")[3], "state": "working"}, "claim": "clm-secret", "epoch": 1}
         return {"ok": True}
 
 
@@ -153,7 +196,7 @@ class LocalDaemon:
         params = urlencode({"harness": harness, **query})
         data = None if method == "GET" else json.dumps(body or {}).encode()
         request = urllib.request.Request(f"{self.url}{route}?{params}", data=data, method=method,
-                                         headers={"Content-Type": "application/json"})
+                                         headers={"Content-Type": "application/json", KEY_HEADER: self.server.key})
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode()
         return raw if route == "/hook/wait" else json.loads(raw)
@@ -161,7 +204,7 @@ class LocalDaemon:
     def local(self, tool: str, arguments: dict, caller: dict) -> Any:
         request = urllib.request.Request(f"{self.url}/local/{tool}", method="POST",
                                          data=json.dumps({"caller": caller, "arguments": arguments}).encode(),
-                                         headers={"Content-Type": "application/json"})
+                                         headers={"Content-Type": "application/json", KEY_HEADER: self.server.key})
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 return response.status, json.loads(response.read())
@@ -222,11 +265,17 @@ class _Handler(BaseHTTPRequestHandler):
         if failing:
             return self._json(failing, {"error": "not_built" if failing == 501 else "database_error",
                                         "message": "failing on purpose", "hint": None})
-        self._json(200, hub.answer(path, agent, body))
+        answer = hub.answer(path, agent, body)
+        self._json(*(answer if isinstance(answer, tuple) else (200, answer)))
 
     def do_GET(self) -> None:
         hub = self.server.hub
-        if urlsplit(self.path).path != "/v1/events" or self._caller() is None:
+        path = urlsplit(self.path).path
+        if path.startswith("/v1/asks/") and path.split("/")[3] in hub.asks and self._caller() is not None:
+            return self._json(200, hub.asks[path.split("/")[3]])
+        if path == "/v1/network" and self._caller() is not None:
+            return self._json(200, {"members": []})
+        if path != "/v1/events" or self._caller() is None:
             return self._json(404, {"error": "not_found", "message": "", "hint": None})
         with hub.cond:
             hub.stream_headers.append({k.lower(): v for k, v in self.headers.items()})

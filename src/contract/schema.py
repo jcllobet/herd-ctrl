@@ -1,12 +1,15 @@
 import json
+import math
 from pathlib import Path
 from typing import Any, Dict
 
 from contract.platform import PastorError
 
+SAFE_INTEGER = 2 ** 53 - 1
+
 ANNOTATIONS = frozenset({"$schema", "$id", "title", "description"})
 KEYWORDS = ANNOTATIONS | {"type", "enum", "required", "properties", "additionalProperties", "items", "minItems",
-                          "minLength", "maxLength", "minimum"}
+                          "maxItems", "minLength", "maxLength", "minimum"}
 TYPES = {
     "object": lambda v: isinstance(v, dict),
     "array": lambda v: isinstance(v, list),
@@ -67,11 +70,16 @@ def _validate(schema: dict, value: Any, path: str) -> None:
             raise _Invalid(path, f"must have at least {schema['minLength']} characters")
         if len(value) > schema.get("maxLength", len(value)):
             raise _Invalid(path, f"must have at most {schema['maxLength']} characters")
-    if type(value) in (int, float) and value < schema.get("minimum", value):
-        raise _Invalid(path, f"must be at least {schema['minimum']}")
+    if type(value) in (int, float):
+        if not math.isfinite(value) or abs(value) > SAFE_INTEGER:
+            raise _Invalid(path, f"must be a finite number between -{SAFE_INTEGER} and {SAFE_INTEGER}")
+        if value < schema.get("minimum", value):
+            raise _Invalid(path, f"must be at least {schema['minimum']}")
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
             raise _Invalid(path, f"must have at least {schema['minItems']} items")
+        if len(value) > schema.get("maxItems", len(value)):
+            raise _Invalid(path, f"must have at most {schema['maxItems']} items")
         if "items" in schema:
             for i, item in enumerate(value):
                 _validate(schema["items"], item, f"{path}[{i}]")

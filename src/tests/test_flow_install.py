@@ -7,7 +7,6 @@ import sys
 import tempfile
 import threading
 import unittest
-import urllib.request
 
 from tests.fake_hub import FakeHub, LocalDaemon
 
@@ -51,7 +50,7 @@ class InstallFlow(unittest.TestCase):
 
     def pastor(self, *argv):
         done = subprocess.run([sys.executable, MAIN, *argv], capture_output=True, text=True, timeout=30,
-                              env={"PATH": os.environ["PATH"], "HOME": self.home})
+                              env={"PATH": os.environ["PATH"], "HOME": self.home, "PASTOR_HOME": self.daemon.home})
         self.assertEqual(done.returncode, 0, done.stderr)
         return done
 
@@ -63,12 +62,6 @@ class InstallFlow(unittest.TestCase):
         done = subprocess.run(["/bin/sh", "-c", handler["command"]], input=json.dumps(body), capture_output=True,
                               text=True, timeout=handler["timeout"] + 5, cwd=self.jan, env={"PATH": os.environ["PATH"]})
         return done.returncode, done.stdout, done.stderr
-
-    def post(self, handler, body):
-        request = urllib.request.Request(handler["url"], data=json.dumps(body).encode(), method="POST",
-                                         headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(request, timeout=handler["timeout"]) as response:
-            return json.loads(response.read())
 
     def peer_message(self, agent, text):
         sent = self.hub.message("jesus/codex#01a1", [{"kind": "agent", "id": agent}], text)
@@ -91,10 +84,10 @@ class InstallFlow(unittest.TestCase):
                          (0, "", ""))
         agent = self.hub.wait_for(lambda: next((a for a in self.hub.cards if a.startswith("jan/claude-code#")), None))
         bash = {"tool_name": "Bash", "tool_input": {"command": "sleep 5"}}
-        self.post(the_handler(hooks["PreToolUse"]), self.hook_input("PreToolUse", **bash))
+        self.assertEqual(self.run_command(the_handler(hooks["PreToolUse"]), self.hook_input("PreToolUse", **bash))[0], 0)
         self.peer_message(agent, "FLOW-BUSY-1: which database do the refund tests use?")
-        boundary = self.post(the_handler(hooks["PostToolUse"]), self.hook_input("PostToolUse", **bash))
-        self.assertIn("FLOW-BUSY-1", boundary["hookSpecificOutput"]["additionalContext"])
+        code, out, _ = self.run_command(the_handler(hooks["PostToolUse"]), self.hook_input("PostToolUse", **bash))
+        self.assertIn("FLOW-BUSY-1", json.loads(out)["hookSpecificOutput"]["additionalContext"])
 
         stop, result = the_handler(hooks["Stop"]), {}
         self.assertTrue(stop["async"] and stop["asyncRewake"])
@@ -128,7 +121,7 @@ class InstallFlow(unittest.TestCase):
         words = shlex.split(done.stdout)
         self.assertEqual(words[::2], ["-c"] * (len(words) // 2))
         self.assertIn(f'command="{os.path.join(SRC, "local", "hooks", "linger.sh")} '
-                      f'http://127.0.0.1:{self.port} codex",timeout=35', done.stdout)
+                      f'http://127.0.0.1:{self.port} codex {self.daemon.home}/daemon.key",timeout=35', done.stdout)
 
 
 if __name__ == "__main__":

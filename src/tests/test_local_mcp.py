@@ -50,7 +50,7 @@ class ProtocolTest(unittest.TestCase):
                 schema = json.load(file)
             expected[schema["$id"][len("tool."):-len("@1")]] = schema
         self.assertEqual(set(listed), {"pastor_send", "pastor_inbox", "pastor_discuss", "pastor_task", "pastor_decide",
-                                       "pastor_status"})
+                                       "pastor_status", "pastor_ask"})
         self.assertEqual(set(listed), set(expected))
         for name, schema in expected.items():
             self.assertEqual(listed[name]["description"], schema["description"])
@@ -98,7 +98,7 @@ class WithDaemonTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.cwd = folder.name
-        self.daemon = LocalDaemon(self.hub.url, self.hub.owner_tokens["jan"], home=tempfile.mkdtemp(dir=self.cwd))
+        self.daemon = LocalDaemon(self.hub.url, self.hub.owner_tokens["jan"], home=self.cwd)
         self.addCleanup(self.daemon.close)
 
     def session(self, sid, ppid=None):
@@ -148,27 +148,6 @@ class WithDaemonTest(unittest.TestCase):
         self.assertEqual(self.hub.wait_for(lambda: self.hub.receipts(state="read")), [{"message": sent["id"],
                                                                                        "state": "read"}])
         self.assertEqual(self.daemon.daemon.state.inbox, {})
-
-    def test_a_claimed_part_is_acted_on_with_the_cached_claim_that_the_agent_never_sees(self):
-        self.session("task")
-        replies, _ = mcp([call(1, "pastor_decide", {"thread": "t_1", "act": "claim", "text": "", "part": "p_1"}),
-                          call(2, "pastor_decide", {"thread": "t_1", "act": "step_done", "text": "CSV writer done",
-                                                    "part": "p_1"})], self.cwd, self.daemon.url)
-        claimed, is_error = result(replies[1])
-        self.assertFalse(is_error)
-        self.assertNotIn("claim", claimed)
-        self.assertNotIn("clm-secret", json.dumps(replies))
-        act = self.hub.called("/v1/tasks/act")[0]["body"]
-        self.assertEqual(act, {"part": "p_1", "claim": "clm-secret", "epoch": 1, "act": "step_done",
-                               "result": "CSV writer done"})
-
-    def test_a_board_claim_carries_its_reason_and_a_handover_reaches_the_board_route(self):
-        self.session("board")
-        mcp([call(1, "pastor_decide", {"thread": "t_1", "act": "claim", "text": "I wrote it", "part": "p_1"}),
-             call(2, "pastor_decide", {"thread": "t_1", "act": "handover", "text": "Jan fits better", "part": "p_1"})],
-            self.cwd, self.daemon.url)
-        self.assertEqual(self.hub.called("/v1/tasks/claim")[0]["body"], {"part": "p_1", "why": "I wrote it"})
-        self.assertEqual(self.hub.called("/v1/board/handover")[0]["body"], {"part": "p_1", "why": "Jan fits better"})
 
     def test_a_decision_act_carries_its_proposal_as_typed_data(self):
         self.session("dec")

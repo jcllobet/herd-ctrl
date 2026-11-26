@@ -3,7 +3,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator, List, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from contract.platform import PastorError, log_event
 
@@ -42,11 +42,19 @@ MIGRATIONS = load_migrations(Path(__file__).with_name("migrations"))
 class Tx(sqlite3.Connection):
     database: "Database"
     after_commit: List[Callable[[], None]]
+    board_pending: Dict[str, Any]
+    draining: bool
+    readonly: bool
+    network_memo: Optional[Dict[Any, Any]]
 
 
 class Database:
     def __init__(self, path: str):
         self.path = path
+        self.board = None
+        self.board_schemas: Set[str] = set()
+        self.board_principal: Optional[str] = None
+        self.network_memo: Tuple[Optional[int], Dict[Any, Any]] = (None, {})
 
     def connect(self) -> Tx:
         try:
@@ -57,6 +65,10 @@ class Database:
         tx.execute("PRAGMA foreign_keys = ON")
         tx.database = self
         tx.after_commit = []
+        tx.board_pending = {}
+        tx.draining = False
+        tx.readonly = False
+        tx.network_memo = None
         return tx
 
 
@@ -92,6 +104,7 @@ def open_db(path: str) -> Database:
 @contextmanager
 def transaction(db: Database, write: bool = True) -> Iterator[Tx]:
     tx = db.connect()
+    tx.readonly = not write
     try:
         tx.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield tx

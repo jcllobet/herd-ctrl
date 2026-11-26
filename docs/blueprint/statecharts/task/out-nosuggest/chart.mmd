@@ -1,0 +1,22 @@
+---
+title: "Task lifecycle: suggestions wait for a developer, the claiming agent is in control, and unfinished work pauses"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: agents
+    lg1: Breaks NoAgentHearsOfAnUnacceptedSuggestion
+    lg2: Path to the NoAgentHearsOfAnUnacceptedSuggestion bug
+  }
+  class lg0 blue
+  class lg1 breaks
+  class lg2 bugPath
+  s0: Ready to claim
+  s1: Claimed, controller working, an agent heard of it before a developer accepted it
+  [*] --> s0
+  s0 --> s1: an agent claims a suggestion nobody accepted
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 blue
+  class s0 bugPath
+  class s1 blue
+  class s1 breaks
+  class s1 bugPath

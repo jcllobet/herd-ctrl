@@ -1,7 +1,9 @@
 import json
+import math
 import os
 import re
 import secrets
+import stat
 import sys
 import threading
 import time
@@ -34,6 +36,46 @@ _fake: Optional[FakeClock] = None
 def now_ms() -> int:
     fake = _fake
     return fake.ms if fake is not None else time.time_ns() // 1_000_000
+
+
+RESET_HORIZON_MS = 8 * 24 * 60 * 60 * 1000
+
+
+def read_regular(path: str, limit: int, start: int = 0, tail: bool = False) -> bytes:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        return b""
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return b""
+        os.lseek(fd, max(0, info.st_size - limit) if tail else start, os.SEEK_SET)
+        chunks, left = [], limit
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def bounded(value, low: int, high: int, scale: int = 1) -> Optional[int]:
+    if isinstance(value, str):
+        value = int(value) if re.fullmatch(r"[0-9]{1,30}", value) else None
+    if type(value) not in (int, float) or (type(value) is float and not math.isfinite(value)):
+        return None
+    scaled = value * scale
+    if not low <= scaled <= high:
+        return None
+    return int(scaled)
+
+
+def reset_at(value, scale: int = 1) -> Optional[int]:
+    return bounded(value, 1, now_ms() + RESET_HORIZON_MS, scale)
 
 
 @contextmanager
@@ -86,7 +128,7 @@ class Config(NamedTuple):
     owners: Tuple[str, ...]
 
 
-OWNER_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+OWNER_NAME = re.compile(r"^(?!hub$)[a-z0-9][a-z0-9_-]{0,31}$")
 
 
 def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
@@ -98,7 +140,8 @@ def load_config(env: Optional[Mapping[str, str]] = None) -> Config:
     owners = tuple(name.strip() for name in env.get("PASTOR_OWNERS", "jesus,jan").split(",") if name.strip())
     bad = [name for name in owners if not OWNER_NAME.match(name)]
     if bad or not owners:
-        raise PastorError("invalid_input", f"owner names must be lowercase letters, digits, - or _: {bad}",
+        raise PastorError("invalid_input",
+                          f"owner names must be lowercase letters, digits, - or _, other than hub: {bad}",
                           "Set PASTOR_OWNERS to a comma-separated list such as jesus,jan.")
     return Config(
         home=env.get("PASTOR_HOME") or os.path.join(os.path.expanduser("~"), ".pastor"),

@@ -3,7 +3,6 @@ import json
 import os
 import sys
 import threading
-import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -87,15 +86,13 @@ class Mcp:
 
 class StandIn:
     def __init__(self, hub: str, token: str, secret: str, agent: str = "jesus/grok", log_path: Optional[str] = None,
-                 ignore: Optional[str] = None, part_wait_s: float = 30.0, say: Callable[[str], None] = _print):
-        self.agent, self.secret, self.ignore, self.part_wait_s, self.say = agent, secret, ignore, part_wait_s, say
+                 ignore: Optional[str] = None, say: Callable[[str], None] = _print):
+        self.agent, self.secret, self.ignore, self.say = agent, secret, ignore, say
         self.log = Log(log_path)
         self.mcp = Mcp(hub, token, self.log)
         self.shared: Set[str] = set()
         self.to_accept: Dict[str, dict] = {}
-        self.to_amend: Set[str] = set()
         self.requests: Dict[str, str] = {}
-        self.part_planned = False
         self.running = threading.Lock()
         self.runs: List[threading.Thread] = []
         self.server: Optional[ThreadingHTTPServer] = None
@@ -133,19 +130,12 @@ class StandIn:
                     self.handle(entry)
                 for thread in list(self.to_accept):
                     self.accept(thread)
-                for thread in list(self.to_amend):
-                    self.amend(thread)
-                self.work_parts()
 
     def handle(self, entry: dict) -> None:
         mid, act, thread, sender = entry["id"], entry["act"], entry["thread"], entry["from"]
         if sender == "hub":
             notice = next((d["value"] for d in entry.get("data", []) if "notice" in d.get("value", {})), {})
-            if notice.get("notice") == "amendment_open" and self.agent in notice.get("newcomers", []):
-                self.to_amend.add(thread)
-                self.report(f"read the amendment notice {mid}: it decides its own part in {thread}")
-            else:
-                self.report(f"read a hub notice {mid} in {thread}")
+            self.report(f"read a hub notice {mid} in {thread}" + (f" ({notice['notice']})" if notice else ""))
             return
         if self.ignore and self.ignore in entry["framed"]:
             self.report(f"read {mid} from {sender} and leaves it unanswered on purpose")
@@ -185,46 +175,6 @@ class StandIn:
             return
         del self.to_accept[thread]
         self.report(f"accepted {proposal['id']} in {thread}" + (f", hub said: {answer['message']}" if failed else ""))
-        if not failed and any(part.get("assignee") == self.agent for item in proposal.get("data", [])
-                              for part in item.get("value", {}).get("parts", [])):
-            self.part_planned = True
-
-    def amend(self, thread: str) -> None:
-        self.share(thread)
-        request = self.requests.get(thread, "")
-        goal = request.splitlines()[0][:200] if request.strip() else "one small, self-contained part"
-        part = {"goal": goal, "done_means": "the part's text is delivered as its result", "assignee": self.agent,
-                "areas": ["README.md"]}
-        answer, failed = self.mcp.tool("pastor_decide", {
-            "thread": thread, "act": "decide", "proposal": {"parts": [part]},
-            "text": f"{LABEL} {NAME} decides its own part in this task: {goal}"})
-        self.to_amend.discard(thread)
-        self.report(f"decided its own part in {thread}" + (f", hub said: {answer.get('message')}" if failed else ""))
-
-    def work_parts(self) -> None:
-        deadline = time.monotonic() + (self.part_wait_s if self.part_planned else 0)
-        while True:
-            status, failed = self.mcp.tool("pastor_status", {})
-            parts = [] if failed else status["parts"]
-            if parts or time.monotonic() >= deadline:
-                break
-            time.sleep(2)
-        for part in parts:
-            if part["status"] == "open" and part["assignee"] == self.agent:
-                answer, failed = self.mcp.tool("pastor_decide", {
-                    "thread": part["task"], "act": "claim", "part": part["part"],
-                    "text": f"{LABEL} {NAME} claims its reserved part."})
-                self.report(f"claimed {part['part']}" + (f", hub said: {answer.get('message')}" if failed else ""))
-                if failed:
-                    continue
-            elif part["holder"] != self.agent:
-                continue
-            answer, failed = self.mcp.tool("pastor_decide", {
-                "thread": part["task"], "act": "step_done", "part": part["part"],
-                "text": f"{LABEL} Result from {NAME}: {part.get('goal') or 'the part'} is done (stand-in work)."})
-            self.report(f"finished {part['part']}" + (f", hub said: {answer.get('message')}" if failed else ""))
-            if not failed:
-                self.part_planned = False
 
     def serve(self, bind: str = "127.0.0.1", port: int = 0) -> str:
         standin = self
@@ -285,11 +235,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--log", help="JSON lines of every request received and made")
     parser.add_argument("--ignore", help="leave messages whose framed text contains this unanswered")
-    parser.add_argument("--part-wait", type=float, default=30.0)
     args = parser.parse_args(argv)
     standin = StandIn(args.hub, _read(args.token_file, "PASTOR_HOSTED_TOKEN", "--token-file"),
                       _read(args.secret_file, "PASTOR_WEBHOOK_SECRET", "--secret-file"), args.agent, args.log,
-                      args.ignore, args.part_wait)
+                      args.ignore)
     print(f"ready {standin.serve(args.bind, args.port)}", flush=True)
     standin.report(f"{NAME} is a stand-in for {args.agent}, not the real hosted agent")
     try:

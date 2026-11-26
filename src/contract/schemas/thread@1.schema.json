@@ -60,6 +60,14 @@
       "minLength": 1,
       "maxLength": 200
     },
+    "board_root": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 128
+    },
     "created_ms": {
       "type": "integer",
       "minimum": 0

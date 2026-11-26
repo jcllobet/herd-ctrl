@@ -197,7 +197,7 @@ class MarkTest(HubCase):
         with transaction(self.hub.db) as tx:
             registry.record_signal(tx, JAN, "session_end")
         self.assertEqual(self.mark(JAN, self.mid, DELIVERED, "rewake_waiter", expect=409)["error"], "invalid_state")
-        self.assertEqual(self.trail(self.mid, JAN), [SENT])
+        self.assertEqual(self.trail(self.mid, JAN), [SENT, SENT])
 
     def test_read_or_acked_before_delivered_is_refused(self):
         self.mark(JAN, self.mid, READ, expect=409)
@@ -217,8 +217,10 @@ class MarkTest(HubCase):
     def test_only_a_recipient_moves_its_receipt_and_an_ended_one_stays_ended(self):
         self.assertEqual(self.mark(JESUS, self.mid, DELIVERED, "steer", expect=404)["error"], "not_found")
         self.tick(delivery.DEFAULT_TTL_MS + 1)
+        with transaction(self.hub.db) as tx:
+            registry.record_signal(tx, JAN, "heartbeat")
         self.mark(JAN, self.mid, DELIVERED, "tool_boundary_hook", expect=409)
-        self.assertEqual(self.trail(self.mid, JAN), [SENT, EXPIRED])
+        self.assertEqual(self.trail(self.mid, JAN), [SENT, SENT, EXPIRED])
 
 
 class InboxTest(HubCase):
@@ -336,7 +338,8 @@ class ExpiryTest(HubCase):
         hello = self.send(JESUS, [agent(JAN)], "hello")["message"]
         self.mark(JAN, hello["id"], DELIVERED, "tool_boundary_hook")
         with transaction(self.hub.db) as tx:
-            sent = delivery.notify(tx, thread=hello["thread"], to=[JAN, "jesus"], text="Your plan is ready.",
+            sent = delivery.notify(tx, thread=hello["thread"], space="demo", to=[JAN, "jesus"],
+                                   text="Your plan is ready.",
                                    reply_by_ms=START + MINUTE)
         self.mark(JAN, sent["message"]["id"], DELIVERED, "tool_boundary_hook")
         self.tick(delivery.DEFAULT_TTL_MS + 1)
@@ -350,10 +353,10 @@ class SeamTest(HubCase):
     def test_another_component_sends_a_hub_message_inside_its_own_transaction(self):
         thread = self.send(JESUS, [agent(JAN)], "hello")["message"]["thread"]
         with self.assertRaises(RuntimeError), transaction(self.hub.db) as tx:
-            delivery.notify(tx, thread=thread, to=[JAN], text="rolled back")
+            delivery.notify(tx, thread=thread, space="demo", to=[JAN], text="rolled back")
             raise RuntimeError("the caller's change failed")
         with transaction(self.hub.db) as tx:
-            sent = delivery.notify(tx, thread=thread, to=[JAN, "jesus"], text="claim_lost on part 2")
+            sent = delivery.notify(tx, thread=thread, space="demo", to=[JAN, "jesus"], text="claim_lost on part 2")
         message = sent["message"]
         self.assertEqual((message["from"], message["act"], message["seq"]), (delivery.HUB, "system", 2))
         self.assertEqual(message["to"], [agent(JAN), owner("jesus")])

@@ -4,19 +4,22 @@ import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from contract import SCHEMAS, parse
-from hub import (board, conflicts, decisions, delivery, events, mcp, registry, reports, tasks, threads,
-                        webhooks)
+from contract import SCHEMAS
+from hub import board, decisions, delivery, events, intents, mcp, network, registry, reports, watcher, webhooks
 from hub.db import transaction
+from hub.delivery import asks
+from hub.network import sharing
+from hub.watcher import handoff
 from contract.platform import PastorError, log_event
 
 ROLES = frozenset({"owner", "agent", "hosted", "frontend"})
 MAX_BODY = 1024 * 1024
 STATUS = {
     "invalid_input": 400, "unauthorized": 401, "forbidden": 403, "not_found": 404,
-    "claim_lost": 409, "part_claimed": 409, "reserved": 409, "act_not_allowed": 409, "invalid_state": 409,
+    "claim_lost": 409, "task_moved": 409, "task_claimed": 409, "record_required": 409, "act_not_allowed": 409, "invalid_state": 409,
+    "board_refused": 502, "board_unavailable": 503,
     "internal_error": 500, "not_built": 501, "database_error": 503,
 }
 PING = b": ping\n\n"
@@ -26,6 +29,7 @@ class Route(NamedTuple):
     method: str
     path: str
     roles: FrozenSet[str]
+    scope: Any
     schema: Optional[str]
     handler: Callable[..., Any]
     raw: bool
@@ -35,6 +39,7 @@ class Context(NamedTuple):
     db: Any
     caller: Any
     query: Dict[str, str]
+    repo: Optional[str] = None
 
 
 def _route(entry: dict, owner: str) -> Route:
@@ -42,16 +47,21 @@ def _route(entry: dict, owner: str) -> Route:
     unknown = set(entry) - set(Route._fields)
     if unknown:
         raise ValueError(f"{where}: unknown keys {sorted(unknown)}")
-    route = Route(entry.get("method"), entry.get("path"), frozenset(entry.get("roles", ())), entry.get("schema"),
-                  entry.get("handler"), bool(entry.get("raw", False)))
-    if route.method not in ("GET", "POST") or not str(route.path).startswith("/"):
-        raise ValueError(f"{where}: method must be GET or POST and path must start with /")
+    route = Route(entry.get("method"), entry.get("path"), frozenset(entry.get("roles", ())), entry.get("scope"),
+                  entry.get("schema"), entry.get("handler"), bool(entry.get("raw", False)))
+    if route.method not in ("GET", "POST", "PUT") or not str(route.path).startswith("/"):
+        raise ValueError(f"{where}: method must be GET, POST or PUT and path must start with /")
     if not route.roles or not route.roles <= ROLES:
         raise ValueError(f"{where}: roles must be a non-empty subset of {sorted(ROLES)}")
+    if route.scope not in (network.SPACE, network.OWN) and not callable(route.scope):
+        raise ValueError(f"{where}: scope must be {network.SPACE!r}, {network.OWN!r} for the agent token's repository, "
+                         "or a function (tx, ctx, body) naming the repository the request concerns")
+    if route.scope == network.OWN and not route.roles <= set(registry.AGENT_ROLES):
+        raise ValueError(f"{where}: scope {network.OWN!r} is for routes only agent and hosted tokens call")
     if route.schema is not None and route.schema not in SCHEMAS:
         raise ValueError(f"{where}: schema {route.schema} is not in contract/schemas")
-    if not route.raw and (route.method == "POST") != (route.schema is not None):
-        raise ValueError(f"{where}: a JSON POST route names the schema of its body, and a GET route names none")
+    if not route.raw and (route.method != "GET") != (route.schema is not None):
+        raise ValueError(f"{where}: a JSON POST or PUT route names the schema of its body, and a GET route names none")
     if not callable(route.handler):
         raise ValueError(f"{where}: handler is not callable")
     return route
@@ -71,16 +81,17 @@ def _route_table(sources: Iterable[Tuple[str, List[dict]]]) -> Dict[Tuple[str, s
 
 
 def component_routes() -> List[Tuple[str, List[dict]]]:
-    return [("hub-api", ROUTES), ("registry", registry.ROUTES), ("threads", threads.ROUTES),
-            ("delivery", delivery.ROUTES), ("decisions", decisions.ROUTES), ("tasks", tasks.ROUTES),
-            ("conflicts", conflicts.ROUTES), ("webhooks", webhooks.ROUTES), ("remote-mcp", mcp.ROUTES),
-            ("board-bridge", board.ROUTES), ("reports", reports.ROUTES)]
+    return [("hub-api", ROUTES), ("registry", registry.ROUTES), ("delivery", delivery.ROUTES + asks.ROUTES),
+            ("decisions", decisions.ROUTES), ("follower", board.ROUTES), ("intents", intents.ROUTES),
+            ("webhooks", webhooks.ROUTES), ("remote-mcp", mcp.ROUTES), ("reports", reports.ROUTES),
+            ("network", network.ROUTES + sharing.ROUTES), ("watcher", handoff.ROUTES)]
 
 
 def component_ticks() -> List[Tuple[str, Callable[[Any], None]]]:
-    return [("delivery.expire_due", delivery.expire_due), ("tasks.expire_leases", tasks.expire_leases),
-            ("decisions.tick", decisions.tick), ("conflicts.tick", conflicts.tick),
-            ("webhooks.deliver_wakes", webhooks.deliver_wakes), ("board.sync", board.sync)]
+    return [("registry.expire_presence", registry.expire_presence), ("delivery.expire_due", delivery.expire_due),
+            ("delivery.forget_text", delivery.forget_text),
+            ("watcher.watch_tick", watcher.watch_tick), ("intents.sync_labels", intents.sync_labels),
+            ("decisions.tick", decisions.tick), ("webhooks.deliver_wakes", webhooks.deliver_wakes)]
 
 
 class HubServer(ThreadingHTTPServer):
@@ -110,6 +121,12 @@ class HubServer(ThreadingHTTPServer):
         thread.start()
         return thread
 
+    def start_follower(self, wait_s: float = 5.0) -> threading.Thread:
+        thread = threading.Thread(target=board.follow, args=(self.db, self.stop, wait_s), name="pastor-follower",
+                                  daemon=True)
+        thread.start()
+        return thread
+
     def shutdown(self) -> None:
         self.stop.set()
         super().shutdown()
@@ -120,6 +137,26 @@ def create_server(db, host: str, port: int, *, ping_s: float = 15.0,
                   ticks: Optional[Iterable[Tuple[str, Callable[[Any], None]]]] = None) -> HubServer:
     table = _route_table(component_routes() if routes is None else routes)
     return HubServer((host, port), db, table, list(component_ticks() if ticks is None else ticks), ping_s)
+
+
+def _match(routes: Dict[Tuple[str, str], Route], method: str, path: str) -> Tuple[Optional[Route], Dict[str, str]]:
+    route = routes.get((method, path))
+    if route is not None:
+        return route, {}
+    parts = path.split("/")
+    for (verb, template), candidate in routes.items():
+        pattern = template.split("/")
+        if verb != method or "{" not in template or len(pattern) != len(parts):
+            continue
+        params = {}
+        for want, got in zip(pattern, parts):
+            if want.startswith("{") and want.endswith("}") and got:
+                params[want[1:-1]] = unquote(got)
+            elif want != got:
+                break
+        else:
+            return candidate, params
+    return None, {}
 
 
 def _reject_constant(name: str) -> None:
@@ -160,28 +197,25 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _dispatch(self, path: str) -> int:
         caller = self._authenticate()
-        route = self.server.routes.get((self.command, path))
+        route, params = _match(self.server.routes, self.command, path)
         if route is None:
             raise PastorError("not_found", f"no route {self.command} {path}",
                               "See the Hub HTTP API table in contract/CONTRACT.md.")
-        if caller.role not in route.roles:
-            raise PastorError("forbidden", f"a {caller.role} token cannot call {self.command} {path}",
-                              f"This route takes a token with role {', '.join(sorted(route.roles))}.")
         query = {key: values[-1] for key, values in parse_qs(urlsplit(self.path).query).items()}
-        ctx = Context(self.server.db, caller, query)
+        query.update(params)
+        ctx, body = network.enter(Context(self.server.db, caller, query), route, self._read_json)
         if route.raw:
             route.handler(ctx, self)
             return 200
-        body = parse(route.schema, self._read_json()) if route.schema else None
         self._send_json(200, route.handler(ctx, body))
         return 200
 
     def _authenticate(self):
-        scheme, _, token = self.headers.get("Authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not token.strip():
+        token = _bearer(self.headers)
+        if not token:
             raise PastorError("unauthorized", "missing bearer token", "Send the header Authorization: Bearer <token>.")
         with transaction(self.server.db, write=False) as tx:
-            caller = registry.authenticate(tx, token.strip())
+            caller = registry.authenticate(tx, token)
         if caller is None:
             raise PastorError("unauthorized", "unknown token", "Use a token from pastor serve "
                               "--bootstrap-owner-tokens or from POST /v1/agents/register.")
@@ -215,21 +249,33 @@ class _Handler(BaseHTTPRequestHandler):
         return status
 
 
+def _bearer(headers) -> str:
+    scheme, _, token = headers.get("Authorization", "").partition(" ")
+    return token.strip() if scheme.lower() == "bearer" else ""
+
+
+def _stream_space(tx, ctx: Context, body: None) -> str:
+    named = ctx.query.get("space")
+    return registry.normalize_space(named) if named else ctx.caller.space or network.SPACE
+
+
 def _events(ctx: Context, request: _Handler) -> None:
-    space = ctx.query.get("space")
-    if ctx.caller.space is not None:
-        if space not in (None, ctx.caller.space):
-            raise PastorError("forbidden", f"{ctx.caller.agent} reads only space {ctx.caller.space}",
-                              "Leave out space, or name your own.")
-        space = ctx.caller.space
+    space = ctx.repo if ctx.query.get("space") or ctx.caller.space else None
     request.send_response(200)
     request.send_header("Content-Type", "text/event-stream")
     request.send_header("Cache-Control", "no-store")
     request.send_header("X-Accel-Buffering", "no")
     request.end_headers()
     request.wfile.write(PING)
-    server = request.server
-    for event in events.stream(ctx.db, space, request.headers.get("Last-Event-ID"), server.ping_s, server.stop):
+    server, token = request.server, _bearer(request.headers)
+
+    def visible(tx, batch: List[dict]) -> Optional[List[dict]]:
+        if registry.authenticate(tx, token) != ctx.caller or network.gate(tx, ctx.caller, ctx.repo):
+            return None
+        return [event for event in batch if delivery.may_stream(tx, ctx.caller, event)]
+
+    for event in events.stream(ctx.db, space, request.headers.get("Last-Event-ID"), server.ping_s, server.stop,
+                               visible):
         if event is None:
             request.wfile.write(PING)
         else:
@@ -237,5 +283,6 @@ def _events(ctx: Context, request: _Handler) -> None:
 
 
 ROUTES = [
-    {"method": "GET", "path": "/v1/events", "roles": tuple(ROLES), "raw": True, "handler": _events},
+    {"method": "GET", "path": "/v1/events", "scope": _stream_space, "roles": tuple(ROLES), "raw": True,
+     "handler": _events},
 ]

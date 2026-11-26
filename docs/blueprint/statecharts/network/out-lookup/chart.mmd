@@ -1,0 +1,77 @@
+---
+title: "Joining the trust network"
+---
+stateDiagram-v2
+  direction LR
+  state "Legend" as legend {
+    lg0: Breaks OwnRoutesStayInTheirRepository
+    lg1: Path to the OwnRoutesStayInTheirRepository bug
+  }
+  class lg0 breaks
+  class lg1 bugPath
+  state "At the same time" as all {
+    state "Jan" as r0 {
+      s0: outside
+      s1: invited
+      s2: member
+      s3: removed
+      s4: member, reads the repository
+      s5: member with an agent, reads the repository
+      s6: member with an agent
+      [*] --> s0
+      s0 --> s1: Jesus invites Jan
+      s1 --> s2: Jan joins
+      s2 --> s3: Jan is removed
+      s2 --> s4: Jan's access changes
+      s3 --> s1: Jesus invites Jan
+      s4 --> s2: Jan's access changes
+      s4 --> s3: Jan is removed
+      s4 --> s5: registers an agent
+      s5 --> s3: Jan is removed
+      s5 --> s6: Jan's access changes
+      s6 --> s3: Jan is removed
+      s6 --> s5: Jan's access changes
+    }
+    --
+    state "Message" as r1 {
+      s7: none in flight
+      s8: from eve in flight
+      s9: from jan in flight
+      s10: from jesus in flight
+      [*] --> s7
+      s7 --> s8: Eve's agent sends
+      s8 --> s7: the hub delivers it
+      s7 --> s9: an agent sends [when Jan is one of member with an agent, member with an agent, reads the repository]
+      s7 --> s10: an agent sends [when Jan is one of member with an agent, member with an agent, reads the repository]
+      s9 --> s7: the hub delivers it
+      s10 --> s7: the hub delivers it
+    }
+    --
+    state "Stream" as r2 {
+      s11: no stream
+      s12: Jan's stream is open
+      [*] --> s11
+      s11 --> s12: Jan opens an event stream [when Jan is none of invited, outside, removed]
+      s12 --> s11: the hub ends Jan's stream [when Jan is one of invited, removed]
+    }
+    --
+    state "Calls" as r3 {
+      s13: every agent call checked
+      [*] --> s13
+    }
+    --
+    state "Lookups" as r4 {
+      s14: every lookup stays in the agent's repository
+      s15: an agent bound to alpha loaded a resource of beta by id
+      [*] --> s14
+      s14 --> s15: an agent's own route loads a resource by id
+    }
+  }
+  classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
+  class s0 bugPath
+  class s7 bugPath
+  class s11 bugPath
+  class s13 bugPath
+  class s14 bugPath
+  class s15 breaks
+  class s15 bugPath

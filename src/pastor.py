@@ -17,11 +17,20 @@ def serve(argv: List[str]) -> int:
     parser.add_argument("--bootstrap-owner-tokens", metavar="FILE",
                         help="write an owner and a frontend token for each of PASTOR_OWNERS to FILE, "
                              "keeping the tokens already there")
+    parser.add_argument("--board-url", default=os.environ.get("PASTOR_BOARD_URL"),
+                        help="the Board server that holds threads and tasks (PASTOR_BOARD_URL)")
+    parser.add_argument("--board-token-file", default=os.environ.get("PASTOR_BOARD_TOKEN_FILE"),
+                        help="a file with the hub's Board token (PASTOR_BOARD_TOKEN_FILE)")
     args = parser.parse_args(argv)
+    from boardlink import Board
     from hub.api import create_server
     from hub.db import open_db
 
+    if not args.board_url or not args.board_token_file:
+        raise PastorError("invalid_input", "the hub needs a Board server for threads and tasks",
+                          "Pass --board-url and --board-token-file, or set PASTOR_BOARD_URL and PASTOR_BOARD_TOKEN_FILE.")
     db = open_db(args.db)
+    db.board = Board.from_token_file(args.board_url, args.board_token_file)
     if args.bootstrap_owner_tokens:
         _bootstrap_tokens(db, Path(args.bootstrap_owner_tokens), config.owners)
     try:
@@ -32,6 +41,7 @@ def serve(argv: List[str]) -> int:
     host, port = server.server_address[:2]
     print(f"http://{host}:{port}", flush=True)
     server.start_ticker()
+    server.start_follower()
     try:
         server.serve_forever()
     finally:
@@ -41,6 +51,7 @@ def serve(argv: List[str]) -> int:
 
 def _bootstrap_tokens(db, path: Path, owners: Tuple[str, ...]) -> None:
     from hub.db import transaction
+    from hub.network import found
     from hub.registry import register_agent
 
     try:
@@ -56,6 +67,7 @@ def _bootstrap_tokens(db, path: Path, owners: Tuple[str, ...]) -> None:
             frontend_card = {"agent": f"{owner}/frontend", "owner": owner, "kind": "human", "name": f"{owner}'s frontend"}
             tokens[owner] = {"owner": register_agent(tx, owner_card, "owner", mine.get("owner")),
                              "frontend": register_agent(tx, frontend_card, "frontend", mine.get("frontend"))}
+            found(tx, owner)
     temporary = path.with_name(path.name + ".tmp")
     if temporary.exists():
         temporary.unlink()
@@ -78,6 +90,10 @@ def status(argv: List[str]) -> int:
     return daemon(["status", *argv])
 
 
+def takeover(argv: List[str]) -> int:
+    return daemon(["takeover", *argv])
+
+
 def mcp(argv: List[str]) -> int:
     from local.mcp import serve_stdio
 
@@ -94,6 +110,12 @@ def install(argv: List[str]) -> int:
     return targets[argv[0]](argv[1:])
 
 
+def pre_push(argv: List[str]) -> int:
+    from local.guard.push import main as check_push
+
+    return check_push(argv)
+
+
 def codex(argv: List[str]) -> int:
     from local.codex import launch_codex
 
@@ -102,6 +124,7 @@ def codex(argv: List[str]) -> int:
 
 COMMANDS: Dict[str, Callable[[List[str]], int]] = {
     "serve": serve, "daemon": daemon, "send": send, "status": status, "mcp": mcp, "install": install, "codex": codex,
+    "pre-push": pre_push, "takeover": takeover,
 }
 USAGE = f"usage: pastor {{{','.join(COMMANDS)}}} [options]"
 

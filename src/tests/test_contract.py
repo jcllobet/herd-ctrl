@@ -1,11 +1,16 @@
 import json
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 import tempfile
 import unittest
 from pathlib import Path
 
 from contract import (ACTS_BY_MODE, SCHEMAS, AgentCard, Budget, DataItem, Decision, DecisionRecord, Envelope,
-                             Message, Participant, PastorEvent, PlanStep, Reach, Receipt, Recipient, TaskPart, Thread,
+                             Message, Participant, PastorEvent, PlanStep, Reach, Receipt, Recipient, Thread,
                              Wake, parse)
+from contract.records import check_work_record
 from contract.schema import load_schemas
 from contract.platform import PastorError
 
@@ -31,9 +36,57 @@ class FixtureTest(unittest.TestCase):
                 self.assertTrue(caught.exception.message.startswith(case["path"] + ":"), caught.exception.message)
                 self.assertIn(name, caught.exception.hint)
 
+    def test_the_mock_serves_a_task_its_work_records_and_a_wake_claimed_once(self):
+        from contract import serve_mock
+        server = ThreadingHTTPServer(("127.0.0.1", 0), serve_mock.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}/v1/tasks/t_01JDA0"
+        with urllib.request.urlopen(base) as answer:
+            self.assertEqual(json.loads(answer.read())["state"], "completed")
+        with urllib.request.urlopen(base + "/records") as answer:
+            records = json.loads(answer.read())["records"]
+        self.assertEqual([r["seq"] for r in records], [1, 2])
+        for record in records:
+            check_work_record(record)
+        root = f"http://127.0.0.1:{server.server_address[1]}/v1/wakes"
+        with urllib.request.urlopen(root + "/next?agent=jan%2Ft3%23mock") as answer:
+            wake = json.loads(answer.read())["wake"]
+        claim = urllib.request.Request(f"{root}/{wake}/claim", data=b"{}", method="POST")
+        with urllib.request.urlopen(claim) as answer:
+            self.assertEqual(json.loads(answer.read())["state"], "claimed")
+        with self.assertRaises(urllib.error.HTTPError) as again:
+            urllib.request.urlopen(claim)
+        self.assertEqual(again.exception.code, 409)
+        again.exception.close()
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/v1/asks/q_01JDASK") as answer:
+            self.assertEqual(json.loads(answer.read())["state"], "answered")
+        intents = f"http://127.0.0.1:{server.server_address[1]}/v1/intents?repo=github.com/jcllobet/pastor-ai"
+        with urllib.request.urlopen(intents) as answer:
+            self.assertEqual([(i["file"], i["region"], i["state"]) for i in json.loads(answer.read())["intents"]],
+                             [("src/payments.py", "export", "parked")])
+        suggestions = f"http://127.0.0.1:{server.server_address[1]}/v1/suggestions"
+        made = urllib.request.Request(suggestions, method="POST", data=json.dumps(
+            {"repo": "github.com/acme/payments", "kind": "task", "title": "Drop the CSV header"}).encode())
+        with urllib.request.urlopen(made) as answer:
+            made = json.loads(answer.read())["id"]
+        declined = urllib.request.Request(f"{suggestions}/{made}/decline", method="POST", data=b'{"reason": "not now"}')
+        with urllib.request.urlopen(declined) as answer:
+            self.assertEqual(json.loads(answer.read())["state"], "declined")
+        with urllib.request.urlopen(suggestions + "?repo=github.com/acme/payments") as answer:
+            self.assertEqual([s["state"] for s in json.loads(answer.read())["suggestions"]], ["accepted", "declined"])
+        handoff = f"http://127.0.0.1:{server.server_address[1]}/v1/handoffs/h_01JDA0/claim"
+        with urllib.request.urlopen(urllib.request.Request(handoff, data=b"{}", method="POST")) as answer:
+            self.assertEqual(json.loads(answer.read())["task"]["controller"], "jan/claude-code#tk9f2c1e0a")
+        with self.assertRaises(urllib.error.HTTPError) as again:
+            urllib.request.urlopen(urllib.request.Request(handoff, data=b"{}", method="POST"))
+        self.assertEqual(again.exception.code, 409)
+        again.exception.close()
+
     def test_the_mock_feed_matches_the_frozen_event_schema(self):
         lines = (CONTRACT / "mock-events.jsonl").read_text().splitlines()
-        self.assertEqual(len(lines), 58)
+        self.assertEqual(len(lines), 66)
         for line in lines:
             parse("event@1", json.loads(line))
 
@@ -46,7 +99,7 @@ class TypesTest(unittest.TestCase):
         (Receipt, "receipt@1", ()), (Thread, "thread@1", ()), (Participant, "thread@1", ("participants", "items")),
         (Decision, "decision@1", ()), (Budget, "decision@1", ("budget",)),
         (DecisionRecord, "decision_record@1", ()), (PlanStep, "decision_record@1", ("plan", "items")),
-        (TaskPart, "task_part@1", ()), (PastorEvent, "event@1", ()), (Wake, "wake@1", ()),
+        (PastorEvent, "event@1", ()), (Wake, "wake@1", ()),
     ]
 
     def test_each_typed_shape_has_its_schemas_required_and_optional_keys(self):

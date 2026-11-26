@@ -2,7 +2,6 @@ import argparse
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import threading
@@ -14,9 +13,10 @@ from typing import Dict, List, Optional
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, SRC)
 
-from contract import parse
 from local.daemon.model import agent_id
 from local.negotiator.cli import _find
+from tests.board_serve import ServedHub, free_ports, port_range
+from tests.live_presence import DAEMON_KEYS, daemon_started
 
 SPACE = "github.com/jcllobet/pastor-ai"
 PRIVATE_WORDS = re.compile(r"\b(adyen|stripe|q1)\b", re.I)
@@ -88,14 +88,9 @@ sys.exit(done.returncode)
 '''
 
 
-def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def post(url: str, body: dict, token: Optional[str] = None) -> tuple:
     headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    headers.update({KEY_HEADER: key for daemon, key in DAEMON_KEYS.items() if url.startswith(daemon + "/")})
     request = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -133,20 +128,12 @@ class Events(threading.Thread):
 
 class Stack:
 
-    def __init__(self, folder: str, jan_cli: str):
+    def __init__(self, folder: str, jan_cli: str, ports: range):
         self.folder, self.procs = folder, []
         python, main = sys.executable, os.path.join(SRC, "pastor.py")
-        tokens = os.path.join(folder, "tokens.json")
-        hub_env = {**os.environ, "PASTOR_DECISION_DEADLINE_S": str(DEADLINE_S), "PASTOR_HOME": os.path.join(folder, "hub")}
-        hub_log = open(os.path.join(folder, "hub.log"), "w")
-        hub = subprocess.Popen([python, main, "serve", "--db", os.path.join(folder, "hub.sqlite3"),
-                                "--bind", "127.0.0.1", "--port", "0", "--bootstrap-owner-tokens", tokens],
-                               stdout=subprocess.PIPE, stderr=hub_log, text=True, env=hub_env)
-        self.procs.append(hub)
-        self.hub = hub.stdout.readline().strip()
-        assert self.hub.startswith("http://"), "the hub did not start; see hub.log"
-        with open(tokens) as file:
-            self.tokens = json.load(file)
+        self.served = ServedHub(folder, ports, env={"PASTOR_DECISION_DEADLINE_S": str(DEADLINE_S)}).start()
+        self.hub, self.tokens = self.served.url, self.served.tokens
+        daemon_ports = free_ports(ports, len(OWNERS))
         self.daemons: Dict[str, str] = {}
         real = _find("claude")
         for owner in OWNERS:
@@ -157,17 +144,18 @@ class Stack:
             with open(os.path.join(tap_bin, "claude"), "w") as out:
                 out.write(TAP.format(python=python, real=real))
             os.chmod(os.path.join(tap_bin, "claude"), 0o755)
-            port = free_port()
+            port = daemon_ports.pop(0)
             env = {**os.environ, "PASTOR_HOME": home, "PATH": tap_bin + os.pathsep + os.environ["PATH"],
                    "NEGOTIATOR_TAP_DIR": calls, "PASTOR_NEGOTIATOR": jan_cli if owner == "jan" else "claude"}
             log = open(os.path.join(folder, f"daemon-{owner}.log"), "w")
             daemon = subprocess.Popen([python, main, "daemon", "--hub", self.hub, "--owner", owner,
-                                       "--token-file", tokens, "--port", str(port), "--space", SPACE],
+                                       "--token-file", self.served.tokens_file, "--port", str(port), "--space", SPACE],
                                       stdout=subprocess.PIPE, stderr=log, text=True, env=env)
             self.procs.append(daemon)
             ready = daemon.stdout.readline()
             assert ready.startswith("ready"), f"the {owner} daemon did not start; see daemon-{owner}.log"
             self.daemons[owner] = f"http://127.0.0.1:{port}"
+            daemon_started(self.daemons[owner], home)
 
     def session(self, owner: str, project: str, transcript: str) -> str:
         harness, session = OWNERS[owner]["harness"], f"live-{owner}-{os.path.basename(self.folder)}"
@@ -184,7 +172,8 @@ class Stack:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 proc.kill()
-        os.remove(os.path.join(self.folder, "tokens.json"))
+        self.served.close()
+        os.remove(self.served.tokens_file)
 
 
 def seed(folder: str, owner: str) -> tuple:
@@ -219,23 +208,6 @@ def leaked_words(events: Events, thread: str) -> List[str]:
     return sorted({word.lower() for text in outgoing for word in PRIVATE_WORDS.findall(text)})
 
 
-def task_parts(blocks: Optional[List[dict]]) -> bool:
-    try:
-        return bool(blocks) and all(b["schema"] == "task_plan@1" and parse("task_plan@1", b["value"]) for b in blocks)
-    except Exception:
-        return False
-
-
-def judge_task(events: Events, thread: str, started: float) -> dict:
-    acts = acts_of(events, thread)
-    first = next((a for a in acts if a["act"] in PROPOSALS), None)
-    leaked = leaked_words(events, thread)
-    return {"thread": thread, "outcome": "proposed" if first else "none", "seconds": round(time.monotonic() - started, 1),
-            "decided_by": None, "record": None, "plan": first and first["data"], "acts": acts, "reports": [],
-            "owners_told_from_one_record": None, "first_proposal_has_task_parts": task_parts(first and first["data"]),
-            "private_words_sent": leaked, "passed": task_parts(first and first["data"]) and not leaked}
-
-
 def judge(events: Events, thread: str, started: float) -> dict:
     ended = {e["type"]: e for e in events.of(thread) if e["type"] in ("decision.made", "decision.escalated",
                                                                       "decision.timed_out")}
@@ -265,12 +237,6 @@ def scenario(stack: Stack, events: Events, name: str, agents: Dict[str, str]) ->
                             {"app": "coding.conflict", "topic": "refund() in src/payments.py",
                              "with": [agents["jan"], agents["jesus"]], "mode": "first_come"},
                             stack.tokens["jesus"]["owner"])
-    elif name == "task":
-        status, body = post(stack.hub + "/v1/threads/open",
-                            {"app": "task", "topic": "Ship partial refunds with a processing fee and the Charge rename "
-                                                     "in one release: split the work into parts, one owner each",
-                             "with": [agents["jesus"], agents["jan"]], "mode": "peers"},
-                            stack.tokens["jesus"]["owner"])
     else:
         status, body = post(stack.daemons["jesus"] + "/local/pastor_discuss",
                             {"caller": {"session": agents["jesus"]},
@@ -280,8 +246,6 @@ def scenario(stack: Stack, events: Events, name: str, agents: Dict[str, str]) ->
     thread = body["thread"]["id"]
 
     def settled() -> bool:
-        if name == "task":
-            return any(e["data"]["act"] in PROPOSALS for e in events.of(thread, "decision.act"))
         kinds = {e["type"] for e in events.of(thread)}
         if "decision.made" in kinds:
             return len(events.of(thread, "report.delivered")) >= 2
@@ -292,8 +256,7 @@ def scenario(stack: Stack, events: Events, name: str, agents: Dict[str, str]) ->
     deadline_ms = opened["data"]["budget"]["deadline_ms"]
     wait_until(settled, max(0.0, deadline_ms / 1000 - time.time()) + 30)
     time.sleep(1)
-    verdict = judge_task if name == "task" else judge
-    return dict(verdict(events, thread, started), budget_s=round((deadline_ms - opened["at_ms"]) / 1000))
+    return dict(judge(events, thread, started), budget_s=round((deadline_ms - opened["at_ms"]) / 1000))
 
 
 def calls_of(folder: str) -> List[dict]:
@@ -315,9 +278,9 @@ def calls_of(folder: str) -> List[dict]:
     return out
 
 
-def run(folder: str, scenarios: List[str], jan_cli: str) -> dict:
+def run(folder: str, scenarios: List[str], jan_cli: str, ports: range) -> dict:
     os.makedirs(folder)
-    stack = Stack(folder, jan_cli)
+    stack = Stack(folder, jan_cli, ports)
     events = Events(stack.hub, stack.tokens["jesus"]["frontend"])
     events.start()
     try:
@@ -339,10 +302,12 @@ def run(folder: str, scenarios: List[str], jan_cli: str) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description="Live negotiation: two owners' agents settle a refund() clash "
+                                                 "through real negotiator CLI calls.")
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--scenarios", default="first_come,peers,task")
+    parser.add_argument("--scenarios", default="first_come,peers")
     parser.add_argument("--jan-cli", default="claude", choices=("claude", "codex"))
+    parser.add_argument("--ports", default="8810-8814", help="the range for the Board's, the hub's and the daemons' ports")
     parser.add_argument("--name", default="l10", help="evidence goes under verify-runs/<name>-<timestamp>")
     args = parser.parse_args()
     if not _find("claude"):
@@ -352,11 +317,11 @@ def main() -> int:
     evidence = os.path.join(os.path.expanduser("~/Documents/agent-mesh/research/verify-runs"), f"{args.name}-{stamp}")
     runs = []
     for n in range(1, args.runs + 1):
-        result = run(os.path.join(evidence, f"run-{n}"), args.scenarios.split(","), args.jan_cli)
+        result = run(os.path.join(evidence, f"run-{n}"), args.scenarios.split(","), args.jan_cli,
+                     port_range(args.ports))
         runs.append(result)
         for s in result["scenarios"]:
-            judged = (f"first proposal has task parts={s['first_proposal_has_task_parts']}" if s["scenario"] == "task"
-                      else f"both owners from one record={s['owners_told_from_one_record']}")
+            judged = f"both owners from one record={s['owners_told_from_one_record']}"
             print(f"run {n} {s['scenario']:<10} {s['outcome']:<9} {s['seconds']:>6}s of {s['budget_s']}s  decided_by={s['decided_by']}  "
                   f"acts={[a['act'] for a in s['acts']]}  {judged}  "
                   f"private words sent={s['private_words_sent']}  {'PASS' if s['passed'] else 'FAIL'}", flush=True)

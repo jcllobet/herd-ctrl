@@ -2,7 +2,7 @@ import json
 import re
 import threading
 import time
-from typing import Dict, Iterator, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional
 
 from contract import PastorEvent, parse
 from hub.db import transaction
@@ -57,30 +57,35 @@ def append(tx, *, space: str, type: str, actor: str, data: dict, thread: Optiona
     return event
 
 
-def _after(db, space: Optional[str], cursor: str) -> List[PastorEvent]:
-    with transaction(db, write=False) as tx:
-        if space is None:
-            rows = tx.execute("SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?", (cursor, BATCH))
-        else:
-            rows = tx.execute("SELECT * FROM events WHERE space = ? AND id > ? ORDER BY id LIMIT ?",
-                              (space, cursor, BATCH))
-        return [{"id": r["id"], "space": r["space"], "at_ms": r["at_ms"], "type": r["type"], "actor": r["actor"],
-                 "thread": r["thread"], "data": json.loads(r["data"])} for r in rows]
+Visible = Callable[[object, List[PastorEvent]], Optional[List[PastorEvent]]]
 
 
-def stream(db, space: Optional[str], after: Optional[str], ping_s: float,
-           stop: threading.Event) -> Iterator[Optional[PastorEvent]]:
+def _after(tx, space: Optional[str], cursor: str) -> List[PastorEvent]:
+    if space is None:
+        rows = tx.execute("SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?", (cursor, BATCH))
+    else:
+        rows = tx.execute("SELECT * FROM events WHERE space = ? AND id > ? ORDER BY id LIMIT ?", (space, cursor, BATCH))
+    return [{"id": r["id"], "space": r["space"], "at_ms": r["at_ms"], "type": r["type"], "actor": r["actor"],
+             "thread": r["thread"], "data": json.loads(r["data"])} for r in rows]
+
+
+def stream(db, space: Optional[str], after: Optional[str], ping_s: float, stop: threading.Event,
+           visible: Visible) -> Iterator[Optional[PastorEvent]]:
     cursor = after if after and CURSOR.match(after) else ""
     signal = _signal(db)
     last_sent = time.monotonic()
     while not stop.is_set():
         seen = signal.version
-        events = _after(db, space, cursor)
-        for event in events:
+        with transaction(db, write=False) as tx:
+            batch = _after(tx, space, cursor)
+            shown = visible(tx, batch)
+        if shown is None:
+            return
+        for event in shown:
             yield event
-            cursor = event["id"]
             last_sent = time.monotonic()
-        if events:
+        if batch:
+            cursor = batch[-1]["id"]
             continue
         while not stop.is_set():
             remaining = last_sent + ping_s - time.monotonic()

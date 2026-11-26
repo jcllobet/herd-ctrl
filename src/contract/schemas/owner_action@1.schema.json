@@ -8,27 +8,20 @@
       "minLength": 1,
       "maxLength": 200
     },
-    "part": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 200
-    },
     "choice": {
       "type": "string",
       "enum": [
         "decide",
         "veto",
         "reopen",
-        "mode",
-        "unblock",
-        "drop",
-        "lift"
+        "mode"
       ]
     },
     "value": {}
   },
   "additionalProperties": false,
   "required": [
+    "decision",
     "choice"
   ]
 }

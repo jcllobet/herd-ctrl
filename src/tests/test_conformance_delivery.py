@@ -7,11 +7,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from hub import delivery, registry
+from hub import delivery, network, registry
 from hub.db import open_db, transaction
 from contract.platform import PastorError, fake_clock, new_id
 from tests.models import checker
 from tests.models import delivery as model
+from boardlink import Board
+from tests.fake_board import FakeBoard
 
 DEPTH = 12
 RANDOM_WALKS = 150
@@ -51,6 +53,7 @@ class World:
     @staticmethod
     def _join(tx, agent: str, owner: str, kind: str):
         role = "hosted" if kind == "hosted_agent" else "agent"
+        network.found(tx, owner)
         token = registry.register_agent(tx, {"agent": agent, "owner": owner, "space": "demo", "kind": kind}, role)
         return registry.authenticate(tx, token)
 
@@ -137,12 +140,14 @@ class Walker:
         self.template = os.path.join(folder, "template.sqlite3")
         open_db(self.template)
         self.walked = 0
+        self.board = FakeBoard()
 
     def walk(self, path) -> None:
         self.walked += 1
         file = os.path.join(self.folder, f"walk{self.walked}.sqlite3")
         shutil.copyfile(self.template, file)
         db = open_db(file)
+        db.board = Board(self.board.url, self.board.token)
         try:
             with fake_clock(START) as clock:
                 first = path[0][1]
@@ -255,6 +260,7 @@ class DeliveryConformanceTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.walker = Walker(folder.name)
+        self.addCleanup(self.walker.board.close)
 
     def test_the_model_itself_holds(self):
         report = checker.check(model.model())
@@ -284,9 +290,9 @@ class DeliveryConformanceTest(unittest.TestCase):
     def test_the_walk_fails_when_expire_due_stops_telling_the_sender(self):
         spec, tell = model.model(), delivery._tell
 
-        def nudges_only(tx, kind, message, recipients, now):
+        def nudges_only(tx, kind, message, space, recipients, now):
             if kind == delivery.NUDGE:
-                tell(tx, kind, message, recipients, now)
+                tell(tx, kind, message, space, recipients, now)
 
         for ending in ("TtlExpiresSenderTold", "ReplyDeadlinePassesSenderTold"):
             with self.subTest(ending):

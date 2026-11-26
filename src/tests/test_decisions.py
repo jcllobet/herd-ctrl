@@ -173,7 +173,7 @@ class RecordTest(HubCase):
         thread, decision = self.table.open()
         self.assertRecordedOnce(thread, decision["id"])
         with self.assertRaises(PastorError) as raised, transaction(self.hub.db) as tx:
-            decisions._write_record(tx, decisions._get(tx, decision["id"]), OPENED_MS, "hub")
+            decisions._write_record(tx, decisions._get(tx, decision["id"], SPACE), OPENED_MS, "hub")
         self.assertEqual(raised.exception.code, "invalid_state")
 
 
@@ -192,7 +192,7 @@ class ActRulesTest(HubCase):
         self.table.add("jan/codex#2")
         self.table.add(GROK, kind="hosted_agent")
         with transaction(self.hub.db) as tx:
-            decisions.join(tx, thread=thread, agent=GROK, role="observer")
+            decisions.join(tx, thread=thread, space=SPACE, agent=GROK, role="observer")
         self.refused(self.table.act(GROK, "share_context", thread), 403, "forbidden")
         self.refused(self.table.act("jan/codex#2", "share_context", thread), 403, "forbidden")
         envelope = self.table.envelope(JAN, "share_context", thread)
@@ -267,7 +267,7 @@ class ActRulesTest(HubCase):
         self.assertEqual((status, body["error"]), (400, "invalid_input"))
         thread, _ = self.table.open(names=(JAN, "jan/codex#2", "jan/codex#3"), mode="debate")
         with self.assertRaises(PastorError), transaction(self.hub.db) as tx:
-            decisions.join(tx, thread=thread, agent="jesus/claude-code#4")
+            decisions.join(tx, thread=thread, space=SPACE, agent="jesus/claude-code#4")
 
     def test_the_deadline_grows_with_a_slow_hosted_party(self):
         self.table.add(GROK, kind="hosted_agent", reply_s=120)
@@ -279,7 +279,7 @@ class ActRulesTest(HubCase):
     def test_a_thread_has_one_decision_at_a_time(self):
         thread, _ = self.table.open()
         with self.assertRaises(PastorError) as raised, transaction(self.hub.db) as tx:
-            decisions.open_decision(tx, thread=thread, question="again")
+            decisions.open_decision(tx, thread=thread, space=SPACE, question="again")
         self.assertEqual(raised.exception.code, "invalid_state")
 
     def test_budgets_come_from_the_environment_and_reject_nonsense(self):
@@ -311,21 +311,6 @@ class OwnerRouteTest(HubCase):
                      {"decision": decision["id"], "choice": "decide", "value": {"steps": "all"}}):
             with self.subTest(body=body):
                 self.refused(self.hub.post("/v1/owner", body, token), 400, "invalid_input")
-
-    def test_a_part_choice_is_501_until_tasks_registers_its_handler_then_goes_to_it(self):
-        token = self.hub.owner_tokens["jesus"]
-        with mock.patch.dict(decisions._part_choices, clear=True):
-            self.refused(self.hub.post("/v1/owner", {"part": "p_1", "choice": "drop"}, token), 501, "not_built")
-        calls = []
-
-        def handler(tx, caller, body):
-            calls.append((caller.owner, body))
-            return {"part": body["part"], "status": "dropped"}
-
-        with mock.patch.dict(decisions._part_choices, {"handler": handler}):
-            self.assertEqual(self.hub.post("/v1/owner", {"part": "p_1", "choice": "drop", "value": {"cascade": True}}, token),
-                             (200, {"part": "p_1", "status": "dropped"}))
-        self.assertEqual(calls, [("jesus", {"part": "p_1", "choice": "drop", "value": {"cascade": True}})])
 
     def test_owners_set_the_mode_before_resolving_and_the_stricter_wins(self):
         _, decision = self.table.open()
@@ -361,21 +346,6 @@ class SeamsTest(HubCase):
             self.refused(self.table.act(JESUS, "share_context", thread), 409, "invalid_state")
         self.assertEqual(self.table.show(thread)["decision"]["phase"], "open")
         self.assertEqual(self.table.events("decision.act", thread), [])
-
-    def test_proposal_of_returns_the_agreed_split_and_the_record_holds_one_step_per_part(self):
-        thread, decision = self.table.open(app="task")
-        self.table.shared(thread)
-        split = {"schema": "task_plan@1", "value": {"parts": [
-            {"goal": "endpoint", "done_means": "test passes", "assignee": JESUS, "areas": ["src/api.py"]},
-            {"goal": "CSV writer", "done_means": "rows match", "assignee": JAN, "needs": [0]}]}}
-        proposal = self.table.envelope(JAN, "propose", thread, data=[split])
-        self.hub.post("/v1/decide", proposal, self.table.tokens[JAN])
-        self.table.ok(JESUS, "accept", thread)
-        with transaction(self.hub.db, write=False) as tx:
-            self.assertEqual(decisions.proposal_of(tx, decision["id"]), proposal)
-        record = self.recorded(thread)["record"]
-        self.assertEqual(record["plan"], [{"step": 1, "agent": JESUS, "does": "endpoint", "refs": ["src/api.py"]},
-                                          {"step": 2, "agent": JAN, "does": "CSV writer"}])
 
     def test_steps_are_done_in_plan_order_by_their_own_agent(self):
         thread, _ = self.table.open()

@@ -1,0 +1,70 @@
+---
+title: "Unfinished work: saved off the laptop, region parked on the task"
+---
+stateDiagram-v2
+  direction LR
+  state "Legend" as legend {
+    lg0: agents
+    lg1: owner
+  }
+  class lg0 blue
+  class lg1 orange
+  state "At the same time" as all {
+    state "Work" as r0 {
+      s0: Jesus's agent working, nothing edited
+      s1: Jesus's agent edited, not yet saved
+      s2: Paused, nothing edited
+      s3: Jesus's agent edited, saved in the record
+      s4: Jan's agent works from the record
+      s5: Back on the board with its record
+      s6: Paused, newest edits only on the laptop
+      s7: Paused, edits saved in the record
+      s8: Finished, on main
+      [*] --> s0
+      s0 --> s1: the agent edits a file
+      s0 --> s2: the agent stops: out of usage, closed or asleep
+      s1 --> s3: the daemon saves the edits off the laptop
+      s1 --> s6: the agent stops: out of usage, closed or asleep
+      s1 --> s7: the agent stops: out of usage, closed or asleep
+      s2 --> s4: Jan's agent takes the task
+      s2 --> s5: the park deadline passes
+      s2 --> s0: Jesus's agent resumes
+      s1 --> s8: the agent pushes and finishes
+      s3 --> s7: the agent stops: out of usage, closed or asleep
+      s3 --> s1: the agent edits a file
+      s4 --> s8: Jan's agent pushes and finishes
+      s6 --> s4: Jan's agent takes the task
+      s6 --> s5: the park deadline passes
+      s7 --> s3: Jesus's agent resumes
+      s7 --> s4: Jan's agent takes the task
+      s7 --> s5: the park deadline passes
+      s3 --> s8: the agent pushes and finishes
+      s6 --> s1: Jesus's agent resumes
+    }
+    --
+    state "Region" as r1 {
+      s9: Held by Jesus's agent
+      s10: Parked on the task
+      s11: Held by Jan's agent
+      s12: Free
+      [*] --> s9
+      s9 --> s10: the agent stops: out of usage, closed or asleep
+      s10 --> s11: Jan's agent takes the task
+      s10 --> s12: the park deadline passes
+      s10 --> s9: Jesus's agent resumes
+      s9 --> s12: the agent pushes and finishes [unless Jesus's agent working, nothing edited]
+      s11 --> s12: Jan's agent pushes and finishes
+    }
+  }
+  class s0 blue
+  class s1 blue
+  class s2 blue
+  class s3 blue
+  class s4 blue
+  class s5 orange
+  class s6 blue
+  class s7 blue
+  class s8 blue
+  class s9 blue
+  class s10 blue
+  class s11 blue

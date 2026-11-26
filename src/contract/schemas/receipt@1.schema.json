@@ -21,7 +21,8 @@
         "read",
         "acked",
         "expired",
-        "unanswered"
+        "unanswered",
+        "dropped"
       ]
     },
     "attempts": {
@@ -45,6 +46,20 @@
         "webhook",
         "poll",
         "frontend",
+        "resume",
+        null
+      ]
+    },
+    "waiting_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "offline",
+        "busy",
+        "no_session",
+        "limited",
         null
       ]
     }

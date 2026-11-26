@@ -1,0 +1,72 @@
+78 ▐▛███▛█ClaudeCodev2.1.330
+▝▜██████▀Haiku5.5·ClaudeAPI
+ ▝▝▝▝/Users/jesusmanuelrg/Documents/pastor-v2-scratch/token-sharing/usage/tui
+
+▎AutomodeisnowClaudeCode'sdefaultpermissionmode.
+▎AutomodeletsClaudehandlepermissionpromptsautomatically.Claudecheckseachtoolcallforriskyactionsandpromptinjectionbefore
+▎executing,runstheonesitassessesaslower-risk,andblockstherest.
+▎https://code.claude.com/docs/en/permission-modes
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+⏵⏵automodeon◐medium·/effort
+ (shift+tab to cycle) · ← for agents
+[>0qprobe-status                                       
+⏵⏵automodeon (shift+tabtocycle)·←foragents
+tuiturn1replywithoneword 
+❯ tui turn 1 reply with one word                                                                                                            ✶ Symbioting… (running UserPromptSubmit hook · 0s)────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+probe-status◐medium·/effort
+⏵⏵automodeon (shift+tabtocycle)·esctointerrupt·←foragents
+
+
+
+
+
+
+
+⏺STUB-OK✶ Symbioting… (running Stop hook · 0s)❯  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+probe-status◐medium·/effort
+⏵⏵automodeon (shift+tabtocycle)·esctointerrupt·←foragents
+✻Churned for 0s · done 3:09 AM❯ ← for agents
+
+
+
+tuiturn2replywithoneword 
+
+
+
+❯ tui turn 2 reply with one word                                                                                                            · Infusing… (running UserPromptSubmit hook · 0s)  ⎿  Tip: Sart small, ask Claude for a plan, and check its edits
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+probe-status
+⏵⏵automodeon (shift+tabtocycle)·esctointerrupt
+
+
+
+
+
+
+
+
+⏺STUB-OK·Infusing… (running Stop hook · 0s)────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────❯  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────probe-status                                           You've used 85% of your 5-hour limit · resets 5:09am (Europe/Madrid)
+⏵⏵automodeon (shift+tabtocycle)·esctointerrupt
+✻Worked for 0s · done 3:09 AM❯ 
+tuiturn3replywithoneword 
+
+
+
+❯ tui turn 3 reply with one word                                                                                                            ✢ Gusting… (running UserPromptSubmit hook · 0s)  ⎿  Tip: Use Plan Mode to prepare for a complex request before making changes. Press shift+tab twice to enable.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯  
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+probe-statusYou'veused85%ofyour5-hourlimit·resets5:09am(Europe/Madrid)
+⏵⏵automodeon (shift+tabtocycle)·esctointerrupt
+  ⎿  You've hit your 5-hour limit · resets 5:09am (Europe/Madrid)⏺ Usage limitreched ·set to continue automatically a5:09am❯ ⚠ Usage limit reached · limit resets 5:09am  Continuing automatically at 5:09am · Esc to cancel
+probe-statusYou'veused85%ofyour5-hourlimit·resets5:09am(Europe/Madrid)
+⏵⏵automodeon (shift+tabtocycle)
+
+

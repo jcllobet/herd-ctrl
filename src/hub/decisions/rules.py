@@ -160,7 +160,7 @@ def _resolving(d: DecisionState) -> None:
 
 def _needs_plan(a: Act) -> Plan:
     if not a.plan:
-        raise PastorError("invalid_input", f"$.data: {a.name} carries a plan@1 or task_plan@1 value",
+        raise PastorError("invalid_input", f"$.data: {a.name} carries a plan@1 value",
                           "Put the plan's steps in data, so the record holds exactly what was agreed (D12).")
     return a.plan
 

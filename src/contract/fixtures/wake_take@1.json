@@ -1,0 +1,13 @@
+{
+  "valid": [
+    {}
+  ],
+  "invalid": [
+    {
+      "path": "$.agent",
+      "value": {
+        "agent": "jesus/claude-code#1a2b3c4d"
+      }
+    }
+  ]
+}

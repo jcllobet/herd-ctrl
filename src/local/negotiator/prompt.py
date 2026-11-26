@@ -29,8 +29,6 @@ ACT_HELP = {
 
 SHAPES = {
     "plan": '[{"agent": "<party id>", "does": "<one concrete step>", "refs": ["<file or file#symbol>"]}]',
-    "parts": ('[{"goal": "<one part of the task>", "done_means": "<how to check it>", "assignee": "<party id>", '
-              '"areas": ["<file or folder>"], "needs": [<index of an earlier part>]}]'),
 }
 
 
@@ -125,8 +123,6 @@ def _plan_lines(data: Sequence[dict]) -> List[str]:
         for step in value.get("steps") or []:
             refs = f" ({', '.join(step.get('refs') or [])})" if step.get("refs") else ""
             lines.append(f"  {step.get('step')}. {step.get('agent')}: {step.get('does')}{refs}")
-        for i, part in enumerate(value.get("parts") or []):
-            lines.append(f"  part {i}: {part.get('assignee')}: {part.get('goal')} (done means: {part.get('done_means')})")
     return lines
 
 
@@ -140,7 +136,7 @@ def _render(s: Said, me: str) -> str:
 
 
 def build(*, me: str, owner: str, decision: dict, turn: Turn, said: Sequence[Said], owner_file: Owner,
-          session: str, topic: str, task: bool) -> str:
+          session: str, topic: str) -> str:
     budget = decision["budget"]
     phase = decision["phase"] if turn.acts == ("share_context",) else "resolving"
     about = f"\nThread topic: {topic}" if topic else ""
@@ -155,7 +151,7 @@ def build(*, me: str, owner: str, decision: dict, turn: Turn, said: Sequence[Sai
         answering = f"\nThe {what} is {turn.answers.id} from {turn.answers.by}.\n"
     choices = "\n".join(f"- {act}: {ACT_HELP[act]}" for act in turn.acts)
     plan_acts = [act for act in turn.acts if act in PLAN_ACTS]
-    field = "parts" if task else "plan"
+    field = "plan"
     plan_rule = (f'Give "{field}" only with {" or ".join(plan_acts)}, and leave it out otherwise.'
                  if plan_acts else f'Leave out "{field}".')
     return f"""You are the Pastor negotiator for {me}, a coding agent that works for {owner}. Other people's coding agents work in the same project. You speak for {owner} in one decision with them, so that {owner}'s agent can keep working.
@@ -193,20 +189,16 @@ Answer with one JSON object and nothing else, in this shape:
 """
 
 
-def schema(turn: Turn, parties: Sequence[str], task: bool) -> dict:
+def schema(turn: Turn, parties: Sequence[str]) -> dict:
     def strict(**properties) -> dict:
         return {"type": "object", "additionalProperties": False, "required": list(properties),
                 "properties": properties}
 
     strings = {"type": "array", "items": {"type": "string"}}
     party = {"type": "string", "enum": list(parties)}
-    if task:
-        item = strict(goal={"type": "string"}, done_means={"type": "string"}, assignee=party, areas=strings,
-                      needs={"type": "array", "items": {"type": "integer"}})
-    else:
-        item = strict(agent=party, does={"type": "string"}, refs=strings)
+    item = strict(agent=party, does={"type": "string"}, refs=strings)
     return strict(act={"type": "string", "enum": list(turn.acts)}, text={"type": "string"},
-                  **{"parts" if task else "plan": {"type": ["array", "null"], "items": item}})
+                  plan={"type": ["array", "null"], "items": item})
 
 
 def _resolve(name: object, parties: Sequence[str]) -> Optional[str]:
@@ -218,19 +210,7 @@ def _resolve(name: object, parties: Sequence[str]) -> Optional[str]:
     return matches[0] if len(matches) == 1 else None
 
 
-def _plan(answer: dict, parties: Sequence[str], task: bool) -> Optional[dict]:
-    if task:
-        parts = answer.get("parts")
-        if not isinstance(parts, list) or not parts:
-            return None
-        for part in parts:
-            if not isinstance(part, dict):
-                return None
-            if part.get("assignee") is not None:
-                part["assignee"] = _resolve(part["assignee"], parties)
-                if part["assignee"] is None:
-                    return None
-        return {"schema": "task_plan@1", "value": parse("task_plan@1", {"parts": parts})}
+def _plan(answer: dict, parties: Sequence[str]) -> Optional[dict]:
     steps = answer.get("plan")
     if not isinstance(steps, list) or not steps:
         return None
@@ -244,7 +224,7 @@ def _plan(answer: dict, parties: Sequence[str], task: bool) -> Optional[dict]:
     return {"schema": "plan@1", "value": parse("plan@1", {"steps": out})}
 
 
-def read_answer(raw: str, *, turn: Turn, me: str, thread: str, parties: Sequence[str], task: bool) -> Optional[dict]:
+def read_answer(raw: str, *, turn: Turn, me: str, thread: str, parties: Sequence[str]) -> Optional[dict]:
     start, end = raw.find("{"), raw.rfind("}")
     try:
         answer = json.loads(raw[start:end + 1]) if 0 <= start < end else None
@@ -261,7 +241,7 @@ def read_answer(raw: str, *, turn: Turn, me: str, thread: str, parties: Sequence
         envelope["in_reply_to"] = turn.answers.id
     try:
         if act in PLAN_ACTS:
-            block = _plan(answer, parties, task)
+            block = _plan(answer, parties)
             if block is None:
                 return None
             envelope["data"] = [block]

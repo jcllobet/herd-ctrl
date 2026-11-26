@@ -7,11 +7,12 @@ import unittest
 from collections import deque
 from unittest import mock
 
-from hub import decisions, registry, threads
+from hub import decisions, delivery, network, registry
 from hub.db import open_db, transaction
 from hub.decisions import rules
 from contract.platform import PastorError, fake_clock, now_ms
 from tests.models import checker, conv
+from tests.support import with_board
 
 DEPTH = 12
 WALKS = int(os.environ.get("PASTOR_CONFORMANCE_WALKS", "120"))
@@ -105,18 +106,20 @@ class Walk:
         self.ids = {"A": f"jesus/codex#a{n}", "B": f"jan/claude-code#b{n}", "G": f"jesus/grok{n}"}
         self.letters = {real: letter for letter, real in self.ids.items()}
         self.ids_used = itertools.count()
-        space = f"github.com/conformance/walk{n}"
+        space = self.space = f"github.com/conformance/walk{n}"
         with transaction(db) as tx:
             for letter, (owner, kind) in {"A": ("jesus", "local_harness"), "B": ("jan", "local_harness"),
                                           "G": ("jesus", "hosted_agent")}.items():
                 card = {"agent": self.ids[letter], "owner": owner, "space": space, "kind": kind}
                 if kind == "hosted_agent":
                     card["reach"] = {"inbound": ["webhook"], "outbound": ["mcp_remote"], "typical_reply_s": 60}
+                network.found(tx, owner)
                 registry.register_agent(tx, card, "hosted" if kind == "hosted_agent" else "agent")
                 registry.record_signal(tx, self.ids[letter], "webhook_healthy" if letter == "G" else "session_start")
-            self.thread = threads.open_thread(tx, space=space, app="discuss", topic="How do refund() changes land?",
+            self.thread = delivery.open_thread(tx, space=space, app="discuss", topic="How do refund() changes land?",
                                               opened_by=self.ids["A"], parties=[self.ids["A"], self.ids["B"]])["id"]
-            self.decision = decisions.open_decision(tx, thread=self.thread, question="How do refund() changes land?",
+            self.decision = decisions.open_decision(tx, thread=self.thread, space=space,
+                                                    question="How do refund() changes land?",
                                                     mode=REAL_MODE[mode])["id"]
         self.callers = {letter: registry.Caller(real, real.split("/")[0], "hosted" if letter == "G" else "agent", space)
                         for letter, real in self.ids.items()}
@@ -131,7 +134,7 @@ class Walk:
     def real(self, scores=None):
         with transaction(self.db, write=False) as tx:
             d = self.stored(tx)
-            members = threads.participants(tx, self.thread)
+            members = delivery.participants(tx, self.thread)
             parties = [m["agent"] for m in members if m["role"] == "party"]
             present = [p for p in parties if registry.presence_of(tx, p) != registry.OFFLINE]
             recorded = tx.execute("SELECT count(*) FROM decision_records WHERE decision = ?", (self.decision,)).fetchone()[0]
@@ -170,11 +173,11 @@ class Walk:
 
     def owner(self, choice):
         with transaction(self.db) as tx:
-            return decisions.owner_choice(tx, owner="jesus", decision=self.decision, choice=choice)
+            return decisions.owner_choice(tx, owner="jesus", decision=self.decision, space=self.space, choice=choice)
 
     def join(self, role, consenting=()):
         with transaction(self.db) as tx:
-            decisions.join(tx, thread=self.thread, agent=self.ids["G"], role=role,
+            decisions.join(tx, thread=self.thread, space=self.space, agent=self.ids["G"], role=role,
                            consenting=[self.ids[p] for p in consenting])
 
     def signal(self, letter, online):
@@ -271,6 +274,7 @@ class ReplayCase(unittest.TestCase):
         self.env.start()
         self.folder = tempfile.TemporaryDirectory()
         self.db = open_db(os.path.join(self.folder.name, "hub.sqlite3"))
+        with_board(self, self.db)
         self.clock_context = fake_clock(1_795_238_900_000)
         self.clock = self.clock_context.__enter__()
         self.walks = itertools.count()

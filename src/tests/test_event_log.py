@@ -7,12 +7,14 @@ import unittest
 from hub.db import open_db, transaction
 from hub.events import append, stream
 from contract.platform import PastorError, fake_clock
+from tests.support import with_board
 
 
 class EventLogTest(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.db = open_db(os.path.join(self.folder.name, "hub.sqlite3"))
+        with_board(self, self.db)
         self.stop = threading.Event()
 
     def tearDown(self):
@@ -24,7 +26,7 @@ class EventLogTest(unittest.TestCase):
             return [append(tx, space=space, type=type, actor="jan/claude-code#1", data={"n": i}) for i in range(n)]
 
     def take(self, space, after, count, ping_s=30.0):
-        items = stream(self.db, space, after, ping_s=ping_s, stop=self.stop)
+        items = stream(self.db, space, after, ping_s=ping_s, stop=self.stop, visible=lambda tx, batch: batch)
         return [next(items) for _ in range(count)]
 
     def test_ids_only_grow_even_when_the_clock_stands_still_or_goes_back(self):
@@ -67,7 +69,7 @@ class EventLogTest(unittest.TestCase):
         self.assertEqual(self.take(None, None, 2), [first, second])
 
     def test_a_new_event_wakes_the_stream_at_commit_not_at_the_next_ping(self):
-        items = stream(self.db, "a", None, ping_s=30.0, stop=self.stop)
+        items = stream(self.db, "a", None, ping_s=30.0, stop=self.stop, visible=lambda tx, batch: batch)
         arrived = []
         reader = threading.Thread(target=lambda: arrived.append((next(items), time.monotonic())), daemon=True)
         reader.start()

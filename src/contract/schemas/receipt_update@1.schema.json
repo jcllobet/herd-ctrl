@@ -25,7 +25,8 @@
         "steer",
         "webhook",
         "poll",
-        "frontend"
+        "frontend",
+        "resume"
       ]
     }
   },

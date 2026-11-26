@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import secrets
 import signal
 import sys
 import time
@@ -12,6 +13,38 @@ from contract.platform import PastorError, load_config
 
 DEFAULT_PORT = 8788
 PIDFILE = "daemon.json"
+KEY_FILE = "daemon.key"
+KEY_HEADER = "X-Pastor-Key"
+
+
+def key_file(home: str) -> str:
+    return os.path.join(home, KEY_FILE)
+
+
+def ensure_key(home: str) -> str:
+    path = key_file(home)
+    if not read_key(path):
+        os.makedirs(home, mode=0o700, exist_ok=True)
+        draft = f"{path}.{os.getpid()}.{secrets.token_hex(4)}"
+        fd = os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(f"{KEY_HEADER}: {secrets.token_hex(32)}\n")
+        try:
+            os.link(draft, path)
+        except FileExistsError:
+            pass
+        finally:
+            os.remove(draft)
+    return read_key(path)
+
+
+def read_key(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as file:
+            name, _, value = file.read().partition(":")
+    except OSError:
+        return ""
+    return value.strip() if name.strip() == KEY_HEADER else ""
 
 
 def daemon_url(explicit: Optional[str] = None) -> str:
@@ -46,7 +79,8 @@ def remove_pidfile(home: str) -> None:
 def request(url: str, path: str, body: Any = None, timeout: float = 20.0) -> Tuple[int, Any]:
     data = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(url + path, data=data, method="GET" if body is None else "POST",
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json",
+                                          KEY_HEADER: read_key(key_file(load_config().home))})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
             return response.status, json.loads(response.read() or b"null")
@@ -127,4 +161,20 @@ def stop(argv: List[str]) -> int:
     return 1
 
 
-COMMANDS = {"send": send, "status": status, "stop": stop}
+def takeover(argv: List[str]) -> int:
+    parser = argparse.ArgumentParser(prog="pastor takeover",
+                                     description="Stop a teammate's task your agent is working on, on your usage.")
+    parser.add_argument("action", choices=("stop",))
+    parser.add_argument("task", help="the task id, such as t_01JDA0")
+    parser.add_argument("--daemon", help="daemon URL")
+    args = parser.parse_args(argv)
+    url = daemon_url(args.daemon)
+    try:
+        code, body = request(url, "/takeover/stop", {"task": args.task})
+    except (URLError, OSError):
+        raise _down(url) from None
+    print(json.dumps(body, ensure_ascii=False))
+    return 0 if code < 300 else 1
+
+
+COMMANDS = {"send": send, "status": status, "stop": stop, "takeover": takeover}

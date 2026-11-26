@@ -46,8 +46,10 @@ class RegisterSessionFlowTest(unittest.TestCase):
                 self.signal(token, signal)
             with self.hub.stream(self.hub.owner_tokens["jan"], timeout=0.5) as events:
                 streamed = [events.next_event() for _ in range(4)]
-                for _ in range(180):
+                for second in range(1, 181):
                     clock.advance(1000)
+                    if second % 20 == 0:
+                        self.signal(token, "heartbeat")
                     self.hub.server.tick()
                 self.assertEqual(self.presence("jan/claude-code#9a1"), "busy_uninterruptible")
                 with self.assertRaises(OSError):

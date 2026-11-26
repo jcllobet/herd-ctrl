@@ -4,7 +4,7 @@ import os
 from typing import Callable, Dict, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 from contract import ACTS_BY_MODE, Decision, DecisionRecord, Envelope, Thread, parse
-from hub import delivery, registry, threads
+from hub import delivery, network, registry
 from hub.db import transaction
 from hub.decisions import engine, rules
 from hub.decisions.rules import Act, DecisionState, Facts
@@ -13,14 +13,12 @@ from contract.platform import PastorError, new_id, now_ms
 
 DECISION_ACTS = frozenset(act for acts in ACTS_BY_MODE.values() for act in acts) | {"step_done"}
 DECISION_CHOICES = ("decide", "veto", "reopen", "mode")
-PART_CHOICES = ("unblock", "drop", "lift")
 SLOW_REPLIES = 10
 COLUMNS = ("id, thread, question, mode, mode_set_by, controller, phase, per_party_messages, rounds, deadline_ms, "
            "quota_used, standing, vetoes, mode_changes, escalated_ms, state")
 
 Subscriber = Callable[[object, dict], None]
 _subscribers: Dict[str, Subscriber] = {}
-_part_choices: Dict[str, Callable[[object, object, dict], dict]] = {}
 
 
 class Policy(NamedTuple):
@@ -61,31 +59,34 @@ def subscribe(name: str, callback: Subscriber) -> None:
     _subscribers[name] = callback
 
 
-def handle_part_choices(handler: Callable[[object, object, dict], dict]) -> None:
-    _part_choices["handler"] = handler
-
-
 def _state(row) -> DecisionState:
     return rules.from_row(row, json.loads(row["quota_used"]), json.loads(row["standing"]), json.loads(row["state"]))
 
 
-def _get(tx, decision: str) -> DecisionState:
-    row = tx.execute(f"SELECT {COLUMNS} FROM decisions WHERE id = ?", (decision,)).fetchone()
+IN_SPACE = "thread IN (SELECT id FROM threads WHERE space = ?)"
+
+
+def _no_decision(decision: str) -> PastorError:
+    return PastorError("not_found", f"no decision {decision}", "Use a decision id from decision.opened.")
+
+
+def _get(tx, decision: str, space: str) -> DecisionState:
+    row = tx.execute(f"SELECT {COLUMNS} FROM decisions WHERE id = ? AND {IN_SPACE}", (decision, space)).fetchone()
     if row is None:
-        raise PastorError("not_found", f"no decision {decision}", "Use a decision id from decision.opened.")
+        raise _no_decision(decision)
     return _state(row)
 
 
-def _current(tx, thread: str, *, recorded: bool = False) -> Optional[DecisionState]:
-    query = (f"SELECT {COLUMNS} FROM decisions d WHERE thread = ?"
+def _current(tx, thread: str, space: str, *, recorded: bool = False) -> Optional[DecisionState]:
+    query = (f"SELECT {COLUMNS} FROM decisions d WHERE thread = ? AND {IN_SPACE}"
              + (" AND EXISTS (SELECT 1 FROM decision_records r WHERE r.decision = d.id)" if recorded else "")
              + " ORDER BY opened_ms DESC, rowid DESC LIMIT 1")
-    row = tx.execute(query, (thread,)).fetchone()
+    row = tx.execute(query, (thread, space)).fetchone()
     return _state(row) if row else None
 
 
 def _parties(tx, thread: str) -> Tuple[str, ...]:
-    return tuple(p["agent"] for p in threads.participants(tx, thread) if p["role"] == "party")
+    return tuple(p["agent"] for p in delivery.participants(tx, thread) if p["role"] == "party")
 
 
 def _deadline(tx, parties: Tuple[str, ...], now: int, pol: Policy) -> int:
@@ -180,10 +181,10 @@ def _synced(tx, d: DecisionState, facts: Facts) -> DecisionState:
     return after
 
 
-def open_decision(tx, *, thread: str, question: str, mode: str = "peers", mode_set_by: str = "default",
+def open_decision(tx, *, thread: str, space: str, question: str, mode: str = "peers", mode_set_by: str = "default",
                   controller: Optional[str] = None, shared: Sequence[str] = ()) -> Decision:
-    view = threads.thread_view(tx, thread)
-    current = _current(tx, thread)
+    view = delivery.thread_view(tx, thread, space)
+    current = _current(tx, thread, space)
     if current is not None and current.phase not in engine.FINAL:
         raise PastorError("invalid_state", f"{thread} already has the decision {current.id} in progress",
                           "Act in that decision, or open the new one after it ends.")
@@ -208,10 +209,6 @@ def _plan_from(value: dict, where: str) -> Optional[rules.Plan]:
     try:
         if "steps" in value:
             return tuple(parse("plan@1", value)["steps"])
-        if "parts" in value:
-            parts = parse("task_plan@1", value)["parts"]
-            return tuple({"step": i, "agent": part.get("assignee") or "unassigned", "does": part["goal"],
-                          **({"refs": part["areas"]} if part.get("areas") else {})} for i, part in enumerate(parts, 1))
     except PastorError as exc:
         raise PastorError("invalid_input", where + exc.message[1:], exc.hint) from None
     return None
@@ -224,7 +221,7 @@ def _parse_act(caller, envelope: Envelope) -> Act:
         raise PastorError("invalid_input", "$.thread: a decision act names its thread", "Use the thread id of the decision.")
     if envelope["act"] not in DECISION_ACTS:
         raise PastorError("act_not_allowed", f"{envelope['act']} is not a decision act",
-                          "Send say, ask and answer with /v1/send, and task part acts with /v1/tasks/act.")
+                          "Send say, ask and answer with /v1/send.")
     plan, mode, step = None, None, None
     for i, item in enumerate(envelope.get("data", [])):
         value, where = item["value"], f"$.data[{i}].value"
@@ -240,19 +237,21 @@ def _parse_act(caller, envelope: Envelope) -> Act:
 
 
 def _party(tx, caller, d: Optional[DecisionState], thread: str) -> DecisionState:
-    if d is None or d.space != caller.space:
+    if d is None:
         raise PastorError("not_found", f"no decision on thread {thread}",
                           "Open one with /v1/threads/open, or read the thread with /v1/threads/show.")
-    role = next((p["role"] for p in threads.participants(tx, thread) if p["agent"] == caller.agent), None)
+    role = next((p["role"] for p in delivery.participants(tx, thread) if p["agent"] == caller.agent), None)
     if role != "party":
         raise PastorError("forbidden", f"{caller.agent} is {'an observer' if role else 'not a participant'} of {thread}",
                           "Only the thread's parties act in its decision; observers never decide.")
     return d
 
 
-def _seen(tx, act_id: str) -> Optional[str]:
-    row = tx.execute("SELECT decision FROM decision_acts WHERE id = ?", (act_id,)).fetchone()
-    return row["decision"] if row else None
+def _seen(tx, caller, act_id: str) -> Optional[str]:
+    row = tx.execute("SELECT a.decision, t.space, a.actor AS sender FROM decision_acts a "
+                     "JOIN decisions d ON d.id = a.decision JOIN threads t ON t.id = d.thread WHERE a.id = ?",
+                     (act_id,)).fetchone()
+    return row["decision"] if delivery.replayed(row, caller, "act", act_id) else None
 
 
 def _send(tx, caller, envelope: Envelope, thread: str) -> None:
@@ -264,10 +263,10 @@ def act(tx, caller, envelope: Envelope) -> Decision:
     thread = envelope["thread"]
     if a.name == "step_done":
         return _step_done(tx, caller, envelope, a, thread)
-    d = _party(tx, caller, _current(tx, thread), thread)
-    seen = _seen(tx, a.id)
+    d = _party(tx, caller, _current(tx, thread, caller.space), thread)
+    seen = _seen(tx, caller, a.id)
     if seen is not None:
-        d = _get(tx, seen)
+        d = _get(tx, seen, caller.space)
         return _wire(d, _parties(tx, d.thread))
     facts = _facts(tx, d, policy())
     d = _synced(tx, d, facts)
@@ -278,8 +277,8 @@ def act(tx, caller, envelope: Envelope) -> Decision:
 
 
 def _step_done(tx, caller, envelope: Envelope, a: Act, thread: str) -> Decision:
-    d = _party(tx, caller, _current(tx, thread, recorded=True), thread)
-    if _seen(tx, a.id) is None:
+    d = _party(tx, caller, _current(tx, thread, caller.space, recorded=True), thread)
+    if _seen(tx, caller, a.id) is None:
         record = record_of(tx, d.id)
         step = rules.next_step(tuple(record["plan"]), tuple(record["steps_done"]), a.actor, a.step)
         record = {**record, "steps_done": sorted(record["steps_done"] + [step])}
@@ -308,11 +307,11 @@ def _owner_value(choice: str, value) -> Tuple[Optional[rules.Plan], Optional[str
     return None, None
 
 
-def owner_choice(tx, *, owner: str, decision: str, choice: str, value=None) -> Decision:
+def owner_choice(tx, *, owner: str, decision: str, space: str, choice: str, value=None) -> Decision:
     if choice not in DECISION_CHOICES:
-        raise PastorError("invalid_input", f"$.choice: {choice} applies to a part, not a decision",
+        raise PastorError("invalid_input", f"$.choice: {choice} is not a decision choice",
                           f"A decision takes {', '.join(DECISION_CHOICES)}.")
-    d = _get(tx, decision)
+    d = _get(tx, decision, space)
     facts = _facts(tx, d, policy())
     if owner not in {registry.card_of(tx, p)["owner"] for p in facts.parties}:
         raise PastorError("forbidden", f"{owner} has no agent among the parties of {decision}",
@@ -324,13 +323,13 @@ def owner_choice(tx, *, owner: str, decision: str, choice: str, value=None) -> D
     return _wire(after, facts.parties)
 
 
-def join(tx, *, thread: str, agent: str, role: str = "party", consenting=()) -> Thread:
-    d = _current(tx, thread)
+def join(tx, *, thread: str, space: str, agent: str, role: str = "party", consenting=()) -> Thread:
+    d = _current(tx, thread, space)
     live = d is not None and d.phase not in engine.FINAL
     parties = _parties(tx, thread)
     if live and role == "party" and agent not in parties:
         rules.check_limit(d.mode, parties + (agent,))
-    joined = threads.join(tx, thread=thread, agent=agent, role=role, consenting=consenting)
+    joined = delivery.join(tx, thread=thread, space=space, agent=agent, role=role, consenting=consenting)
     if live:
         _synced(tx, d, _facts(tx, d, policy()))
     return joined
@@ -350,24 +349,16 @@ def _settle(tx, d: DecisionState, pol: Policy) -> None:
 def tick(db) -> None:
     pol = policy()
     with transaction(db, write=False) as tx:
-        due = [row["id"] for row in tx.execute(
-            f"SELECT id FROM decisions WHERE phase NOT IN ({', '.join('?' * len(engine.FINAL))}) ORDER BY opened_ms",
-            engine.FINAL)]
-    for decision in due:
+        due = tx.execute(f"SELECT d.id, t.space FROM decisions d JOIN threads t ON t.id = d.thread WHERE d.phase "
+                         f"NOT IN ({', '.join('?' * len(engine.FINAL))}) ORDER BY d.opened_ms", engine.FINAL).fetchall()
+    for decision, space in due:
         with transaction(db) as tx:
-            _settle(tx, _get(tx, decision), pol)
+            _settle(tx, _get(tx, decision, space), pol)
 
 
 def record_of(tx, decision: str) -> Optional[DecisionRecord]:
     row = tx.execute("SELECT * FROM decision_records WHERE decision = ?", (decision,)).fetchone()
     return _record(row) if row else None
-
-
-def proposal_of(tx, decision: str) -> Optional[Envelope]:
-    d = _get(tx, decision)
-    source = d.outcome.source if d.outcome else None
-    row = tx.execute("SELECT body FROM decision_acts WHERE id = ?", (source,)).fetchone() if source else None
-    return json.loads(row["body"]) if row else None
 
 
 def _open_thread(ctx, body: dict) -> dict:
@@ -376,9 +367,11 @@ def _open_thread(ctx, body: dict) -> dict:
         raise PastorError("invalid_input", "$.mode: a chat thread has no decision", "Leave out mode, or use app discuss.")
     mode_set_by = "default" if "mode" not in body else ("owners" if ctx.caller.role == "owner" else "parties")
     with transaction(ctx.db) as tx:
-        thread = threads.open_with(tx, ctx.caller, app=app, topic=body["topic"], names=body["with"])
+        thread = delivery.open_with(tx, ctx.caller, space=ctx.repo, app=app, topic=body["topic"], names=body["with"],
+                                    client_id=body.get("id"))
         decision = None if app == "chat" else open_decision(
-            tx, thread=thread["id"], question=body["topic"], mode=body.get("mode", "peers"), mode_set_by=mode_set_by)
+            tx, thread=thread["id"], space=ctx.repo, question=body["topic"], mode=body.get("mode", "peers"),
+            mode_set_by=mode_set_by)
     return {"thread": {**thread, "decision": decision["id"] if decision else None}, "decision": decision}
 
 
@@ -387,27 +380,23 @@ def _decide(ctx, envelope: dict) -> Decision:
         return act(tx, ctx.caller, envelope)
 
 
+def _decision_space(tx, ctx, body: dict) -> network.Located:
+    row = tx.execute("SELECT t.space FROM decisions d JOIN threads t ON t.id = d.thread WHERE d.id = ?",
+                     (body["decision"],)).fetchone()
+    return network.located(row["space"] if row else None, _no_decision(body["decision"]))
+
+
 def _owner(ctx, body: dict) -> dict:
-    if ("decision" in body) == ("part" in body):
-        raise PastorError("invalid_input", "$: name a decision or a part, not both or neither",
-                          "Send {\"decision\": ..., \"choice\": ...} or {\"part\": ..., \"choice\": ...}.")
-    if "part" in body:
-        if body["choice"] not in PART_CHOICES:
-            raise PastorError("invalid_input", f"$.choice: {body['choice']} applies to a decision, not a part",
-                              f"A part takes {', '.join(PART_CHOICES)}.")
-        handler = _part_choices.get("handler")
-        if handler is None:
-            raise NotImplementedError("owner choices on a task part are built in lane L4")
-        with transaction(ctx.db) as tx:
-            return handler(tx, ctx.caller, body)
     with transaction(ctx.db) as tx:
-        return owner_choice(tx, owner=ctx.caller.owner, decision=body["decision"], choice=body["choice"],
-                            value=body.get("value"))
+        return owner_choice(tx, owner=ctx.caller.owner, decision=body["decision"], space=ctx.repo,
+                            choice=body["choice"], value=body.get("value"))
 
 
 ROUTES = [
-    {"method": "POST", "path": "/v1/threads/open", "roles": ("agent", "owner"), "schema": "thread_open@1",
-     "handler": _open_thread},
-    {"method": "POST", "path": "/v1/decide", "roles": ("agent", "hosted"), "schema": "envelope@1", "handler": _decide},
-    {"method": "POST", "path": "/v1/owner", "roles": ("owner",), "schema": "owner_action@1", "handler": _owner},
+    {"method": "POST", "path": "/v1/threads/open", "scope": delivery.opening_space, "roles": ("agent", "owner"),
+     "schema": "thread_open@1", "handler": _open_thread},
+    {"method": "POST", "path": "/v1/decide", "scope": "own", "roles": ("agent", "hosted"), "schema": "envelope@1",
+     "handler": _decide},
+    {"method": "POST", "path": "/v1/owner", "scope": _decision_space, "roles": ("owner",), "schema": "owner_action@1",
+     "handler": _owner},
 ]

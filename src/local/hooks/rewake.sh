@@ -1,7 +1,11 @@
 #!/bin/sh
-url=${1:-${PASTOR_DAEMON_URL:-http://127.0.0.1:8788}}
-m=$(curl -sf -m 3000 -X POST -H 'Content-Type: application/json' --data-binary @- \
-  "$url/hook/wait?harness=${2:-${PASTOR_HARNESS:-claude-code}}&ppid=$PPID" 2>/dev/null) || exit 0
+. "${0%/*}/lib.sh"
+m=$(call 86400 "$url/hook/wait?harness=${2:-${PASTOR_HARNESS:-claude-code}}&ppid=$PPID")
+case $? in
+  0) ;;
+  1) exit 1 ;;
+  *) exit 0 ;;
+esac
 [ -n "$m" ] || exit 0
 printf '%s\n' "$m" >&2
 exit 2

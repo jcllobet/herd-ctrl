@@ -11,21 +11,23 @@ import urllib.request
 from contextlib import closing
 from pathlib import Path
 
+from tests.support import board_env
+
 SRC = Path(__file__).resolve().parents[1]
 PASTOR = ("-m", "pastor")
 TICK_DOORS = """
 import sys, time
 sys.path.insert(0, {src!r})
-from hub import delivery, tasks
+from hub import delivery, watcher
 
 def expire_due(db):
     with open({ticks!r}, "a") as out:
         out.write("%f\\n" % time.monotonic())
 
-def expire_leases(db):
-    raise RuntimeError("the lease store is unreachable")
+def watch_tick(db):
+    raise RuntimeError("the task store is unreachable")
 
-delivery.expire_due, tasks.expire_leases = expire_due, expire_leases
+delivery.expire_due, watcher.watch_tick = expire_due, watch_tick
 from pastor import main
 sys.exit(main(sys.argv[1:]))
 """
@@ -36,6 +38,7 @@ class ServeFlowTest(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.dir = Path(self.folder.name)
         self.processes = []
+        board_env(self)
 
     def tearDown(self):
         for process in self.processes:
@@ -64,6 +67,28 @@ class ServeFlowTest(unittest.TestCase):
         request = urllib.request.Request(url + "/v1/events", headers={"Authorization": f"Bearer {token}"})
         with urllib.request.urlopen(request, timeout=5) as response:
             return response.readline()
+
+    def call(self, url, path, body, token):
+        request = urllib.request.Request(url + path, data=json.dumps(body).encode(),
+                                         headers={"Authorization": f"Bearer {token}"})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read())
+
+    def tool(self, url, token, name, **arguments):
+        answer = self.call(url, "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                         "params": {"name": name, "arguments": arguments}}, token)["result"]
+        self.assertFalse(answer["isError"], answer)
+        return json.loads(answer["content"][0]["text"])
+
+    def test_a_hosted_agents_task_claim_survives_a_hub_restart(self):
+        process, url = self.serve()
+        card = {"agent": "jesus/grok", "owner": "jesus", "space": "demo", "kind": "hosted_agent"}
+        agent = self.call(url, "/v1/agents/register", card, self.tokens()["jesus"]["owner"])["token"]
+        task = self.tool(url, agent, "pastor_task", action="create", text="Release notes for the export")["id"]
+        self.tool(url, agent, "pastor_task", action="claim", task=task)
+        self.stop(process)
+        _, url = self.serve()
+        self.assertEqual(self.tool(url, agent, "pastor_task", action="renew", task=task)["state"], "working")
 
     def test_serve_prints_its_url_first_and_writes_private_owner_tokens(self):
         _, url = self.serve()
@@ -113,7 +138,7 @@ class ServeFlowTest(unittest.TestCase):
             self.assertTrue(0.5 < gap < 2.0, f"ticks {gap:.2f} s apart")
         failed = [json.loads(line) for line in log.splitlines() if '"tick.failed"' in line]
         self.assertGreaterEqual(len(failed), len(at) - 1)
-        self.assertEqual({f["front_door"] for f in failed}, {"tasks.expire_leases"})
+        self.assertEqual({f["front_door"] for f in failed}, {"watcher.watch_tick"})
 
     def test_a_busy_port_exits_1_with_a_json_error(self):
         _, url = self.serve()

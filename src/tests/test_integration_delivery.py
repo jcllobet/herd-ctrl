@@ -8,8 +8,9 @@ from hub.db import transaction
 from local.daemon.model import agent_id
 from contract.platform import new_id
 from tests.fake_hub import LocalDaemon
-from tests.support import LiveHub
-from tests.test_integration_guard import CODEX, wait_for
+from tests.support import LiveHub, wait_for
+
+CODEX = "jesus/codex#01a1"
 
 
 class JanSession(unittest.TestCase):
@@ -76,7 +77,8 @@ class FrameTest(JanSession):
         first = self.send([{"kind": "agent", "id": self.jan}], "opens the thread")
         self.read(self.boundary())
         with transaction(self.hub.db) as tx:
-            notice = delivery.notify(tx, thread=first["thread"], to=[self.jan], text="Your message expired.")["message"]
+            notice = delivery.notify(tx, thread=first["thread"], space="demo", to=[self.jan],
+                                     text="Your message expired.")["message"]
         context = self.boundary()
         self.assertIn(f"[Pastor] Message {notice['id']} from hub (the Pastor hub, not your owner)", context)
         self.assertIn("This notice needs no reply.", context)

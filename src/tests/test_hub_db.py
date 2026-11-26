@@ -13,13 +13,12 @@ CHARTS = [
     ("agents", "presence", "hub.registry.presence"),
     ("receipts", "state", "hub.delivery.receipts"),
     ("decisions", "phase", "hub.decisions.engine"),
-    ("task_parts", "status", "hub.tasks.parts"),
-    ("conflicts", "state", "hub.conflicts.detector"),
-    ("escalations", "state", "hub.board.escalations"),
+    ("tasks", "state", "hub.board.chart"),
+    ("intents", "state", "hub.intents.chart"),
 ]
-CONFLICT = ("INSERT INTO conflicts(id, space, file, symbol, severity, first_party, second_party, hold_until_ms, "
-            "opened_ms, updated_ms) VALUES (?, 's', 'f.py', 'refund', 'breaking', 'jesus/codex#1', 'jan/claude-code#1', 0, 0, 0)")
-WAKE = "INSERT INTO wakes(agent, thread, next_at_ms, created_ms) VALUES ('jan/claude-code#1', 't', 0, 0)"
+INTENT = ("INSERT INTO intents(id, space, file, region, task, holder, note, state, since_ms, updated_ms) "
+          "VALUES (?, 's', 'f.py', 'refund', 't', 'jesus/codex#1', 'x', 'held', 0, 0)")
+WAKE = "INSERT INTO webhook_posts(agent, thread, next_at_ms, created_ms) VALUES ('jan/claude-code#1', 't', 0, 0)"
 REPORT = "INSERT INTO reports(id, record, owner, kind, task, text, created_ms) VALUES (?, 'r', 'jan', 'plan', 't', 'x', 0)"
 
 
@@ -35,18 +34,19 @@ def seed(tx):
                "opened_ms, updated_ms) VALUES ('d', 't', 'q', 'peers', 'default', 3, 2, 0, 0, 0)")
     tx.execute("INSERT INTO decision_records(id, decision, decided_by, provisional, plan, at_ms) "
                "VALUES ('r', 'd', 'parties', 0, '[]', 0)")
-    tx.execute("INSERT INTO task_parts(id, task, ordinal, goal, done_means, created_ms, updated_ms) "
-               "VALUES ('p0', 't', 0, 'g', 'd', 0, 0), ('p1', 't', 1, 'g', 'd', 0, 0)")
-    tx.execute(CONFLICT, ("c",))
-    tx.execute("INSERT INTO escalations(id, space, owner, decision, destination, question, asked_ms) "
-               "VALUES ('e', 's', 'jesus', 'd', 'slack', 'q', 0)")
+    tx.execute("INSERT INTO tasks(id, space, board_task, title, state, created_ms, updated_ms) "
+               "VALUES ('t', 's', '7', 'x', 'ready', 0, 0)")
+    tx.execute(INTENT, ("i",))
 
 
 def set_state(table, column, state):
-    if table == "task_parts":
-        held = state in ("claimed", "working", "blocked")
-        return ("UPDATE task_parts SET status = ?, holder = ?, claim_hash = ?, deadline_ms = ?",
-                (state, "jesus/codex#1" if held else None, "h" if held else None, 1 if held else None))
+    if table == "tasks":
+        running, stopped = state in ("working", "checkin"), state in ("paused", "offered")
+        return ("UPDATE tasks SET state = ?, controller = ?, paused_by = ?, paused_reason = ?",
+                (state, "jesus/codex#1" if running else None, "jesus/codex#1" if stopped else None,
+                 "lease_lapsed" if stopped else None))
+    if table == "intents":
+        return "UPDATE intents SET state = ?, landed_commit = ?", (state, "9f" * 20 if state == "released" else None)
     if table == "decisions":
         return ("UPDATE decisions SET phase = ?, mode = ?",
                 (state, state.split(".")[1] if state.startswith("resolving.") else "peers"))
@@ -128,13 +128,16 @@ class DbTest(unittest.TestCase):
     def test_store_rules_hold_in_the_schema(self):
         self.seeded()
         rules = {
-            "an open part has no holder": ("UPDATE task_parts SET holder = 'jesus/codex#1'", ()),
-            "a held part has its holder, claim hash and deadline": (
-                "UPDATE task_parts SET status = 'claimed', holder = 'jesus/codex#1'", ()),
-            "needs point to an earlier part": ("INSERT INTO part_needs(task, part, needs) VALUES ('t', 0, 1)", ()),
-            "needs stay inside one task": ("INSERT INTO part_needs(task, part, needs) VALUES ('other', 1, 0)", ()),
-            "one open conflict per symbol": (CONFLICT, ("c2",)),
-            "conflict parties are frozen": ("UPDATE conflicts SET second_party = 'jesus'", ()),
+            "a ready task has no controller": ("UPDATE tasks SET controller = 'jesus/codex#1'", ()),
+            "a working task has its controller": ("UPDATE tasks SET state = 'working'", ()),
+            "a paused task says who paused it and why": (
+                "UPDATE tasks SET state = 'paused', paused_by = 'jesus/codex#1'", ()),
+            "a pause reason is one of the known ones": (
+                "UPDATE tasks SET state = 'paused', paused_by = 'jesus/codex#1', paused_reason = 'bored'", ()),
+            "one task per board task": ("INSERT INTO tasks(id, space, board_task, title, state, created_ms, "
+                                        "updated_ms) VALUES ('t2', 's', '7', 'x', 'ready', 0, 0)", ()),
+            "one live holder per region": (INTENT, ("i2",)),
+            "a released intent names its commit": ("UPDATE intents SET state = 'released'", ()),
             "one record per decision": ("INSERT INTO decision_records(id, decision, decided_by, provisional, plan, at_ms) "
                                         "VALUES ('r2', 'd', 'rule', 1, '[]', 0)", ()),
             "a token belongs to one agent": ("UPDATE agents SET token_hash = 'same'", ()),
@@ -148,21 +151,15 @@ class DbTest(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.refused(sql, params)
 
-    def test_a_resolved_conflict_frees_its_symbol(self):
-        self.seeded()
-        with transaction(self.db) as tx:
-            tx.execute("UPDATE conflicts SET state = ?", ("resolved",))
-            tx.execute(CONFLICT, ("c2",))
-
     def test_one_pending_wake_per_agent_and_thread_whose_attempts_never_drop(self):
         self.seeded()
         with transaction(self.db) as tx:
             tx.execute(WAKE)
-            tx.execute("UPDATE wakes SET attempts = 2")
+            tx.execute("UPDATE webhook_posts SET attempts = 2")
         self.refused(WAKE)
-        self.refused("UPDATE wakes SET attempts = 1")
+        self.refused("UPDATE webhook_posts SET attempts = 1")
         with transaction(self.db) as tx:
-            tx.execute("UPDATE wakes SET outcome = 'sent', done_ms = 1")
+            tx.execute("UPDATE webhook_posts SET outcome = 'sent', done_ms = 1")
             tx.execute(WAKE)
 
 

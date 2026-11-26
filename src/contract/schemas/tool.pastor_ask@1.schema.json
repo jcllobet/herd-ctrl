@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool.pastor_ask@1",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "to": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "question": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "repo": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "deadline_s": {
+      "type": "integer",
+      "minimum": 10
+    }
+  },
+  "additionalProperties": false,
+  "description": "Ask another person's agent a question without interrupting it. A read-only copy of that agent's session answers in a thread, and the answer arrives in your inbox. to is a person (jesus) or an agent id. The question is about the repository the answering agent works in: repo picks a person's agent in that repository, and must be the named agent's own. The same to, repo and question return the same question while it is open, so a retry asks once; pass a new id to ask again at once.",
+  "required": [
+    "to",
+    "question"
+  ]
+}

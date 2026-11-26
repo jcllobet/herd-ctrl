@@ -13,7 +13,8 @@ from tests.support import LiveHub
 
 CONTRACT_STATUS = {
     "invalid_input": 400, "unauthorized": 401, "forbidden": 403, "not_found": 404, "claim_lost": 409,
-    "part_claimed": 409, "reserved": 409, "act_not_allowed": 409, "invalid_state": 409, "database_error": 503,
+    "task_claimed": 409, "record_required": 409, "act_not_allowed": 409, "invalid_state": 409,
+    "board_refused": 502, "board_unavailable": 503, "database_error": 503,
 }
 
 
@@ -28,7 +29,8 @@ def raises(error):
 
 
 def post_route(path, handler, roles=("owner", "agent", "hosted", "frontend")):
-    return {"method": "POST", "path": path, "roles": roles, "schema": "signal@1", "handler": handler}
+    return {"method": "POST", "path": path, "scope": "network", "roles": roles, "schema": "signal@1",
+            "handler": handler}
 
 
 TEST_ROUTES = [post_route("/t/echo", echo, roles=("agent",)),
@@ -78,7 +80,7 @@ class AuthAndValidationTest(unittest.TestCase):
         self.assertTrue(result[1]["hint"])
 
     def test_a_body_that_breaks_its_schema_is_400_naming_the_field(self):
-        for body, field in (({"signal": "heartbeat"}, "$.signal"), ({"signal": "prompt", "as": "jesus"}, "$.as"),
+        for body, field in (({"signal": "sleep"}, "$.signal"), ({"signal": "prompt", "as": "jesus"}, "$.as"),
                             ([], "$")):
             with self.subTest(field=field):
                 result = self.hub.post("/t/echo", body, self.agent)
@@ -126,6 +128,9 @@ class RouteTableTest(unittest.TestCase):
             "an unknown schema": [{**good, "schema": "nothing@1"}],
             "a JSON POST without a schema": [{**good, "schema": None}],
             "an unknown key": [{**good, "auth": False}],
+            "no scope": [{key: value for key, value in good.items() if key != "scope"}],
+            "an unknown scope": [{**good, "scope": "everything"}],
+            "an owner route scoped to the agent token's repository": [{**good, "scope": "own"}],
         }
         for case, entries in bad.items():
             with self.subTest(case=case), self.assertRaises(ValueError):

@@ -6,9 +6,9 @@ from local.daemon.model import READ, Session, parse_recipients, receipt_update, 
 from contract.platform import PastorError, log_event, new_id, now_ms
 
 Result = Tuple[int, Any]
-TASK_ACTS = ("renew", "step_done", "block", "release")
 STATUS = {"invalid_input": 400, "unauthorized": 401, "forbidden": 403, "not_found": 404, "claim_lost": 409,
-          "part_claimed": 409, "reserved": 409, "act_not_allowed": 409, "invalid_state": 409}
+          "task_claimed": 409, "record_required": 409, "act_not_allowed": 409, "invalid_state": 409,
+          "daemon_busy": 503}
 OFFLINE = {"error": "hub_unreachable", "message": "the Pastor hub cannot be reached right now",
            "hint": "Check the network and the hub URL the daemon was started with, then try again."}
 
@@ -27,8 +27,7 @@ def _listed(value) -> List[str]:
 
 
 def send(d, s: Session, args: dict) -> Result:
-    if s.space is None:
-        s.space = d.hub.space_for(s)
+    d.hub.place(s)
     envelope = {"id": new_id(), "space": s.space, "from": s.agent, "to": parse_recipients(args["to"]),
                 "act": args.get("act") or ("answer" if args.get("in_reply_to") else "say"),
                 "text": redact(args["text"]), "urgency": args.get("urgency") or "interrupt"}
@@ -79,43 +78,49 @@ def discuss(d, s: Session, args: dict) -> Result:
     return _hub(d, s, "/v1/threads/open", body)
 
 
+def _shareable(record: Any) -> Any:
+    diff = record.get("diff") if isinstance(record, dict) else None
+    if isinstance(diff, str) and redact(diff) != diff:
+        raise PastorError("invalid_input", "$.record.diff: holds a secret-shaped value, which never leaves the laptop",
+                          "Leave that file's hunks out of the diff, list it in withheld with why \"secret\", and "
+                          "check in again. A successor never applies a withheld file.")
+    return redact(record)
+
+
 def task(d, s: Session, args: dict) -> Result:
-    body = {"with": _listed(args["with"]), "goal": args["goal"]}
-    for name in ("constraints", "mode"):
-        if args.get(name):
-            body[name] = args[name]
-    return _hub(d, s, "/v1/tasks/post", body)
+    action, name = args["action"], args.get("task")
+    if action == "create":
+        return _hub(d, s, "/v1/tasks", {"text": args.get("text") or "", **({"id": name} if name else {})})
+    if name is None:
+        raise PastorError("invalid_input", f"$.task: {action} names a task", "Pass task, the id from task.ready.")
+    if action in ("show", "records"):
+        return _hub(d, s, f"/v1/tasks/{name}" + ("/records" if action == "records" else ""), None)
+    if action in ("claim", "resume"):
+        status, body = _hub(d, s, f"/v1/tasks/{name}/{action}", {})
+        if status == 200 and isinstance(body, dict) and body.get("claim"):
+            d.work.claimed(s, name, body)
+            body = {k: v for k, v in body.items() if k != "claim"}
+        return status, body
+    try:
+        return d.work.write(s, name, action, args, _shareable)
+    except HubUnreachable:
+        return 503, OFFLINE
+    except Refused as refused:
+        return refused.status, refused.payload
 
 
 def decide(d, s: Session, args: dict) -> Result:
-    act, part = args["act"], args.get("part")
-    if part and act == "claim":
-        status, body = _hub(d, s, "/v1/tasks/claim", {"part": part, **({"why": redact(args["text"])} if args.get("text") else {})})
-        if status == 200 and isinstance(body, dict) and body.get("claim"):
-            s.claims[part] = {"claim": body["claim"], "epoch": body.get("epoch", 0)}
-            body = {k: v for k, v in body.items() if k != "claim"}
-        return status, body
-    if part and act == "handover":
-        return _hub(d, s, "/v1/board/handover", {"part": part, "why": redact(args["text"])})
-    if part and act in TASK_ACTS:
-        held = s.claims.get(part)
-        if held is None:
-            raise PastorError("claim_lost", f"{s.agent} holds no claim on part {part}",
-                              "Claim it first with pastor_decide(act=\"claim\", part=...).")
-        body = {"part": part, "claim": held["claim"], "epoch": held["epoch"], "act": act}
-        if args.get("text"):
-            body["result"] = args["text"]
-        status, answer = _hub(d, s, "/v1/tasks/act", body)
-        if (status == 200 and act == "release") or (isinstance(answer, dict) and answer.get("error") == "claim_lost"):
-            s.claims.pop(part, None)
-        return status, answer
+    act = args["act"]
     envelope = {"id": new_id(), "from": s.agent, "to": [{"kind": "thread", "id": args["thread"]}],
                 "thread": args["thread"], "act": act, "text": redact(args["text"])}
     if args.get("proposal") is not None:
-        schema = "task_plan@1" if "parts" in args["proposal"] else "plan@1"
-        envelope["data"] = [{"schema": schema, "value": parse(schema, redact(args["proposal"]))}]
+        envelope["data"] = [{"schema": "plan@1", "value": parse("plan@1", redact(args["proposal"]))}]
     parse("envelope@1", envelope)
     return _hub(d, s, "/v1/decide", envelope)
+
+
+def ask(d, s: Session, args: dict) -> Result:
+    return _hub(d, s, "/v1/ask", {**args, "question": redact(args["question"])})
 
 
 def status(d, s: Session, args: dict) -> Result:
@@ -124,7 +129,7 @@ def status(d, s: Session, args: dict) -> Result:
 
 TOOLS: Dict[str, Callable[..., Result]] = {
     "pastor_send": send, "pastor_inbox": inbox, "pastor_discuss": discuss, "pastor_task": task,
-    "pastor_decide": decide, "pastor_status": status,
+    "pastor_decide": decide, "pastor_status": status, "pastor_ask": ask,
 }
 
 

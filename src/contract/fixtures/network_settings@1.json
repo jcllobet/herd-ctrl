@@ -1,0 +1,19 @@
+{
+  "valid": [
+    {
+      "token_sharing": "on"
+    },
+    {
+      "token_sharing": "off",
+      "by": "jan"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.token_sharing",
+      "value": {
+        "token_sharing": "yes"
+      }
+    }
+  ]
+}

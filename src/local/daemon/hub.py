@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 import subprocess
 import threading
 import urllib.request
@@ -8,6 +9,7 @@ from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 from urllib.error import HTTPError, URLError
 
 from local.daemon.model import Session, normalize_remote
+from local.daemon.snapshot import toplevel
 from local.daemon.state import State
 from contract.platform import log_event, now_ms
 
@@ -16,6 +18,8 @@ STREAM_READ_S = 45.0
 MAX_BACKOFF_S = 10.0
 NOT_BUILT_PAUSE_MS = 30_000
 MAX_QUEUED = 2000
+JOB_TRIES = 3
+SENT, RETRY, PARK = "sent", "retry", "park"
 USER_AGENT = "pastor-daemon/0.1"
 
 
@@ -39,7 +43,7 @@ def _request(url: str, token: str, body: Optional[dict] = None, headers: Optiona
     return request
 
 
-def call(url: str, path: str, body: dict, token: str, timeout: float = TIMEOUT_S) -> Tuple[int, Any]:
+def call(url: str, path: str, body: Optional[dict], token: str, timeout: float = TIMEOUT_S) -> Tuple[int, Any]:
     try:
         with urllib.request.urlopen(_request(url + path, token, body), timeout=timeout) as response:
             raw = response.read()
@@ -83,20 +87,24 @@ class Hub:
         self._jobs: deque = deque(state.store.load("outbox.json", []))
         self._wake = threading.Condition()
         self._paused: Dict[str, int] = {}
+        self._revived: Optional[set] = None
+        self.parked = 0
         self.stop = threading.Event()
 
-    def space_for(self, s: Session) -> str:
+    def space_at(self, folder: str) -> str:
         if self.fixed_space:
             return self.fixed_space
-        found = space_of(s.cwd)
-        if found:
-            return found
-        return "local/" + (s.cwd.rstrip("/").rsplit("/", 1)[-1] or "unknown")
+        return space_of(folder) or "local/" + (folder.rstrip("/").rsplit("/", 1)[-1] or "unknown")
+
+    def place(self, s: Session) -> None:
+        if s.space is None:
+            top = toplevel(s.cwd) if s.cwd else None
+            s.root = os.path.realpath(top) if top else None
+            s.space = self.space_at(s.root or s.cwd)
 
     def token_for(self, s: Session) -> str:
         with self._register_lock:
-            if s.space is None:
-                s.space = self.space_for(s)
+            self.place(s)
             if s.token and s.registered_space == s.space:
                 return s.token
             status, body = call(self.url, "/v1/agents/register", s.card(), self._owner_token)
@@ -108,7 +116,8 @@ class Hub:
                 raise HubUnreachable(f"register answered {status}")
             raise Refused(status, body)
 
-    def call_as(self, s: Session, path: str, body: dict, timeout: float = TIMEOUT_S) -> Tuple[int, Any]:
+    def call_as(self, s: Session, path: str, body: Optional[dict] = None,
+                timeout: float = TIMEOUT_S) -> Tuple[int, Any]:
         status, payload = call(self.url, path, body, self.token_for(s), timeout)
         if status == 401:
             s.token = None
@@ -145,43 +154,66 @@ class Hub:
         while not self.stop.is_set():
             with self._wake:
                 while not self._jobs and not self.stop.is_set():
+                    self._revived = None
                     self._wake.wait(1.0)
                 if self.stop.is_set():
                     return
                 job = self._jobs[0]
-            if self._send(job):
-                backoff = 0.5
-                with self._wake:
-                    if self._jobs and self._jobs[0] is job:
-                        self._jobs.popleft()
-                    if job["keep"]:
-                        self._save()
-            else:
+            outcome = self._send(job)
+            if outcome == RETRY:
                 with self._wake:
                     self._wake.wait(backoff)
                 backoff = min(backoff * 2, MAX_BACKOFF_S)
+                continue
+            backoff = 0.5
+            with self._wake:
+                if self._jobs and self._jobs[0] is job:
+                    self._jobs.popleft()
+                if outcome == PARK:
+                    self.parked += 1
+                if job["keep"]:
+                    self._save()
 
-    def _send(self, job: dict) -> bool:
+    def _send(self, job: dict) -> str:
         s = self._session(job)
         try:
+            if self._revived is not None and s.key not in self._revived:
+                self.call_as(s, "/v1/agents/signal", {"signal": "heartbeat"})
+                self._revived.add(s.key)
             status, payload = self.call_as(s, job["path"], job["body"])
         except HubUnreachable:
-            return False
+            self._revived = set()
+            return RETRY
         except Refused as refused:
             log_event("daemon.dropped", path="/v1/agents/register", status=refused.status, agent=s.agent,
                       error=_error(refused.payload))
-            return True
+            return SENT
         except Exception as exc:
             log_event("daemon.dropped", path=job["path"], agent=s.agent, error=repr(exc))
-            return True
+            return SENT
         if status < 300:
-            return True
+            return SENT
         if status >= 500 and status != 501:
-            return False
+            self._revived = set()
+            if not self._healthy():
+                return RETRY
+            job["tries"] = job.get("tries", 0) + 1
+            if job["tries"] < JOB_TRIES:
+                return RETRY
+            log_event("daemon.parked", path=job["path"], status=status, agent=s.agent, tries=job["tries"],
+                      error=_error(payload))
+            return PARK
         if status == 501:
             self._paused[job["path"]] = now_ms() + NOT_BUILT_PAUSE_MS
         log_event("daemon.dropped", path=job["path"], status=status, agent=s.agent, error=_error(payload))
-        return True
+        return SENT
+
+    def _healthy(self) -> bool:
+        try:
+            status, _ = call(self.url, "/v1/network", None, self._owner_token)
+        except HubUnreachable:
+            return False
+        return status < 300
 
     def _session(self, job: dict) -> Session:
         with self.state.lock:

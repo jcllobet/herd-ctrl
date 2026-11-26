@@ -1,0 +1,33 @@
+{
+  "valid": [
+    {
+      "repo": "github.com/acme/payments",
+      "kind": "task",
+      "title": "Retry refunds on 503"
+    },
+    {
+      "repo": "github.com/acme/payments",
+      "kind": "thread",
+      "title": "Should refunds retry?",
+      "text": "The client sees 503s from the bank twice a day.",
+      "id": "jan-1"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.kind",
+      "value": {
+        "repo": "github.com/acme/payments",
+        "kind": "bug",
+        "title": "x"
+      }
+    },
+    {
+      "path": "$.title",
+      "value": {
+        "repo": "github.com/acme/payments",
+        "kind": "task"
+      }
+    }
+  ]
+}

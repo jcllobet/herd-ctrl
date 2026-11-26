@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import select
@@ -9,8 +10,9 @@ from typing import Any, Union
 from urllib.parse import parse_qs, urlsplit
 
 from local.daemon import local_api
+from local.daemon.client import KEY_HEADER, ensure_key
 from local.daemon.hooks import HOOKS, Reply, Request, wait
-from contract.platform import log_event
+from contract.platform import PastorError, log_event
 
 MAX_BODY = 32 * 1024 * 1024
 STALL_S = 2.0
@@ -22,6 +24,8 @@ class DaemonServer(ThreadingHTTPServer):
     def __init__(self, daemon, port: int):
         super().__init__(("127.0.0.1", port), _Handler)
         self.d = daemon
+        self.key = ensure_key(daemon.home)
+        self.hosts = {f"127.0.0.1:{self.server_address[1]}", f"localhost:{self.server_address[1]}"}
         self.beat = time.monotonic()
 
     def service_actions(self) -> None:
@@ -62,6 +66,12 @@ class _Handler(BaseHTTPRequestHandler):
     def _handle(self) -> None:
         began = time.monotonic()
         url = urlsplit(self.path)
+        refused = self._refused()
+        if refused:
+            log_event("daemon.refused", route=url.path, status=refused[0], error=refused[1]["error"])
+            self.close_connection = True
+            self._send(*refused)
+            return
         query = {key: values[-1] for key, values in parse_qs(url.query).items()}
         body = self._body()
         route = HOOKS.get((self.command, url.path))
@@ -69,6 +79,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._hook(route, url.path, query, body, began)
         elif self.command == "GET" and url.path == "/status":
             self._send(200, {**self.server.d.status(), "pid": os.getpid(), "url": self.server.url})
+        elif self.command == "POST" and url.path == "/takeover/stop":
+            try:
+                self._send(200, self.server.d.takeovers.stop(str(body.get("task") or "")))
+            except PastorError as exc:
+                self._send(404, exc.as_dict())
         elif self.command == "POST" and url.path.startswith("/local/"):
             try:
                 self._send(*local_api.handle(self.server.d, url.path[len("/local/"):], body))
@@ -79,6 +94,21 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "not_found", "message": f"no route {self.command} {url.path}",
                              "hint": "See Daemon local API in contract/CONTRACT.md."})
+
+    def _refused(self):
+        if self.headers.get("Origin") is not None or self.headers.get("Host") not in self.server.hosts:
+            return 403, {"error": "forbidden", "message": "the daemon answers only local programs, not web pages",
+                         "hint": "Call it from this laptop at 127.0.0.1, without an Origin header."}
+        kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if self.command == "POST" and kind != "application/json":
+            return 415, {"error": "invalid_input", "message": "the daemon takes only application/json",
+                         "hint": "Send Content-Type: application/json."}
+        given = self.headers.get(KEY_HEADER, "").encode()
+        if not hmac.compare_digest(given, self.server.key.encode()):
+            return 401, {"error": "unauthorized", "message": "the daemon key is missing or wrong",
+                         "hint": f"Send the {KEY_HEADER} header from PASTOR_HOME/daemon.key, as pastor install "
+                                 "sets the hooks and the MCP server to do."}
+        return None
 
     def _hook(self, route, path: str, query: dict, body: dict, began: float) -> None:
         d = self.server.d

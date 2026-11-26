@@ -1,0 +1,16 @@
+{
+  "valid": [
+    {
+      "reason": "I need my usage back"
+    },
+    {}
+  ],
+  "invalid": [
+    {
+      "path": "$.claim",
+      "value": {
+        "claim": "tc_x"
+      }
+    }
+  ]
+}

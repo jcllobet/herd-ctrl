@@ -1,31 +1,14 @@
-import math
 import os
 import subprocess
-from typing import Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, Iterable, List, Optional
 
-from local.guard.symbols import BREAKING, Edit, changes
+from contract.regions import WHOLE_FILE
+from local.guard.regions import regions
 from local.guard.tools import APPLY, NotApplied, ReadFile
-from contract.platform import log_event, now_ms
 
-FRESH_MS = 30_000
-ALLOW, DENY = "allow", "deny"
-
-RunGit = Callable[[List[str]], Optional[str]]
-
-
-class Verdict(NamedTuple):
-    decision: str
-    reason: str
-    notice: str
-
-
-class PreTool(NamedTuple):
-    reply: dict
-    touches: List[dict]
-
-
-class Worktree(NamedTuple):
-    files: Dict[str, Optional[str]]
+Wanted = Dict[str, List[str]]
+GIT_S = 5
+UNPUSHED = 50
 
 
 def read_text(path: str) -> Optional[str]:
@@ -36,125 +19,124 @@ def read_text(path: str) -> Optional[str]:
         return None
 
 
-def _project_file(path: str, root: str, cwd: str) -> Optional[str]:
-    full = os.path.normpath(os.path.join(cwd, path))
-    rel = os.path.relpath(full, os.path.normpath(root))
-    return None if rel == os.curdir or rel.startswith(os.pardir) else rel.replace(os.sep, "/")
+def _on_disk(top: str, parts: List[str]) -> str:
+    here, found = top, []
+    for part in parts:
+        try:
+            names = os.listdir(here)
+        except OSError:
+            names = []
+        if part not in names:
+            folded = [name for name in names if name.casefold() == part.casefold()]
+            part = folded[0] if len(folded) == 1 else part
+        found.append(part)
+        here = os.path.join(here, part)
+    return "/".join(found)
 
 
-def classify_edit(tool_name: str, tool_input: dict, read_file: ReadFile, *, root: str,
-                  cwd: Optional[str] = None) -> List[Edit]:
+def project_file(path: str, root: str, cwd: str) -> Optional[str]:
+    top = os.path.realpath(root)
+    rel = os.path.relpath(os.path.realpath(os.path.join(cwd, path)), top)
+    return None if rel == os.curdir or rel.startswith(os.pardir) else _on_disk(top, rel.split(os.sep))
+
+
+def is_edit(tool_name: str) -> bool:
+    return tool_name in APPLY
+
+
+def edit_regions(tool_name: str, tool_input: dict, *, root: str, cwd: str, read_file: ReadFile = read_text) -> Wanted:
     apply = APPLY.get(tool_name)
     if apply is None or not isinstance(tool_input, dict):
-        return []
-    base = cwd or root
+        return {}
+
+    def read(path: str) -> Optional[str]:
+        return read_file(os.path.normpath(os.path.join(cwd, path)))
+
     try:
-        file_changes = apply(tool_input, lambda path: read_file(os.path.normpath(os.path.join(base, path))))
+        changes = apply(tool_input, read)
     except NotApplied:
-        return []
-    out: List[Edit] = []
-    for change in file_changes:
-        file = _project_file(change.path, root, base)
+        named = tool_input.get("file_path") or tool_input.get("notebook_path")
+        file = project_file(named, root, cwd) if isinstance(named, str) and named else None
+        return {file: [WHOLE_FILE]} if file is not None and read(named) is not None else {}
+    wanted: Wanted = {}
+    for change in changes:
+        file = project_file(change.path, root, cwd)
         if file is not None:
-            out += changes(file, change.before, change.after)
-    return out
+            found = regions(file, change.before, change.after)
+            if found:
+                wanted[file] = sorted(set(wanted.get(file, [])) | set(found))
+    return wanted
 
 
-def _hold_for(edit: Edit, hold: Optional[dict]) -> Optional[dict]:
-    if not hold or not edit.symbol:
+def git(root: str, *args: str) -> Optional[str]:
+    try:
+        done = subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=GIT_S)
+    except (OSError, subprocess.TimeoutExpired):
         return None
-    return next((h for h in hold.get("holds", ()) if h["file"] == edit.file and h["symbol"] == edit.symbol), None)
+    return done.stdout.decode("utf-8", "surrogateescape") if done.returncode == 0 else None
 
 
-def _minutes(ms: int) -> int:
-    return max(1, math.ceil(ms / 60_000))
+def main_ref(root: str) -> Optional[str]:
+    for ref in ("refs/remotes/origin/HEAD", "refs/remotes/origin/main"):
+        if git(root, "rev-parse", "--verify", "-q", ref) is not None:
+            return ref
+    return None
 
 
-def _ago(ms: int) -> str:
-    return "just now" if ms < 60_000 else f"{ms // 60_000} min ago"
+def behind(root: str, files: Iterable[str], landed: Dict[str, List[str]]) -> Optional[str]:
+    files = sorted(set(files))
+    commits = sorted({commit for file in files for commit in landed.get(file, [])})
+    if commits:
+        out = git(root, "rev-list", "--max-count=1", *commits, "^HEAD")
+        if out is None or out.strip():
+            return (out or "").strip() or commits[0]
+    ref = main_ref(root)
+    newer = git(root, "rev-list", "--max-count=1", f"HEAD..{ref}", "--", *files) if ref else None
+    return newer.strip() if newer and newer.strip() else None
 
 
-def _deny_reason(edit: Edit, entry: dict, hub_now: int) -> str:
-    who, name = entry["allowed"], f"{edit.symbol}()"
-    if entry.get("step"):
-        why = (f"The decision in Pastor thread {entry['thread']} gives the current plan step to {who}: "
-               f"{entry['step']['does']}.")
-        wait = f"Wait until {who} marks that step done"
-    elif entry.get("thread"):
-        why = (f"{who} changed the signature of {name} in {edit.file} first, and the two of you are settling it "
-               f"in Pastor thread {entry['thread']}.")
-        wait = "Wait for the decision there"
-    else:
-        why = (f"{who} changed the signature of {name} in {edit.file} {_ago(hub_now - entry['since_ms'])}, "
-               f"and changing it again now would break their work. Pastor is opening a conflict thread for you both.")
-        wait = "Wait for the decision there"
-    lifts = (f"The hold lifts within {_minutes(entry['until_ms'] - hub_now)} min at the latest." if entry.get("thread")
-             else "No hold lasts more than 60 minutes.")
-    return (f"Pastor held this edit. {why} {wait} before you change the signature of {name}, rename it, or "
-            f"delete it. Editing its body or any other code is fine. {lifts}")
+def at(root: str, commit: str, file: str) -> Optional[str]:
+    return git(root, "show", f"{commit}:{file}")
 
 
-def verdict(edit: Edit, hold: Optional[dict]) -> Verdict:
-    entry = _hold_for(edit, hold)
-    if entry is None or entry["allowed"] == hold["agent"]:
-        return Verdict(ALLOW, "", "")
-    age = now_ms() - hold.get("fetched_ms", -FRESH_MS - 1)
-    name = f"{edit.symbol}() in {edit.file}"
-    if not 0 <= age <= FRESH_MS:
-        notice = (f"Pastor could not confirm the hold on {name} (its hold state is {age // 1000} s old), so this "
-                  f"edit went ahead. {entry['allowed']} may be changing its signature too.")
-        return Verdict(ALLOW, "", notice if edit.kind in BREAKING else "")
-    hub_now = hold["at_ms"] + age
-    if hub_now >= entry["until_ms"]:
-        return Verdict(ALLOW, "", "")
-    if edit.kind not in BREAKING:
-        return Verdict(ALLOW, "", f"{name} is contested: {entry['allowed']} holds its signature for now. "
-                                  f"Body edits like this one are fine.")
-    return Verdict(DENY, _deny_reason(edit, entry, hub_now), "")
+def _blobs(root: str, ids: List[str]) -> Dict[str, str]:
+    if not ids:
+        return {}
+    try:
+        done = subprocess.run(["git", "-C", root, "cat-file", "--batch"], input="".join(f"{i}\n" for i in ids).encode(),
+                              capture_output=True, timeout=GIT_S)
+        out, at, found = done.stdout, 0, {}
+        for blob in ids:
+            end = out.index(b"\n", at)
+            size = int(out[at:end].split()[2])
+            found[blob] = out[end + 1:end + 1 + size].decode("utf-8", "surrogateescape")
+            at = end + 2 + size
+        return found
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return {}
 
 
-def pre_tool(tool_name: str, tool_input: dict, hold: Optional[dict], *, root: str, cwd: Optional[str] = None,
-             read_file: ReadFile = read_text) -> PreTool:
-    edits = classify_edit(tool_name, tool_input, read_file, root=root, cwd=cwd)
-    judged = [(edit, verdict(edit, hold)) for edit in edits]
-    if judged:
-        log_event("guard.classified", tool=tool_name, edits=[f"{e.file}#{e.symbol} {e.kind}" for e in edits])
-        log_event("guard.verdict", tool=tool_name, decisions=[v.decision for _, v in judged])
-    denied = [(edit, v) for edit, v in judged if v.decision == DENY]
-    if denied:
-        reason = "\n".join(dict.fromkeys(v.reason for _, v in denied))
-        return PreTool({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": DENY,
-                                               "permissionDecisionReason": reason}},
-                       [{**edit._asdict(), "denied": v.reason} for edit, v in denied])
-    notices = "\n".join(dict.fromkeys(v.notice for _, v in judged if v.notice))
-    reply = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": notices}} if notices else {}
-    return PreTool(reply, [edit._asdict() for edit in edits])
+def pushed(root: str, there: Optional[str], tip: str) -> Optional[Dict[str, List[str]]]:
+    if there is None:
+        listed = git(root, "ls-tree", "-r", "-z", "--name-only", tip)
+        return None if listed is None else {path: [WHOLE_FILE] for path in filter(None, listed.split("\0"))}
+    listed = git(root, "diff-tree", "-r", "-z", "--no-renames", there, tip)
+    if listed is None:
+        return None
+    parts = listed.split("\0")
+    changes = [(path, *meta.split()[2:5]) for meta, path in zip(parts[0::2], parts[1::2])]
+    texts = _blobs(root, [blob for path, a, b, how in changes if how == "M" and path.endswith(".py") for blob in (a, b)])
+    return {path: regions(path, texts[a], texts[b]) if a in texts and b in texts else [WHOLE_FILE]
+            for path, a, b, _ in changes}
 
 
-def _git(root: str) -> RunGit:
-    def run(args: List[str]) -> Optional[str]:
-        try:
-            done = subprocess.run(["git", "-C", root, *args], capture_output=True, timeout=5)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        return done.stdout.decode("utf-8", "surrogateescape") if done.returncode == 0 else None
-    return run
+def changed_in(root: str, commit: str, file: str) -> List[str]:
+    return regions(file, at(root, f"{commit}^", file), at(root, commit, file))
 
 
-def scan_worktree(root: str, previous: Optional[Worktree] = None, run_git: Optional[RunGit] = None,
-                  read_file: ReadFile = read_text) -> Tuple[List[Edit], Worktree]:
-    git = run_git or _git(root)
-    listed = (git(["diff", "--name-only", "-z", "HEAD", "--"]) or "") + \
-        (git(["ls-files", "--others", "--exclude-standard", "-z"]) or "")
-    dirty = {path for path in listed.split("\0") if path}
-    seen = previous.files if previous else {}
-    touches: List[Edit] = []
-    files: Dict[str, Optional[str]] = {}
-    for path in sorted(dirty | set(seen)):
-        now = read_file(os.path.join(root, path))
-        before = seen[path] if path in seen else git(["show", f"HEAD:{path}"])
-        if now != before:
-            touches += changes(path, before, now)
-        if path in dirty:
-            files[path] = now
-    return touches, Worktree(files)
+def pending(root: str, ref: str, file: str) -> List[str]:
+    found = set(regions(file, at(root, ref, file), read_text(os.path.join(root, file))))
+    tips = ["--branches"] + (["refs/stash"] if git(root, "rev-parse", "-q", "--verify", "refs/stash") else [])
+    for commit in (git(root, "rev-list", f"--max-count={UNPUSHED}", *tips, "--not", ref, "--", file) or "").split():
+        found.update(changed_in(root, commit, file))
+    return sorted(found)

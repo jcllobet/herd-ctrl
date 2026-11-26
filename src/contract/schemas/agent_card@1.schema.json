@@ -58,7 +58,8 @@
               "steer",
               "webhook",
               "poll",
-              "frontend"
+              "frontend",
+              "resume"
             ]
           }
         },
@@ -93,6 +94,9 @@
           "pareto"
         ]
       }
+    },
+    "takeover": {
+      "type": "boolean"
     }
   },
   "additionalProperties": false,

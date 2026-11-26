@@ -1,12 +1,11 @@
 from typing import Dict, List, Mapping, Optional
 
 from contract import DecisionRecord
-from hub import decisions, delivery, registry, threads
+from hub import decisions, delivery, registry
 from hub.events import append
 from contract.platform import PastorError, log_event, new_id, now_ms
 
 ROUTES: list = []
-TASK_KINDS = ("plan", "amendment")
 TEXT_LIMIT = 4000
 
 DECIDED_BY = {
@@ -25,10 +24,8 @@ NOTICES = {
 }
 
 
-def compose(record: DecisionRecord, *, owner: str, topic: str, kind: str,
-            owner_of: Mapping[str, Optional[str]]) -> str:
-    subject = "the task plan" if kind in TASK_KINDS else "the decision"
-    lines = [f'Pastor report for {owner}: {subject} on "{topic}", record {record["id"]}.',
+def compose(record: DecisionRecord, *, owner: str, topic: str, owner_of: Mapping[str, Optional[str]]) -> str:
+    lines = [f'Pastor report for {owner}: the decision on "{topic}", record {record["id"]}.',
              DECIDED_BY[record["decided_by"]]]
     if record["provisional"]:
         lines.append(PROVISIONAL)
@@ -68,36 +65,34 @@ def _parties_by_owner(tx, thread: dict) -> Dict[str, List[str]]:
     return out
 
 
-def _event_data(record: DecisionRecord, owner: str, kind: str, thread: str, text: str) -> dict:
-    subject = {"task": thread} if kind in TASK_KINDS else {"decision": record["decision"]}
-    return {"owner": owner, **subject, "text": text, "record": record["id"]}
+def _event_data(record: DecisionRecord, owner: str, text: str) -> dict:
+    return {"owner": owner, "decision": record["decision"], "text": text, "record": record["id"]}
 
 
-def report_for(tx, *, record: DecisionRecord, thread: str, owner: str, kind: str = "decision") -> dict:
-    stored = tx.execute("SELECT text FROM reports WHERE record = ? AND owner = ? AND kind = ?",
-                        (record["id"], owner, kind)).fetchone()
+def report_for(tx, *, record: DecisionRecord, thread: str, space: str, owner: str) -> dict:
+    stored = tx.execute("SELECT text FROM reports WHERE record = ? AND owner = ? AND kind = 'decision'",
+                        (record["id"], owner)).fetchone()
     if stored is not None:
-        return _event_data(record, owner, kind, thread, stored["text"])
-    view = threads.thread_view(tx, thread)
+        return _event_data(record, owner, stored["text"])
+    view = delivery.thread_view(tx, thread, space)
     agents = _parties_by_owner(tx, view).get(owner)
     if not agents:
         raise PastorError("invalid_input", f"{owner} has no agent among the parties of {thread}",
                           "Report only to the owners of the thread's parties.")
     owner_of = {step["agent"]: _owner_of(tx, step["agent"]) for step in record["plan"]}
-    text = compose(record, owner=owner, topic=view["topic"], kind=kind, owner_of=owner_of)
-    log_event("report.created", record=record["id"], owner=owner, kind=kind)
-    return _deliver(tx, record, owner, kind, thread, text, agents)
+    text = compose(record, owner=owner, topic=view["topic"], owner_of=owner_of)
+    log_event("report.created", record=record["id"], owner=owner)
+    return _deliver(tx, record, owner, thread, space, text, agents)
 
 
-def _deliver(tx, record: DecisionRecord, owner: str, kind: str, thread: str, text: str, agents: List[str]) -> dict:
-    sent = delivery.notify(tx, thread=thread, to=agents, text=text,
+def _deliver(tx, record: DecisionRecord, owner: str, thread: str, space: str, text: str, agents: List[str]) -> dict:
+    sent = delivery.notify(tx, thread=thread, space=space, to=agents, text=text,
                            data=[{"schema": "decision_record@1", "value": record}])
     tx.execute("INSERT INTO reports(id, record, owner, kind, task, message, text, created_ms) "
-               "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-               (new_id("rp_"), record["id"], owner, kind, thread if kind in TASK_KINDS else None,
-                sent["message"]["id"], text, now_ms()))
-    data = _event_data(record, owner, kind, thread, text)
-    append(tx, space=sent["message"]["space"], type="report.delivered", actor="hub", data=data, thread=thread)
+               "VALUES (?, ?, ?, 'decision', NULL, ?, ?, ?)",
+               (new_id("rp_"), record["id"], owner, sent["message"]["id"], text, now_ms()))
+    data = _event_data(record, owner, text)
+    append(tx, space=space, type="report.delivered", actor="hub", data=data, thread=thread)
     return data
 
 
@@ -105,17 +100,18 @@ def _on_decision(tx, event: dict) -> None:
     kind = event["type"]
     if kind != "decision.made" and kind not in NOTICES:
         return
-    thread = threads.thread_view(tx, event["thread"])
+    thread = delivery.thread_view(tx, event["thread"], event["space"])
     parties = _parties_by_owner(tx, thread)
     if kind in NOTICES:
         if parties:
-            delivery.notify(tx, thread=thread["id"], to=[a for agents in parties.values() for a in agents],
+            delivery.notify(tx, thread=thread["id"], space=event["space"],
+                            to=[a for agents in parties.values() for a in agents],
                             text=NOTICES[kind].format(topic=thread["topic"]))
         return
     if thread["app"] == "task":
         return
     for owner in parties:
-        report_for(tx, record=event["data"], thread=thread["id"], owner=owner)
+        report_for(tx, record=event["data"], thread=thread["id"], space=event["space"], owner=owner)
 
 
 decisions.subscribe("reports", _on_decision)

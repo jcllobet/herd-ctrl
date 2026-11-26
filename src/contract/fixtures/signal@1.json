@@ -5,13 +5,16 @@
     },
     {
       "signal": "prompt"
+    },
+    {
+      "signal": "heartbeat"
     }
   ],
   "invalid": [
     {
       "path": "$.signal",
       "value": {
-        "signal": "heartbeat"
+        "signal": "sleep"
       }
     }
   ]

@@ -1,0 +1,51 @@
+---
+title: "Idle wake: daemon on the laptop, watcher on the server"
+---
+stateDiagram-v2
+  direction LR
+  state "Legend" as legend {
+    lg0: Breaks AtMostOneClaim or NoClaimAfterTheOwnerWasToldItExpired in some cases
+    lg1: Path to the AtMostOneClaim or NoClaimAfterTheOwnerWasToldItExpired bug
+  }
+  class lg0 mayBreak
+  class lg1 bugPath
+  state "At the same time" as all {
+    state "Wake" as r0 {
+      s0: Wake queued on the server
+      s1: Expired, owner told
+      s2: Handed to the session
+      s3: Claimed by one turn
+      [*] --> s0
+      s0 --> s1: the deadline passes
+      s0 --> s2: the daemon delivers [unless T3 server stopped]
+      s2 --> s1: the deadline passes
+      s2 --> s0: the watcher redelivers
+      s2 --> s3: the turn claims the wake
+      s1 --> s3: the turn claims the wake [when Idle or Turn running]
+      s0 --> s3: the turn claims the wake [when Idle or Turn running]
+    }
+    --
+    state "Session" as r1 {
+      s4: Turn running
+      s5: Session closed
+      s6: Idle
+      s7: T3 server stopped
+      [*] --> s4
+      [*] --> s5
+      [*] --> s6
+      [*] --> s7
+      s4 --> s6: the turn ends
+      s5 --> s4: the daemon delivers [when Wake queued on the server]
+      s6 --> s4: the daemon delivers [when Wake queued on the server]
+      s7 --> s6: T3 refuses, daemon starts T3 and retries [when Wake queued on the server]
+    }
+  }
+  classDef mayBreak fill:#fff3e6,stroke:#e8730c,stroke-width:2.5px,color:#b85a06
+  class s0 bugPath
+  class s1 bugPath
+  class s2 bugPath
+  class s3 mayBreak
+  class s3 bugPath
+  class s4 bugPath
+  class s5 bugPath
+  class s6 bugPath

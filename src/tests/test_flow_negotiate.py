@@ -41,6 +41,8 @@ class NegotiateFlowTest(HubCase):
         self.table.shared(thread)
         self.table.ok(JESUS, "propose", thread, data=[plan((JESUS, "keep refund() as is"))])
         self.clock.advance(600_000)
+        for agent in (JESUS, JAN):
+            self.assertEqual(self.hub.post("/v1/agents/signal", {"signal": "heartbeat"}, self.table.tokens[agent])[0], 200)
         self.hub.server.tick()
         self.assertEqual(self.table.show(thread)["decision"]["phase"], "escalated")
         status, body = self.table.owner("jan", decision["id"], "decide", plan((JAN, "switch callers first"))["value"])
@@ -106,10 +108,10 @@ class NegotiateFlowTest(HubCase):
         self.table.shared(thread)
         self.table.ok(JESUS, "propose", thread, data=[plan((JESUS, "add reason first"))])
         with self.assertRaises(PastorError) as refused, transaction(self.hub.db) as tx:
-            decisions.join(tx, thread=thread, agent=GROK, consenting=[JESUS])
+            decisions.join(tx, thread=thread, space=SPACE, agent=GROK, consenting=[JESUS])
         self.assertEqual(refused.exception.code, "invalid_state")
         with transaction(self.hub.db) as tx:
-            decisions.join(tx, thread=thread, agent=GROK, consenting=[JESUS, JAN])
+            decisions.join(tx, thread=thread, space=SPACE, agent=GROK, consenting=[JESUS, JAN])
         self.assertEqual(self.table.events(thread=thread)[-1][0], "decision.reopened")
         rejoined = self.table.show(thread)["decision"]
         self.assertEqual((rejoined["phase"], rejoined["quota_used"], rejoined["standing"]), ("context", {}, [JESUS, JAN, GROK]))
