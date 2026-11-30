@@ -20,7 +20,9 @@ from .attachments import Attachments
 from .log import now_iso
 from .schedules import Schedules
 from .schemas import Schemas
+from .sync import Sync
 from .tasks import Tasks
+from .watchers import Watchers
 
 VERSION = "0.57.0"
 SSE_SECONDS = 25.0
@@ -109,6 +111,14 @@ def routes() -> List[Route]:
         ("GET", "/grants/explain", "no_grants"), ("POST", "/grants/([^/]+)/(update|revoke)", "no_grants"),
         ("GET", "/schemas", "schemas"), ("GET", "/schemas/([^/]+)", "schema"), ("POST", "/schemas", "create_schema"),
         ("POST", "/attachments", "upload"), ("GET", "/attachments/([^/]+)", "attachment"),
+        ("GET", "/watchers", "watchers"), ("POST", "/watchers", "register"), ("GET", "/watchers/matches", "matches"),
+        ("POST", "/watchers/matches/([^/]+)/ack", "ack"),
+        ("POST", "/sync/imports", "sync_import"), ("POST", "/sync/receipts", "sync_receipt"),
+        ("GET", "/sync/threads/([^/]+)", "sync_thread"), ("GET", "/sync/find", "sync_find"),
+        ("GET", "/sync/copies", "sync_copies"), ("GET", "/messages/([^/]+)/sync", "synced"),
+        ("POST", "/messages/([^/]+)/sync", "attach_sync"), ("GET", "/links", "linked"),
+        ("POST", "/inbox/([^/]+)", "inbox_push"), ("GET", "/inbox/([^/]+)/next", "inbox_next"),
+        ("POST", "/inbox/([^/]+)/([^/]+)/ack", "inbox_ack"), ("GET", "/inbox/([^/]+)", "inbox"),
     ]
     return [(method, re.compile(f"^{path}$"), name) for method, path, name in table]
 
@@ -124,6 +134,8 @@ class Api:
         self.files = Attachments(board.log, board.log.path.parent / "attachments")
         board.files = self.files.for_write
         self.schedules = Schedules(board)
+        self.watchers = Watchers(board)
+        self.sync = Sync(board, self.watchers)
         self.mount = mount.rstrip("/")
         self.table = routes()
         self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
@@ -148,6 +160,7 @@ class Api:
         can = headers.get("x-board-can")
         if can is not None:
             caller.access = caller.access.narrow(Access.of(parse_can(can)))
+            caller.extra["narrowed"] = True
         profile = headers.get("x-board-profile")
         if profile is not None:
             parsed = parse_profile_header(profile)
@@ -308,6 +321,72 @@ class Api:
         if verb == "needs":
             return 200, tasks.needs(caller, ref, body)
         return 200, tasks.cancel(caller, ref, body)
+
+    def route_watchers(self, caller, query, body):
+        return 200, self.watchers.listing(caller)
+
+    def route_register(self, caller, query, body):
+        return 200, self.watchers.register(caller, body)
+
+    def route_matches(self, caller, query, body):
+        query.only("limit", "wait")
+        wait = query.one("wait")
+        try:
+            wait_s = float(wait) if wait is not None else 0.0
+        except ValueError:
+            raise invalid("wait is a number of seconds") from None
+        if not 0 <= wait_s <= 25:
+            raise invalid("wait is 0 to 25 seconds")
+        return 200, self.watchers.matches(caller, query.number("limit", 1, 50) or 10, wait_s)
+
+    def route_ack(self, caller, query, body, match_id):
+        return 200, self.watchers.ack(caller, match_id, body)
+
+    def route_sync_import(self, caller, query, body):
+        return 200, self.sync.import_write(caller, body)
+
+    def route_sync_receipt(self, caller, query, body):
+        return 200, self.sync.receipt(caller, body)
+
+    def route_sync_thread(self, caller, query, body, thread):
+        return 200, self.sync.sync_thread(caller, thread)
+
+    def route_sync_find(self, caller, query, body):
+        query.only("post", "thread", "message")
+        return 200, self.sync.find(caller, query.one("post"), query.one("thread"), query.one("message"))
+
+    def route_sync_copies(self, caller, query, body):
+        query.only("message")
+        refs = query.many("message")
+        if not 1 <= len(refs) <= 100:
+            raise invalid("name 1 to 100 messages")
+        return 200, self.sync.copies(caller, refs)
+
+    def route_synced(self, caller, query, body, ref):
+        return 200, self.sync.synced(caller, ref)
+
+    def route_attach_sync(self, caller, query, body, ref):
+        target = (body or {}).get("target")
+        return 200, self.sync.receipt(caller, {"kind": "thread", "message": ref, "target": target, "targetKind": "channel",
+                                               "cause": "request"})
+
+    def route_linked(self, caller, query, body):
+        query.only("url")
+        return 200, self.sync.linked(caller, query.one("url") or "")
+
+    def route_inbox_push(self, caller, query, body, key):
+        return 200, self.sync.push(caller, key, body)
+
+    def route_inbox_next(self, caller, query, body, key):
+        query.only("limit")
+        return 200, self.sync.next(caller, key, query.number("limit", 1, 50) or 10)
+
+    def route_inbox_ack(self, caller, query, body, key, item_id):
+        return 200, self.sync.ack(caller, key, item_id, body)
+
+    def route_inbox(self, caller, query, body, key):
+        query.only("channel", "limit")
+        return 200, self.sync.listing(caller, key, query.one("channel"), query.number("limit", 1, 500) or 50)
 
     def route_schedule(self, caller, query, body):
         return 201, self.schedules.create(caller, body)

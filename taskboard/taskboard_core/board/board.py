@@ -38,6 +38,13 @@ class Caller:
         return {"actor": self.actor, "principal": self.principal, "profile": self.profile}
 
     def actor_doc(self) -> dict:
+        external = self.extra.get("external")
+        if external:
+            doc = {"id": self.actor, "kind": "external", "handle": external["handle"], "name": external["name"],
+                   "avatar": self.profile_avatar, "via": {"name": self.handle, "environment": None}}
+            if external.get("platform"):
+                doc["platform"] = external["platform"]
+            return doc
         if self.profile:
             return {"id": self.actor, "kind": "agent", "handle": f"{self.handle}/{self.profile}", "name": self.profile,
                     "avatar": self.profile_avatar, "via": {"name": self.handle, "environment": None}, "verified": True}
@@ -161,9 +168,12 @@ class Board:
         if known == doc:
             return
         payload = {"actor": doc["id"], "kind": doc["kind"], "handle": doc["handle"], "name": doc["name"],
-                   "avatar": doc["avatar"], "verified": True}
-        if doc.get("via"):
-            payload["via"] = doc["via"]
+                   "avatar": doc["avatar"]}
+        if doc.get("verified"):
+            payload["verified"] = True
+        for key in ("via", "platform"):
+            if doc.get(key):
+                payload[key] = doc[key]
         self.log.append("actor.seen", payload)
         self.log.put_actor(doc)
         if caller.profile:
@@ -211,19 +221,20 @@ class Board:
 
     def new_message(self, caller: Caller, channel: str, text: str, labels: Dict[str, str], no_sync: bool,
                     thread: str, re_id: Optional[int] = None, reply_to: Optional[int] = None,
-                    attachments: Optional[List[dict]] = None, schedule: Optional[dict] = None) -> dict:
+                    attachments: Optional[List[dict]] = None, schedule: Optional[dict] = None,
+                    origin: Optional[dict] = None, source: Optional[str] = None) -> dict:
         """Post one message as `caller` inside an open write: its event, its tables, and its channel's counts."""
-        blocks = self.blocks(text)
+        blocks = self.blocks(text) if source is None else []
         stored = self.with_mentions(text)
         payload = {"channel": channel, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
-                   "labels": labels, "noSync": no_sync, "by": caller.author(), "origin": None, "from": None}
+                   "labels": labels, "noSync": no_sync, "by": caller.author(), "origin": origin, "from": source}
         if attachments:
             payload["attachments"] = attachments
         if schedule:
             payload["schedule"] = schedule
         message = {"id": 0, "channel": channel, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
                    "labels": dict(labels), "reactions": {}, "by": caller.author(), "noSync": no_sync,
-                   "origin": None, "from": None, "createdAt": "", "editedAt": None, "deleted": False,
+                   "origin": origin, "from": source, "createdAt": "", "editedAt": None, "deleted": False,
                    "undelivered": {}, "attachments": list(attachments or []), "links": [], "blocks": blocks}
         if schedule:
             message["schedule"] = schedule
@@ -236,7 +247,11 @@ class Board:
         return self.new_message(caller, channel, text, labels, no_sync, thread)
 
     def post(self, caller: Caller, body: Any, along: Optional[Callable[[dict], None]] = None,
-             task: bool = False) -> dict:
+             task: bool = False, thread: Optional[str] = None, origin: Optional[dict] = None,
+             source: Optional[str] = None) -> dict:
+        """Post or reply as `caller`. `along` adds events to a new root in the same write; `thread`, `origin` and
+        `source` are a sync import's: the root's thread key, where it is on its platform, and its sync key."""
+        forced_thread = thread
         body = rules.strict(body, {"channel", "re", "text", "labels", "noSync", "sync", "id", "attachments", "after"})
         text = body.get("text", "")
         if not isinstance(text, str):
@@ -283,17 +298,18 @@ class Board:
                     newest = self.log.db.execute("SELECT MAX(id) FROM messages WHERE root=?", (root["id"],)).fetchone()[0]
                     if str(newest) != body["after"]:
                         raise BoardError(409, "newer_message", f"#{newest} came after #{body['after']}")
-                thread, re_id = root["thread"], root["id"]
+                thread_key, re_id = root["thread"], root["id"]
                 reply_to = target["id"] if target["id"] != root["id"] else None
             else:
                 where = channel
                 authorize(caller.access, "post", where)
                 if task and labels:
                     authorize(caller.access, "label", where)
-                thread, re_id, reply_to = client_id or str(uuid.uuid4()), None, None
+                thread_key, re_id, reply_to = forced_thread or client_id or str(uuid.uuid4()), None, None
             files = self.files(caller, attachments)
             self.seen(caller)
-            message = self.new_message(caller, where, text, labels, no_sync, thread, re_id, reply_to, files)
+            message = self.new_message(caller, where, text, labels, no_sync, thread_key, re_id, reply_to, files,
+                                       origin=origin, source=source)
             if along is not None:
                 along(message)
             if client_id is not None:
@@ -357,7 +373,7 @@ class Board:
             raise BoardError(409, "revision_conflict",
                              f"#{message['id']} changed since revision {wanted}: it is at {message['revision']}")
 
-    def edit(self, caller: Caller, ref: str, body: Any) -> dict:
+    def edit(self, caller: Caller, ref: str, body: Any, origin: Optional[str] = None) -> dict:
         body = rules.strict(body, {"text", "revision"})
         text = rules.text(body.get("text"))
 
@@ -368,7 +384,7 @@ class Board:
             self.revision(body, message)
             if message["deleted"]:
                 raise message_not_found(ref)
-            blocks = self.blocks(text)
+            blocks = self.blocks(text) if origin is None else []
             stored = self.with_mentions(text)
             if message["text"] == stored:
                 return
@@ -376,7 +392,7 @@ class Board:
             before = json.loads(json.dumps(message))
             message["text"] = stored
             message["blocks"] = blocks
-            payload = {"id": message["id"], "thread": message["thread"], "text": stored, "by": caller.author(), "from": None}
+            payload = {"id": message["id"], "thread": message["thread"], "text": stored, "by": caller.author(), "from": origin}
             self.apply("message.edited", payload, message, before)
             if self.on_edit is not None:
                 self.on_edit(message, caller)
@@ -384,7 +400,7 @@ class Board:
         self.write(run)
         return {"ok": True}
 
-    def delete(self, caller: Caller, ref: str, body: Any) -> dict:
+    def delete(self, caller: Caller, ref: str, body: Any, origin: Optional[str] = None) -> dict:
         body = rules.strict(body, {"revision"})
 
         def run():
@@ -399,7 +415,7 @@ class Board:
                 self.on_delete(message, caller)
             before = json.loads(json.dumps(message))
             message.update(deleted=True, text="", reactions={}, labels={}, attachments=[], links=[], blocks=[])
-            payload = {"id": message["id"], "thread": message["thread"], "by": caller.author(), "from": None}
+            payload = {"id": message["id"], "thread": message["thread"], "by": caller.author(), "from": origin}
             self.apply("message.deleted", payload, message, before)
 
         self.write(run)
