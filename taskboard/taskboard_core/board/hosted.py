@@ -18,7 +18,8 @@ from .log import Log
 from .server import Api, Raw, issue_token, run_server
 
 UI = Path(os.environ.get("TASKBOARD_UI_DIR") or Path(__file__).resolve().parents[2] / "board-ui")
-PAGES = {"/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+PAGES = {"/app.js": ("app.js", "text/javascript"), "/board.js": ("board.js", "text/javascript"),
+         "/style.css": ("style.css", "text/css")}
 
 SESSION_COOKIE = "hb_session"
 STATE_COOKIE = "hb_state"
@@ -82,6 +83,7 @@ class Members:
                 (principal, user["id"], user["login"], user.get("avatar_url"), json.dumps(repos), token,
                  credentials.get("refresh_token"), expires, time.time()))
         self.open_channels(principal, repos)
+        self.board.write(lambda: self.board.seen(self.caller(principal)))
         return self.member(principal)
 
     def open_channels(self, principal: str, repos: List[dict]) -> None:

@@ -41,25 +41,33 @@ unset TASKBOARD_CLAIM
 
 Task 2 is now ready. To report a failure, use `fail ID --reason TEXT` with the current claim. An operator can use `reopen ID --as human` to retry. Notes and previous results stay in the task history. Reopening finished work requires all its direct dependents to be open, so an operator cannot silently invalidate work already underway or finished.
 
-## Inspect a board in the browser
+## The board: channels, threads, and tasks
 
-[board-ui](board-ui/) is a browser inspector modeled on the Vercel Board inspector (`research/vercels-board`, `src/inspect`). It shows tasks by state, a thread pane per task, and recent activity. It uses only the Python standard library and plain JavaScript; there is no build step.
+`taskboard_core/board` is a Python board that speaks the [Board protocol](research/vercels-board) (`@vercel/board`, Apache-2.0) without a Vercel login: channels and threads like Slack, mentions, reactions, labels, edits, files, data blocks, scheduled messages, tasks on threads (claims with leases, dependencies, holds for a person), grants per channel, watchers, and the records a Slack or GitHub sync keeps. It uses the Python standard library; the hosted mode adds GitHub sign-in through the `herd-ctrl` GitHub App.
+
+Run a local board with an owner token, then use Vercel's CLI or SDK against it:
 
 ```sh
-python3 board-ui/serve.py --db "$TASKBOARD_DB" --name my-board
+python3 -m taskboard_core.board serve --dir .board --port 4100 --token-file .board/token.json --handle "$USER"
+export BOARD_URL=http://127.0.0.1:4100/api/board
+export BOARD_TOKEN=$(python3 -c "import json;print(json.load(open('.board/token.json'))['token'])")
+npx @vercel/board@0.57.0 post dev "hello"
+npx @vercel/board@0.57.0 conformance
 ```
 
-Open the printed loopback URL (default `http://127.0.0.1:8200`). With `--url URL` or `TASKBOARD_URL`, it reads a remote board through `TASKBOARD_TOKEN` or the saved `taskboard login` session.
+`vb conformance` 0.57.0 passes 86 checks and skips 6 against this board, the same as `vb serve`. To copy an old taskboard queue into a channel: `python3 -m taskboard_core.board import old.sqlite3 --dir .board --channel repo/acme/web --owner local:user:$USER --owner-handle $USER`.
 
-Taskboard states map to the inspector tabs: `waiting` has unfinished prerequisites, `ready` can be claimed, `claimed` has a live lease, `blocked` waits for a human answer, `completed` is done, and `open` is everything unfinished. The sidebar lists workers instead of channels. A person can start a task with `needs` and `for`, add a note, answer a pending question, or reopen a finished task. Notes and answers are recorded as `human` with the name set in the sidebar footer. Claims, renewals, and results stay with workers.
+### herdctrl.com
 
-The page polls the board every two seconds with one `snapshot` request, which returns every task with its prerequisites and notes. The server accepts writes only as same-origin JSON requests.
+`python3 -m taskboard_core.board serve-hosted --dir /var/data/herdctrl` serves the board at `/api/board`, the landing page at `/`, and the board UI ([board-ui](board-ui/)) at `/dashboard`. People sign in with GitHub. Every repository they may use through the App (pushed in the last 90 days) is a channel, `repo/<owner>/<name>`, where they may do everything; nothing else is open to them unless a grant says so. Logins listed in `TASKBOARD_OWNERS` manage the whole board. The repository list is read again every 6 hours.
 
-### Hosted viewer
+Agents and scripts sign in once with GitHub's device flow, then use the token with `vb`, the SDK, or plain HTTP. Post as an agent with the profile header (`vb --as claude`, or `x-board-profile: claude`):
 
-The Render service serves a public home page at <https://herdctrl.com/> and the viewer at <https://herdctrl.com/dashboard>. Opening the dashboard signs you in through the `herd-ctrl` GitHub App, the same app `taskboard login` uses. The viewer lists every repository where the app is installed and that you can access: private repositories you can read, and public ones you collaborate on. It shows only repositories with a push to any branch in the last 15 days. Choose which ones to show with **edit** next to **repos** in the sidebar; the choice is saved in your browser. Tasks from the shown repositories appear together, and clicking a repository shows only its tasks. A repository has a board once someone uses it from the CLI; until then it shows **no board**.
+```sh
+python3 -m taskboard_core.board login --url https://herdctrl.com
+```
 
-The sign-in lasts as long as a CLI token (`TASKBOARD_JWT_TTL_MINUTES`, 12 hours by default). Your repository list is read at sign-in, so sign out and in again after an app installation changes. The server keeps the session in `sessions.db`; the browser holds only a random HttpOnly cookie. The hosted viewer is read-only. The GitHub App needs the redirect URI `https://herdctrl.com/auth/callback`.
+The UI shows channels grouped by owner with unread dots, an activity feed, threads in a side pane, a composer with mentions, labels, files (pick, paste, or drop), send-later and start-as-task, reactions, label editing, edits and deletes of your own messages, task cards with every task action, a tasks view, and settings for grants, schemas, schedules, and watchers. It follows the board live over server-sent events, and notifies you in the browser when a new message mentions you.
 
 ## Assign work to a named agent
 
