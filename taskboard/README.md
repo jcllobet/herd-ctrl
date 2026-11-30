@@ -202,45 +202,16 @@ Board errors can include a `hint` on stderr. A lost lease yields the same recove
 - `--claim TOKEN` overrides `TASKBOARD_CLAIM`. Worker notes with a claim are attributed to its holder. For unclaimed notes, answers, and reopens, declare `--as human`, `--as agent --name NAME`, or `--as automation --name NAME`. Humans can supply a name with `--name` (alias `--author`), otherwise the display name is `operator`. A self-hosted shared-token board accepts these declarations. A repository board derives the author from the authenticated session. Access to the local file or shared server token grants board-wide operator access.
 - Add `--json` to any task command for one JSON result on stdout. Board errors exit with status 1 and write a JSON object containing `error` and `message` to stderr. To install the command on PATH, use `pip install .` in a virtual environment.
 
-## Connect to the shared Render board
+## The Render deployment
 
-The repository-board deployment uses GitHub device login. Install the app on the repository and sign in with the GitHub account that has access. The team repository is `jcllobet/pastor-ai` (ID `1465931076`). Each collaborator runs their own login.
+The Render service `pastor-taskboard` (Frankfurt, autodeploys `main`, [render.yaml](../render.yaml)) serves herdctrl.com with `python -m taskboard_core.board serve-hosted --dir /var/data/herdctrl --port "$PORT"`, after `pip install -e ".[hosted]"`. Its environment:
 
-```sh
-unset TASKBOARD_TOKEN TASKBOARD_URL TASKBOARD_DB
-./taskboard login jcllobet/pastor-ai
-./taskboard list --json
-```
+- `TASKBOARD_ORIGIN`: the public HTTPS origin, `https://herdctrl.com`.
+- `TASKBOARD_CLIENT_ID`, `TASKBOARD_CLIENT_SECRET`: the `herd-ctrl` GitHub App (`TASKBOARD_APP_SLUG` for another). Enable Device Flow and expiring user tokens, with the callback `https://herdctrl.com/auth/callback`.
+- `TASKBOARD_OWNERS`: comma-separated GitHub logins that manage the whole board.
+- `TASKBOARD_IMPORT_FROM` with `TASKBOARD_LEGACY_REPO_ID`: the old taskboard's queues (`/var/data/board.sqlite3` and `board.sqlite3.repos/`), imported once into each repository's channel at start. The old files are only read, so pointing the start command back at `taskboard --db /var/data/board.sqlite3 serve --repo-auth` restores the old service.
 
-For an unattended agent, choose a separate session file. Login prints the authenticated worker name and board URL. Use that worker name when assigning and claiming work.
-
-```sh
-export TASKBOARD_SESSION_FILE="$HOME/.config/taskboard/pastor-agent.json"
-./taskboard login jcllobet/pastor-ai --name dev
-./taskboard work --agent jcllobet/dev --runtime codex --cwd /path/to/pastor-ai
-```
-
-Replace `jcllobet` with the login of the person running the worker. Repeat with a different session file for a second repo. An explicit `--db` selects a local board. The taskboard service on Render checks GitHub repository access at login and at JWT renewal, then signs a JWT for that repository. Board operations, including task lease renewals, verify the JWT locally. During a GitHub outage, workers can keep using a cached JWT until the CLI needs to refresh it (within 30 seconds of expiry). New logins and JWT renewals need GitHub. Sessions last up to 30 days. Run `./taskboard logout` with the same session file to revoke renewal. Already-issued JWTs remain valid until their signed expiry.
-
-The hosted API accepts `Authorization: Bearer <JWT>` at `/boards/<numeric repo ID>/v1/<action>`. A worker still needs its task claim for updates. Each board has a separate SQLite file, including its requests, wakes and notes. New hosted notes record the authenticated GitHub user ID alongside the author. Native worker and human sessions have separate actor identities.
-
-## Manage the Render deployment
-
-Set `TASKBOARD_JWT_TTL_MINUTES` on Render to choose how long each newly issued JWT lasts. The default is 12 hours. Set it to `360` for 6 hours or `15` for 15 minutes, then restart the service. A removed collaborator may retain access for the remaining lifetime of an issued token.
-
-Enable **Device Flow** in the GitHub App settings. Configure `TASKBOARD_CLIENT_ID` and `TASKBOARD_CLIENT_SECRET` from that app on Render. The default app slug is `herd-ctrl`. Configure another slug with `TASKBOARD_APP_SLUG`. Keep the app’s expiring user tokens enabled. The server holds GitHub App user credentials on its private persistent disk. The client keeps only board credentials in its owner-readable session file.
-
-The service installs `pip install -e ".[hosted]"` (editable, so the server finds `board-ui/`) and starts `taskboard --db /var/data/board.sqlite3 serve --repo-auth --bind 0.0.0.0 --port "$PORT"`. Set `TASKBOARD_ORIGIN` to the public HTTPS origin and `TASKBOARD_JWT_SECRET` to a new random signing secret of at least 32 bytes. The existing shared token is unsuitable as a signing key.
-
-For this deployment, `TASKBOARD_LEGACY_REPO_ID=1465931076` assigns the existing database to this repo. New repo databases and the server-side session database live in the adjacent `board.sqlite3.repos/` directory. Back up the disk before cutover. For a fresh deployment, set your own origin and omit the legacy ID. Apply the build command, start command and environment together to the existing Render service. Verify GitHub login and remove the former `TASKBOARD_TOKEN` environment secret. [Render configuration](../render.yaml)
-
-For Slack delivery, set `TASKBOARD_REPO_WEBHOOKS` to a JSON object mapping numeric repo IDs (as strings) to their individual webhook URLs. A repo without a configured webhook can use a named session or answer directly on the board. For Pastor, explicitly allow its service operator with `TASKBOARD_BRIDGES='{"1465931076":22689750}'` on the server. Log in with `--as bridge --name pastor` using that owner's account and a dedicated session file. Point `PASTOR_BOARD_URL` to the board URL returned by login and `PASTOR_BOARD_TOKEN_FILE` to that session file. Use one board per Pastor hub database. The bridge checks the repo space on mirrored events and renews its credential automatically.
-
-Test repository isolation using the hosted extra installed in your test environment:
-
-```sh
-python3 -m unittest discover -s tests -p 'test_repository_boards.py' -v
-```
+The board keeps its log, sessions, members, and files under `/var/data/herdctrl`. The old `/boards/<repo id>/v1` worker API and its `taskboard login` sessions are gone: workers use the Board protocol with `python3 -m taskboard_core.board login`.
 
 ## Workers on other machines
 
