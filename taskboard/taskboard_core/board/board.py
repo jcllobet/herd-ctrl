@@ -58,6 +58,8 @@ class Board:
         self.url = url
         self.task_view: Optional[Callable[[dict], dict]] = None
         self.on_edit: Optional[Callable[[dict, Caller], None]] = None
+        self.blocks: Callable[[str], List[dict]] = lambda text: []
+        self.files: Callable[[Caller, Any], List[dict]] = lambda caller, ids: []
         self.on_delete: Optional[Callable[[dict, Caller], None]] = None
 
     # ---- reads -------------------------------------------------------------------------------
@@ -206,15 +208,19 @@ class Board:
                 raise BoardError(400, "reserved_label", "labels under board. are the board's own: a task's actions change them")
 
     def new_message(self, caller: Caller, channel: str, text: str, labels: Dict[str, str], no_sync: bool,
-                    thread: str, re_id: Optional[int] = None, reply_to: Optional[int] = None) -> dict:
+                    thread: str, re_id: Optional[int] = None, reply_to: Optional[int] = None,
+                    attachments: Optional[List[dict]] = None) -> dict:
         """Post one message as `caller` inside an open write: its event, its tables, and its channel's counts."""
+        blocks = self.blocks(text)
         stored = self.with_mentions(text)
         payload = {"channel": channel, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
                    "labels": labels, "noSync": no_sync, "by": caller.author(), "origin": None, "from": None}
+        if attachments:
+            payload["attachments"] = attachments
         message = {"id": 0, "channel": channel, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
                    "labels": dict(labels), "reactions": {}, "by": caller.author(), "noSync": no_sync,
                    "origin": None, "from": None, "createdAt": "", "editedAt": None, "deleted": False,
-                   "undelivered": {}, "attachments": [], "links": [], "blocks": []}
+                   "undelivered": {}, "attachments": list(attachments or []), "links": [], "blocks": blocks}
         idx = self.apply("message.posted", payload, message)
         self.log.touch_channel(channel, idx, True, re_id is None)
         return message
@@ -253,8 +259,6 @@ class Board:
             rules.ref(re_, "re")
         if body.get("after") is not None:
             rules.ref(body["after"], "after")
-        if attachments:
-            raise BoardError(501, "no_files", "this board keeps no files yet")
 
         def run():
             if client_id is not None:
@@ -281,8 +285,9 @@ class Board:
                 if task and labels:
                     authorize(caller.access, "label", where)
                 thread, re_id, reply_to = client_id or str(uuid.uuid4()), None, None
+            files = self.files(caller, attachments)
             self.seen(caller)
-            message = self.new_message(caller, where, text, labels, no_sync, thread, re_id, reply_to)
+            message = self.new_message(caller, where, text, labels, no_sync, thread, re_id, reply_to, files)
             if along is not None:
                 along(message)
             if client_id is not None:
@@ -357,12 +362,14 @@ class Board:
             self.revision(body, message)
             if message["deleted"]:
                 raise message_not_found(ref)
+            blocks = self.blocks(text)
             stored = self.with_mentions(text)
             if message["text"] == stored:
                 return
             self.seen(caller)
             before = json.loads(json.dumps(message))
             message["text"] = stored
+            message["blocks"] = blocks
             payload = {"id": message["id"], "thread": message["thread"], "text": stored, "by": caller.author(), "from": None}
             self.apply("message.edited", payload, message, before)
             if self.on_edit is not None:

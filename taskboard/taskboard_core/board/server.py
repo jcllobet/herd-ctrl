@@ -16,6 +16,9 @@ from .board import Board, Caller
 from .errors import BoardError, invalid, not_kept
 from .log import Log
 from .profile_header import parse_profile_header
+from .attachments import Attachments
+from .log import now_iso
+from .schemas import Schemas
 from .tasks import Tasks
 
 VERSION = "0.57.0"
@@ -36,6 +39,14 @@ def issue_token(log: Log, principal: str, kind: str, handle: str, name: str, can
         log.db.execute("INSERT INTO tokens VALUES (?,?,?,?,?,?,?,?)",
                        (digest(token), principal, kind, handle, name, avatar, json.dumps(can), expires))
     return token
+
+
+class Raw:
+    """A response that isn't JSON: its own headers and bytes."""
+
+    def __init__(self, headers: List[Tuple[str, str]], data: bytes):
+        self.headers = headers
+        self.data = data
 
 
 class Query:
@@ -95,8 +106,8 @@ def routes() -> List[Route]:
          "task_verb"),
         ("GET", "/grants", "no_grants"), ("POST", "/grants", "no_grants"), ("POST", "/grants/batch", "no_grants"),
         ("GET", "/grants/explain", "no_grants"), ("POST", "/grants/([^/]+)/(update|revoke)", "no_grants"),
-        ("GET", "/schemas", "no_schemas"), ("GET", "/schemas/([^/]+)", "no_schemas"), ("POST", "/schemas", "no_schemas"),
-        ("POST", "/attachments", "no_files"), ("GET", "/attachments/([^/]+)", "no_files"),
+        ("GET", "/schemas", "schemas"), ("GET", "/schemas/([^/]+)", "schema"), ("POST", "/schemas", "create_schema"),
+        ("POST", "/attachments", "upload"), ("GET", "/attachments/([^/]+)", "attachment"),
     ]
     return [(method, re.compile(f"^{path}$"), name) for method, path, name in table]
 
@@ -107,6 +118,10 @@ class Api:
     def __init__(self, board: Board, mount: str = "/api/board"):
         self.board = board
         self.tasks = Tasks(board)
+        self.schemas = Schemas(board.log)
+        board.blocks = self.schemas.check_text
+        self.files = Attachments(board.log, board.log.path.parent / "attachments")
+        board.files = self.files.for_write
         self.mount = mount.rstrip("/")
         self.table = routes()
         self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
@@ -162,7 +177,9 @@ class Api:
         caller = self.caller(headers)
         query = Query(parts.query)
         body = None
-        if method == "POST":
+        if name == "upload":
+            body = (headers, read_body())
+        elif method == "POST":
             raw = read_body()
             if raw:
                 try:
@@ -296,11 +313,22 @@ class Api:
     def route_no_grants(self, caller, query, body, *args):
         raise not_kept("no_grants", "grants")
 
-    def route_no_schemas(self, caller, query, body, *args):
-        raise not_kept("no_schemas", "schemas")
+    def route_schemas(self, caller, query, body):
+        return 200, self.schemas.listing()
 
-    def route_no_files(self, caller, query, body, *args):
-        raise not_kept("no_files", "files")
+    def route_schema(self, caller, query, body, schema_id):
+        return 200, {"schema": self.schemas.one(schema_id)}
+
+    def route_create_schema(self, caller, query, body):
+        return 200, self.schemas.register(caller, body, now_iso())
+
+    def route_upload(self, caller, query, body):
+        headers, data = body
+        return 201, self.files.upload(caller, headers, data)
+
+    def route_attachment(self, caller, query, body, file_id):
+        headers, data = self.files.download(caller, file_id)
+        return 200, Raw(headers, data)
 
 
 def handler_for(api: Api, public_origin: Optional[str]):
@@ -315,6 +343,14 @@ def handler_for(api: Api, public_origin: Optional[str]):
             return public_origin or f"http://{self.headers.get('Host', '127.0.0.1')}"
 
         def send_json(self, status: int, body: object) -> None:
+            if isinstance(body, Raw):
+                self.send_response(status)
+                for key, value in body.headers:
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body.data)))
+                self.end_headers()
+                self.wfile.write(body.data)
+                return
             raw = json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
