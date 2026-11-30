@@ -7,7 +7,7 @@ services:
     numInstances: 1
     rootDir: taskboard
     buildCommand: pip install -e ".[hosted]"
-    startCommand: taskboard --db /var/data/board.sqlite3 serve --repo-auth --bind 0.0.0.0 --port "$PORT"
+    startCommand: python -m taskboard_core.board serve-hosted --dir /var/data/herdctrl --port "$PORT"
     disk:
       name: taskboard-data
       mountPath: /var/data
@@ -23,3 +23,7 @@ services:
         sync: false
       - key: TASKBOARD_CLIENT_SECRET
         sync: false
+      - key: TASKBOARD_OWNERS
+        value: jcllobet
+      - key: TASKBOARD_IMPORT_FROM
+        value: /var/data/board.sqlite3
