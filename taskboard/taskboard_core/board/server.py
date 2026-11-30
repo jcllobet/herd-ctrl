@@ -1,0 +1,339 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from . import rules
+from .access import FULL, Access, parse_can
+from .board import Board, Caller
+from .errors import BoardError, invalid, not_kept
+from .log import Log
+from .profile_header import parse_profile_header
+
+VERSION = "0.57.0"
+SSE_SECONDS = 25.0
+TOKEN_DAYS = 30
+
+
+def digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def issue_token(log: Log, principal: str, kind: str, handle: str, name: str, can="all",
+                avatar: Optional[str] = None, days: int = TOKEN_DAYS) -> str:
+    """Store a new bearer token for `principal` and return it; only its SHA-256 is kept."""
+    token = "tb_" + secrets.token_urlsafe(32)
+    expires = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + days * 86400))
+    with log.lock:
+        log.db.execute("INSERT INTO tokens VALUES (?,?,?,?,?,?,?,?)",
+                       (digest(token), principal, kind, handle, name, avatar, json.dumps(can), expires))
+    return token
+
+
+class Query:
+    def __init__(self, raw: str):
+        self.values: Dict[str, List[str]] = parse_qs(raw, keep_blank_values=True)
+
+    def one(self, name: str) -> Optional[str]:
+        values = self.values.get(name)
+        if not values:
+            return None
+        if len(values) > 1:
+            raise invalid(f"{name} is given more than once")
+        return values[0]
+
+    def many(self, name: str) -> List[str]:
+        return self.values.get(name, [])
+
+    def only(self, *names: str) -> None:
+        unknown = set(self.values) - set(names)
+        if unknown:
+            raise invalid(f"unknown query parameter {sorted(unknown)[0]}")
+
+    def number(self, name: str, low: int, high: int) -> Optional[int]:
+        value = self.one(name)
+        return None if value is None else rules.positive_int(value, name, low, high)
+
+    def filters(self) -> dict:
+        out = {}
+        for name in ("channel", "re", "by", "mentions", "from", "text"):
+            value = self.one(name)
+            if value is not None:
+                out[name] = value
+        if "text" in out and not 1 <= len(out["text"]) <= 200:
+            raise invalid("text is 1 to 200 characters")
+        labels = self.many("label")
+        if labels:
+            out["label"] = rules.label_filters(labels)
+        return out
+
+
+Route = Tuple[str, "re.Pattern[str]", str]
+
+
+def routes() -> List[Route]:
+    table = [
+        ("GET", "/me", "me"), ("GET", "/channels", "channels"), ("POST", "/channels", "create_channel"),
+        ("GET", "/actors", "actors"), ("GET", "/messages", "channel_messages"), ("POST", "/messages", "post"),
+        ("GET", "/messages/([^/]+)", "thread"), ("POST", "/messages/([^/]+)/edit", "edit"),
+        ("POST", "/messages/([^/]+)/delete", "delete"), ("POST", "/messages/([^/]+)/reactions", "react"),
+        ("POST", "/messages/([^/]+)/labels", "label"), ("GET", "/threads", "threads"), ("GET", "/events", "events"),
+        ("GET", "/posts/([^/]+)", "posted"),
+        ("POST", "/schedules", "no_scheduler"), ("GET", "/schedules", "no_scheduler"),
+        ("POST", "/schedules/([^/]+)/cancel", "no_scheduler"),
+        ("GET", "/tasks", "no_tasks"), ("POST", "/tasks", "no_tasks"), ("POST", "/tasks/batch", "no_tasks"),
+        ("GET", "/tasks/batch/([^/]+)", "no_tasks"), ("POST", "/tasks/claim", "no_tasks"),
+        ("POST", "/tasks/([^/]+)/([a-z]+)", "no_tasks"),
+        ("GET", "/grants", "no_grants"), ("POST", "/grants", "no_grants"), ("POST", "/grants/batch", "no_grants"),
+        ("GET", "/grants/explain", "no_grants"), ("POST", "/grants/([^/]+)/(update|revoke)", "no_grants"),
+        ("GET", "/schemas", "no_schemas"), ("GET", "/schemas/([^/]+)", "no_schemas"), ("POST", "/schemas", "no_schemas"),
+        ("POST", "/attachments", "no_files"), ("GET", "/attachments/([^/]+)", "no_files"),
+    ]
+    return [(method, re.compile(f"^{path}$"), name) for method, path, name in table]
+
+
+class Api:
+    """The Board protocol over one `Board`: it verifies who calls, then dispatches the route."""
+
+    def __init__(self, board: Board, mount: str = "/api/board"):
+        self.board = board
+        self.mount = mount.rstrip("/")
+        self.table = routes()
+        self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
+
+    def bearer(self, headers: dict) -> Optional[Caller]:
+        auth = headers.get("authorization", "")
+        if not auth.startswith("Bearer "):
+            return None
+        row = self.board.log.db.execute("SELECT * FROM tokens WHERE hash=?", (digest(auth[7:]),)).fetchone()
+        if row is None or row["expires"] and row["expires"] < time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()):
+            raise BoardError(401, "unauthorized", "invalid or expired token")
+        return Caller(row["principal"], row["kind"], row["handle"], row["name"], Access.of(json.loads(row["can"])),
+                      row["avatar"], expires=row["expires"])
+
+    def caller(self, headers: dict) -> Caller:
+        for authenticate in self.authenticators:
+            caller = authenticate(headers)
+            if caller is not None:
+                break
+        else:
+            raise BoardError(401, "unauthorized", "this board needs a token", "pass Authorization: Bearer <token>")
+        can = headers.get("x-board-can")
+        if can is not None:
+            caller.access = caller.access.narrow(Access.of(parse_can(can)))
+        profile = headers.get("x-board-profile")
+        if profile is not None:
+            parsed = parse_profile_header(profile)
+            if not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", parsed["name"]):
+                raise BoardError(400, "invalid_profile", f"{parsed['name']} isn't a profile name")
+            caller.profile = parsed["name"]
+            caller.profile_avatar = parsed["avatar"]
+        return caller
+
+    def discovery(self, origin: str) -> dict:
+        url = origin + self.mount
+        return {"version": VERSION, "url": url, "audience": url, "team_id": None, "project_id": None, "sync": []}
+
+    def handle(self, method: str, target: str, headers: dict, read_body: Callable[[], bytes],
+               origin: str) -> Tuple[int, object]:
+        parts = urlsplit(target)
+        path = parts.path
+        if not (path == self.mount or path.startswith(self.mount + "/")):
+            raise BoardError(404, "not_found", f"no route: {method} {path}")
+        path = path[len(self.mount):] or "/"
+        if path == "/" and method == "GET":
+            return 200, self.discovery(origin)
+        for verb, pattern, name in self.table:
+            found = pattern.match(path)
+            if found and verb == method:
+                break
+        else:
+            raise BoardError(404, "not_found", f"no route: {method} {path}")
+        caller = self.caller(headers)
+        query = Query(parts.query)
+        body = None
+        if method == "POST":
+            raw = read_body()
+            if raw:
+                try:
+                    body = json.loads(raw)
+                except ValueError:
+                    raise invalid("the body isn't JSON") from None
+        args = [unquote(group) for group in found.groups()]
+        return getattr(self, "route_" + name)(caller, query, body, *args)
+
+    def route_me(self, caller, query, body):
+        return 200, self.board.me(caller)
+
+    def route_channels(self, caller, query, body):
+        query.only("prefix", "after", "limit")
+        return 200, self.board.channels(caller, query.one("prefix"), query.one("after"), query.number("limit", 1, 500))
+
+    def route_create_channel(self, caller, query, body):
+        return self.board.create_channel(caller, body)
+
+    def route_actors(self, caller, query, body):
+        query.only("id")
+        ids = query.many("id") or None
+        if ids is not None and len(ids) > 100:
+            raise invalid("name at most 100 actors")
+        return 200, self.board.actors(ids)
+
+    def route_channel_messages(self, caller, query, body):
+        query.only("channel", "after", "limit")
+        channel = query.one("channel")
+        if channel is None:
+            raise invalid("channel is required")
+        return 200, self.board.channel_messages(caller, channel, query.one("after"), query.number("limit", 1, 500))
+
+    def route_post(self, caller, query, body):
+        return 201, self.board.post(caller, body)
+
+    def route_thread(self, caller, query, body, ref):
+        query.only("after", "limit")
+        return 200, self.board.thread(caller, ref, query.one("after"), query.number("limit", 1, 500))
+
+    def route_edit(self, caller, query, body, ref):
+        return 200, self.board.edit(caller, ref, body)
+
+    def route_delete(self, caller, query, body, ref):
+        return 200, self.board.delete(caller, ref, body)
+
+    def route_react(self, caller, query, body, ref):
+        return 200, self.board.react(caller, ref, body)
+
+    def route_label(self, caller, query, body, ref):
+        return 200, self.board.label(caller, ref, body)
+
+    def route_posted(self, caller, query, body, client_id):
+        return 200, self.board.posted(caller, client_id)
+
+    def route_threads(self, caller, query, body):
+        query.only("channel", "re", "by", "mentions", "label", "from", "text", "after", "before", "limit")
+        before, after = query.one("before"), query.one("after")
+        if before is not None and after is not None:
+            raise invalid("`before` pages back from a page's `older`, and `after` reads forward: pass one")
+        return 200, self.board.threads(caller, query.filters(), after, before, query.number("limit", 1, 500))
+
+    def events_args(self, query: Query):
+        query.only("channel", "re", "by", "mentions", "label", "from", "text", "after", "wait", "all", "last")
+        wait = query.one("wait")
+        try:
+            wait_s = float(wait) if wait is not None else 0.0
+        except ValueError:
+            raise invalid("wait is a number of seconds") from None
+        if not 0 <= wait_s <= 300:
+            raise invalid("wait is between 0 and 300")
+        last = query.number("last", 1, 100)
+        if last is not None and (query.one("after") is not None or wait is not None):
+            raise invalid("`last` reads the newest events at once: it takes no `after` or `wait`")
+        include_all = rules.flag(query.one("all"), "all") if query.one("all") is not None else False
+        return query.filters(), query.one("after"), wait_s, include_all, last
+
+    def route_events(self, caller, query, body):
+        filters, after, wait, include_all, last = self.events_args(query)
+        return 200, self.board.events(caller, filters, after, wait, include_all, last)
+
+    def route_no_scheduler(self, caller, query, body, *args):
+        raise not_kept("no_scheduler", "schedules")
+
+    def route_no_tasks(self, caller, query, body, *args):
+        raise not_kept("no_tasks", "tasks")
+
+    def route_no_grants(self, caller, query, body, *args):
+        raise not_kept("no_grants", "grants")
+
+    def route_no_schemas(self, caller, query, body, *args):
+        raise not_kept("no_schemas", "schemas")
+
+    def route_no_files(self, caller, query, body, *args):
+        raise not_kept("no_files", "files")
+
+
+def handler_for(api: Api, public_origin: Optional[str]):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "herdctrl-board"
+
+        def log_message(self, *args):
+            pass
+
+        def origin(self) -> str:
+            return public_origin or f"http://{self.headers.get('Host', '127.0.0.1')}"
+
+        def send_json(self, status: int, body: object) -> None:
+            raw = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def dispatch(self) -> None:
+            headers = {k.lower(): v for k, v in self.headers.items()}
+            length = int(headers.get("content-length") or 0)
+            read_body = lambda: self.rfile.read(length) if length else b""
+            try:
+                if (self.command == "GET" and "text/event-stream" in headers.get("accept", "")
+                        and urlsplit(self.path).path == api.mount + "/events"):
+                    return self.stream(headers)
+                status, body = api.handle(self.command, self.path, headers, read_body, self.origin())
+                self.send_json(status, body)
+            except BoardError as error:
+                self.send_json(error.status, error.body())
+            except Exception as error:
+                self.send_json(500, {"error": {"code": "internal", "message": f"{type(error).__name__}: {error}"}})
+
+        def stream(self, headers: dict) -> None:
+            caller = api.caller(headers)
+            query = Query(urlsplit(self.path).query)
+            filters, after, _, include_all, _ = api.events_args(query)
+            start = headers.get("last-event-id") or after
+            cursor = api.board.events(caller, filters, start, 0, include_all, None)["cursor"] if start else str(api.board.log.head())
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            if start:
+                cursor = start
+            deadline = time.monotonic() + SSE_SECONDS
+            while time.monotonic() < deadline:
+                page = api.board.events(caller, filters, cursor, min(5.0, deadline - time.monotonic()), include_all, None)
+                for event in page["events"]:
+                    self.wfile.write(f"id: {event['cursor']}\nevent: message\ndata: {json.dumps(event)}\n\n".encode())
+                cursor = page["cursor"]
+                self.wfile.write(b": keep-alive\n\n")
+                self.wfile.flush()
+
+        do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = dispatch
+
+    return Handler
+
+
+def serve(directory: Path, host: str, port: int, mount: str = "/api/board", public_origin: Optional[str] = None,
+          token_file: Optional[Path] = None, handle: Optional[str] = None) -> None:
+    """Serve one board from `directory`, writing an owner token to `token_file` the first time."""
+    log = Log(directory / "board.sqlite3")
+    origin = public_origin or f"http://{host}:{port}"
+    board = Board(log, origin + mount)
+    api = Api(board, mount)
+    if token_file is not None and not token_file.exists():
+        name = handle or "owner"
+        token = issue_token(log, f"local:user:{name}", "person", name, name)
+        token_file.parent.mkdir(parents=True, exist_ok=True)
+        token_file.write_text(json.dumps({"url": origin + mount, "token": token, "handle": name}))
+        token_file.chmod(0o600)
+    server = ThreadingHTTPServer((host, port), handler_for(api, public_origin))
+    server.daemon_threads = True
+    print(f"serving a board at {origin}{mount}, its log in {directory}", flush=True)
+    server.serve_forever()
