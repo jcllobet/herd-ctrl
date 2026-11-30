@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS channels (
 CREATE TABLE IF NOT EXISTS actors (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS posts (actor TEXT NOT NULL, client_id TEXT NOT NULL, message INTEGER NOT NULL,
                                   PRIMARY KEY (actor, client_id));
+CREATE TABLE IF NOT EXISTS batches (actor TEXT NOT NULL, client_id TEXT NOT NULL, request TEXT NOT NULL,
+                                    roots TEXT NOT NULL, PRIMARY KEY (actor, client_id));
 CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, principal TEXT NOT NULL, kind TEXT NOT NULL,
                                    handle TEXT NOT NULL, name TEXT NOT NULL, avatar TEXT,
                                    can TEXT NOT NULL, expires TEXT);

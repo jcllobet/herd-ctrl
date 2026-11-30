@@ -57,6 +57,8 @@ class Board:
         self.log = log
         self.url = url
         self.task_view: Optional[Callable[[dict], dict]] = None
+        self.on_edit: Optional[Callable[[dict, Caller], None]] = None
+        self.on_delete: Optional[Callable[[dict, Caller], None]] = None
 
     # ---- reads -------------------------------------------------------------------------------
 
@@ -203,7 +205,26 @@ class Board:
             if key.startswith(rules.RESERVED_LABEL_PREFIX):
                 raise BoardError(400, "reserved_label", "labels under board. are the board's own: a task's actions change them")
 
-    def post(self, caller: Caller, body: Any) -> dict:
+    def new_message(self, caller: Caller, channel: str, text: str, labels: Dict[str, str], no_sync: bool,
+                    thread: str, re_id: Optional[int] = None, reply_to: Optional[int] = None) -> dict:
+        """Post one message as `caller` inside an open write: its event, its tables, and its channel's counts."""
+        stored = self.with_mentions(text)
+        payload = {"channel": channel, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
+                   "labels": labels, "noSync": no_sync, "by": caller.author(), "origin": None, "from": None}
+        message = {"id": 0, "channel": channel, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
+                   "labels": dict(labels), "reactions": {}, "by": caller.author(), "noSync": no_sync,
+                   "origin": None, "from": None, "createdAt": "", "editedAt": None, "deleted": False,
+                   "undelivered": {}, "attachments": [], "links": [], "blocks": []}
+        idx = self.apply("message.posted", payload, message)
+        self.log.touch_channel(channel, idx, True, re_id is None)
+        return message
+
+    def new_root(self, caller: Caller, channel: str, text: str, labels: Dict[str, str], no_sync: bool,
+                 thread: str) -> dict:
+        return self.new_message(caller, channel, text, labels, no_sync, thread)
+
+    def post(self, caller: Caller, body: Any, along: Optional[Callable[[dict], None]] = None,
+             task: bool = False) -> dict:
         body = rules.strict(body, {"channel", "re", "text", "labels", "noSync", "sync", "id", "attachments", "after"})
         text = body.get("text", "")
         if not isinstance(text, str):
@@ -257,20 +278,16 @@ class Board:
             else:
                 where = channel
                 authorize(caller.access, "post", where)
+                if task and labels:
+                    authorize(caller.access, "label", where)
                 thread, re_id, reply_to = client_id or str(uuid.uuid4()), None, None
             self.seen(caller)
-            stored = self.with_mentions(text)
-            payload = {"channel": where, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
-                       "labels": labels, "noSync": no_sync, "by": caller.author(), "origin": None, "from": None}
-            message = {"id": 0, "channel": where, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
-                       "labels": dict(labels), "reactions": {}, "by": caller.author(), "noSync": no_sync,
-                       "origin": None, "from": None, "createdAt": "", "editedAt": None, "deleted": False,
-                       "undelivered": {}, "attachments": [], "links": [], "blocks": []}
-            idx = self.apply("message.posted", payload, message)
-            self.log.touch_channel(where, idx, True, re_id is None)
+            message = self.new_message(caller, where, text, labels, no_sync, thread, re_id, reply_to)
+            if along is not None:
+                along(message)
             if client_id is not None:
                 self.log.db.execute("INSERT INTO posts(actor, client_id, message) VALUES (?,?,?)",
-                                    (caller.actor, client_id, idx))
+                                    (caller.actor, client_id, message["id"]))
             return message
 
         message = self.write(run)
@@ -344,10 +361,12 @@ class Board:
             if message["text"] == stored:
                 return
             self.seen(caller)
-            before = dict(message)
+            before = json.loads(json.dumps(message))
             message["text"] = stored
             payload = {"id": message["id"], "thread": message["thread"], "text": stored, "by": caller.author(), "from": None}
             self.apply("message.edited", payload, message, before)
+            if self.on_edit is not None:
+                self.on_edit(message, caller)
 
         self.write(run)
         return {"ok": True}
@@ -363,12 +382,12 @@ class Board:
             self.own(caller, message, "delete")
             self.revision(body, message)
             self.seen(caller)
-            before = dict(message)
+            if self.on_delete is not None:
+                self.on_delete(message, caller)
+            before = json.loads(json.dumps(message))
             message.update(deleted=True, text="", reactions={}, labels={}, attachments=[], links=[], blocks=[])
             payload = {"id": message["id"], "thread": message["thread"], "by": caller.author(), "from": None}
             self.apply("message.deleted", payload, message, before)
-            if message["re"] is None:
-                pass
 
         self.write(run)
         return {"ok": True}

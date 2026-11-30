@@ -16,6 +16,7 @@ from .board import Board, Caller
 from .errors import BoardError, invalid, not_kept
 from .log import Log
 from .profile_header import parse_profile_header
+from .tasks import Tasks
 
 VERSION = "0.57.0"
 SSE_SECONDS = 25.0
@@ -88,9 +89,10 @@ def routes() -> List[Route]:
         ("GET", "/posts/([^/]+)", "posted"),
         ("POST", "/schedules", "no_scheduler"), ("GET", "/schedules", "no_scheduler"),
         ("POST", "/schedules/([^/]+)/cancel", "no_scheduler"),
-        ("GET", "/tasks", "no_tasks"), ("POST", "/tasks", "no_tasks"), ("POST", "/tasks/batch", "no_tasks"),
-        ("GET", "/tasks/batch/([^/]+)", "no_tasks"), ("POST", "/tasks/claim", "no_tasks"),
-        ("POST", "/tasks/([^/]+)/([a-z]+)", "no_tasks"),
+        ("GET", "/tasks", "tasks"), ("POST", "/tasks", "create_task"), ("POST", "/tasks/batch", "create_tasks"),
+        ("GET", "/tasks/batch/([^/]+)", "created_tasks"), ("POST", "/tasks/claim", "claim_ready"),
+        ("POST", "/tasks/([^/]+)/(claim|renew|release|complete|fail|block|unblock|reopen|assign|needs|cancel)",
+         "task_verb"),
         ("GET", "/grants", "no_grants"), ("POST", "/grants", "no_grants"), ("POST", "/grants/batch", "no_grants"),
         ("GET", "/grants/explain", "no_grants"), ("POST", "/grants/([^/]+)/(update|revoke)", "no_grants"),
         ("GET", "/schemas", "no_schemas"), ("GET", "/schemas/([^/]+)", "no_schemas"), ("POST", "/schemas", "no_schemas"),
@@ -104,6 +106,7 @@ class Api:
 
     def __init__(self, board: Board, mount: str = "/api/board"):
         self.board = board
+        self.tasks = Tasks(board)
         self.mount = mount.rstrip("/")
         self.table = routes()
         self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
@@ -241,11 +244,54 @@ class Api:
         filters, after, wait, include_all, last = self.events_args(query)
         return 200, self.board.events(caller, filters, after, wait, include_all, last)
 
+    def route_tasks(self, caller, query, body):
+        query.only("channel", "state", "label", "by", "owner", "for", "needs", "after", "limit", "latest")
+        latest = rules.flag(query.one("latest"), "latest") if query.one("latest") is not None else False
+        if latest and query.one("after") is not None:
+            raise invalid("`latest` reads every task to find the last active: it takes no `after`")
+        labels = query.many("label")
+        listed = {"channel": query.one("channel"), "state": query.one("state"), "by": query.one("by"),
+                  "owner": query.one("owner"), "for": query.one("for"), "needs": query.one("needs"),
+                  "after": query.one("after"), "limit": query.number("limit", 1, 500), "latest": latest,
+                  "label": rules.label_filters(labels) if labels else None}
+        return 200, self.tasks.listing(caller, listed)
+
+    def route_create_task(self, caller, query, body):
+        return self.tasks.create(caller, body)
+
+    def route_create_tasks(self, caller, query, body):
+        return self.tasks.create_many(caller, body)
+
+    def route_created_tasks(self, caller, query, body, client_id):
+        query.only("request")
+        return 200, self.tasks.created(caller, client_id, query.one("request"))
+
+    def route_claim_ready(self, caller, query, body):
+        return 200, self.tasks.claim_ready(caller, body)
+
+    def route_task_verb(self, caller, query, body, ref, verb):
+        tasks = self.tasks
+        if verb == "claim":
+            return 200, tasks.claim(caller, ref, body)
+        if verb == "renew":
+            return 200, tasks.renew(caller, ref, body)
+        if verb in ("release", "complete", "fail"):
+            return 200, tasks.settle(caller, ref, body, {"release": "task.released", "complete": "task.completed",
+                                                         "fail": "task.failed"}[verb])
+        if verb == "block":
+            return 200, tasks.block(caller, ref, body)
+        if verb == "unblock":
+            return 200, tasks.unblock(caller, ref)
+        if verb == "reopen":
+            return 200, tasks.reopen(caller, ref)
+        if verb == "assign":
+            return 200, tasks.assign(caller, ref, body)
+        if verb == "needs":
+            return 200, tasks.needs(caller, ref, body)
+        return 200, tasks.cancel(caller, ref, body)
+
     def route_no_scheduler(self, caller, query, body, *args):
         raise not_kept("no_scheduler", "schedules")
-
-    def route_no_tasks(self, caller, query, body, *args):
-        raise not_kept("no_tasks", "tasks")
 
     def route_no_grants(self, caller, query, body, *args):
         raise not_kept("no_grants", "grants")
