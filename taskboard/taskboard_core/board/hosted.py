@@ -272,9 +272,16 @@ def upstream(call: Callable):
         raise
 
 
-def serve_hosted(directory: Path, host: str, port: int, origin: str, github, owners: List[str]) -> None:
-    """Serve herdctrl: the board at /api/board, its pages around it, with GitHub sign-in."""
+def serve_hosted(directory: Path, host: str, port: int, origin: str, github, owners: List[str],
+                 slack: Optional[dict] = None) -> None:
+    """Serve herdctrl: the board at /api/board, its pages around it, with GitHub sign-in, and Slack when configured."""
     log = Log(directory / "board.sqlite3")
     board = Board(log, origin + "/api/board")
     api = HostedApi(board, Members(board, github, owners), origin)
+    if slack:
+        from .slack import SlackApi, SlackSync
+        mirror = SlackSync(board, api.sync, SlackApi(slack["token"], slack.get("base", "https://slack.com/api/")),
+                           slack["secret"], slack["mirrors"])
+        mirror.start()
+        api.webhooks["slack"] = mirror.webhook
     run_server(api, host, port, origin, api.page)

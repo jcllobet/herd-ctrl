@@ -421,7 +421,7 @@ class Board:
         self.write(run)
         return {"ok": True}
 
-    def react(self, caller: Caller, ref: str, body: Any) -> dict:
+    def react(self, caller: Caller, ref: str, body: Any, origin: Optional[str] = None) -> dict:
         body = rules.strict(body, {"emoji", "remove"})
         emoji = rules.emoji(body.get("emoji"))
         remove = bool(rules.boolean(body.get("remove"), "remove"))
@@ -444,7 +444,7 @@ class Board:
                     del message["reactions"][emoji]
             else:
                 message["reactions"][emoji] = actors + [caller.actor]
-            payload = {"id": message["id"], "thread": message["thread"], "emoji": emoji, "by": caller.author(), "from": None}
+            payload = {"id": message["id"], "thread": message["thread"], "emoji": emoji, "by": caller.author(), "from": origin}
             self.apply("reaction.removed" if remove else "reaction.added", payload, message, before)
 
         self.write(run)

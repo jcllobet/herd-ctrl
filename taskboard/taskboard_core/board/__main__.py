@@ -61,7 +61,8 @@ def run_import(args) -> None:
 
 def run_hosted(args) -> None:
     """Serve herdctrl from its environment: TASKBOARD_ORIGIN, TASKBOARD_CLIENT_ID and _SECRET, TASKBOARD_OWNERS,
-    and TASKBOARD_IMPORT_FROM with TASKBOARD_LEGACY_REPO_ID to bring over the old queues once."""
+    TASKBOARD_IMPORT_FROM with TASKBOARD_LEGACY_REPO_ID to bring over the old queues once, and SLACK_BOT_TOKEN,
+    SLACK_SIGNING_SECRET and HERDCTRL_SLACK_MIRRORS ({"#slack-channel": "board/channel"}) to mirror Slack."""
     from ..github import GitHubApp
     from .board import Board
     from .hosted import repo_channel, serve_hosted
@@ -78,8 +79,12 @@ def run_hosted(args) -> None:
         done = import_hosted(Path(old), int(env.get("TASKBOARD_LEGACY_REPO_ID") or 0), Tasks(board), repo_channel)
         for channel, count in done.items():
             print(f"imported {count} tasks into {channel}", flush=True)
+    slack = None
+    if env.get("SLACK_BOT_TOKEN") and env.get("SLACK_SIGNING_SECRET") and env.get("HERDCTRL_SLACK_MIRRORS"):
+        slack = {"token": env["SLACK_BOT_TOKEN"], "secret": env["SLACK_SIGNING_SECRET"],
+                 "mirrors": json.loads(env["HERDCTRL_SLACK_MIRRORS"])}
     print(f"serving herdctrl at {env['TASKBOARD_ORIGIN']}, its log in {args.dir}", flush=True)
-    serve_hosted(args.dir, args.host, args.port, env["TASKBOARD_ORIGIN"].rstrip("/"), github, owners)
+    serve_hosted(args.dir, args.host, args.port, env["TASKBOARD_ORIGIN"].rstrip("/"), github, owners, slack)
 
 
 def post(url: str, body: dict) -> tuple:
