@@ -20,6 +20,7 @@ from .attachments import Attachments
 from .log import now_iso
 from .schedules import Schedules
 from .schemas import Schemas
+from .grants import Grants
 from .sync import Sync
 from .tasks import Tasks
 from .watchers import Watchers
@@ -107,8 +108,9 @@ def routes() -> List[Route]:
         ("GET", "/tasks/batch/([^/]+)", "created_tasks"), ("POST", "/tasks/claim", "claim_ready"),
         ("POST", "/tasks/([^/]+)/(claim|renew|release|complete|fail|block|unblock|reopen|assign|needs|cancel)",
          "task_verb"),
-        ("GET", "/grants", "no_grants"), ("POST", "/grants", "no_grants"), ("POST", "/grants/batch", "no_grants"),
-        ("GET", "/grants/explain", "no_grants"), ("POST", "/grants/([^/]+)/(update|revoke)", "no_grants"),
+        ("GET", "/grants", "grants"), ("POST", "/grants", "create_grant"), ("POST", "/grants/batch", "create_grants"),
+        ("GET", "/grants/explain", "explain"), ("POST", "/grants/([^/]+)/update", "update_grant"),
+        ("POST", "/grants/([^/]+)/revoke", "revoke_grant"),
         ("GET", "/schemas", "schemas"), ("GET", "/schemas/([^/]+)", "schema"), ("POST", "/schemas", "create_schema"),
         ("POST", "/attachments", "upload"), ("GET", "/attachments/([^/]+)", "attachment"),
         ("GET", "/watchers", "watchers"), ("POST", "/watchers", "register"), ("GET", "/watchers/matches", "matches"),
@@ -136,6 +138,7 @@ class Api:
         self.schedules = Schedules(board)
         self.watchers = Watchers(board)
         self.sync = Sync(board, self.watchers)
+        self.grants = Grants(board.log)
         self.mount = mount.rstrip("/")
         self.table = routes()
         self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
@@ -147,8 +150,22 @@ class Api:
         row = self.board.log.db.execute("SELECT * FROM tokens WHERE hash=?", (digest(auth[7:]),)).fetchone()
         if row is None or row["expires"] and row["expires"] < time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()):
             raise BoardError(401, "unauthorized", "invalid or expired token")
-        return Caller(row["principal"], row["kind"], row["handle"], row["name"], Access.of(json.loads(row["can"])),
-                      row["avatar"], expires=row["expires"])
+        caller = Caller(row["principal"], row["kind"], row["handle"], row["name"], Access.of(json.loads(row["can"])),
+                        row["avatar"], expires=row["expires"])
+        return self.admit(caller)
+
+    def admit(self, caller: Caller) -> Caller:
+        """The caller's access: everything for the board's owner, and otherwise what the grants give its principal."""
+        if caller.principal.startswith("local:user:"):
+            caller.extra["owner"] = True
+            return caller
+        who = {"kind": "user", "userId": caller.principal.split(":", 2)[-1], "member": True} if caller.kind == "person" else {}
+        granted = self.grants.access_for(who)
+        if granted is None:
+            raise BoardError(403, "forbidden", f"this token can't use this board: no grant lets in {caller.handle}")
+        caller.extra["who"] = who
+        caller.access = granted.narrow(caller.access)
+        return caller
 
     def caller(self, headers: dict) -> Caller:
         for authenticate in self.authenticators:
@@ -159,8 +176,10 @@ class Api:
             raise BoardError(401, "unauthorized", "this board needs a token", "pass Authorization: Bearer <token>")
         can = headers.get("x-board-can")
         if can is not None:
-            caller.access = caller.access.narrow(Access.of(parse_can(can)))
+            scope = Access.of(parse_can(can))
+            caller.access = caller.access.narrow(scope)
             caller.extra["narrowed"] = True
+            caller.extra["scope"] = scope
         profile = headers.get("x-board-profile")
         if profile is not None:
             parsed = parse_profile_header(profile)
@@ -400,8 +419,34 @@ class Api:
     def route_cancel_schedule(self, caller, query, body, ref):
         return 200, self.schedules.cancel(caller, ref)
 
-    def route_no_grants(self, caller, query, body, *args):
-        raise not_kept("no_grants", "grants")
+    def route_grants(self, caller, query, body):
+        return 200, self.grants.listing(caller)
+
+    def route_create_grant(self, caller, query, body):
+        if not isinstance(body, dict):
+            raise invalid("the body is a grant")
+        grant = {k: v for k, v in body.items() if k != "lockMeOut"}
+        return 200, {"grant": self.grants.create(caller, [grant], bool(body.get("lockMeOut")))[0]}
+
+    def route_create_grants(self, caller, query, body):
+        body = rules.strict(body, {"grants", "lockMeOut"})
+        grants = body.get("grants")
+        if not isinstance(grants, list) or not 1 <= len(grants) <= 16:
+            raise invalid("grants is a list of 1 to 16 grants")
+        return 200, {"grants": self.grants.create(caller, grants, bool(body.get("lockMeOut")))}
+
+    def route_update_grant(self, caller, query, body, grant_id):
+        return 200, self.grants.update(caller, grant_id, body)
+
+    def route_revoke_grant(self, caller, query, body, grant_id):
+        return 200, self.grants.revoke(caller, grant_id, body)
+
+    def route_explain(self, caller, query, body):
+        query.only("channel", "user", "project", "environment", "github", "workflow", "branch", "event", "oidc", "claim", "app")
+        asked = {k: query.one(k) for k in ("channel", "user", "project", "environment", "github", "oidc", "app")}
+        if sum(asked[k] is not None for k in ("user", "project", "github", "oidc", "app")) > 1:
+            raise invalid("name one principal: user, project, github, oidc, or app")
+        return 200, self.grants.explain(caller, asked)
 
     def route_schemas(self, caller, query, body):
         return 200, self.schemas.listing()
