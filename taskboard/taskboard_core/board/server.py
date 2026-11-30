@@ -18,6 +18,7 @@ from .log import Log
 from .profile_header import parse_profile_header
 from .attachments import Attachments
 from .log import now_iso
+from .schedules import Schedules
 from .schemas import Schemas
 from .tasks import Tasks
 
@@ -98,8 +99,8 @@ def routes() -> List[Route]:
         ("POST", "/messages/([^/]+)/delete", "delete"), ("POST", "/messages/([^/]+)/reactions", "react"),
         ("POST", "/messages/([^/]+)/labels", "label"), ("GET", "/threads", "threads"), ("GET", "/events", "events"),
         ("GET", "/posts/([^/]+)", "posted"),
-        ("POST", "/schedules", "no_scheduler"), ("GET", "/schedules", "no_scheduler"),
-        ("POST", "/schedules/([^/]+)/cancel", "no_scheduler"),
+        ("POST", "/schedules", "schedule"), ("GET", "/schedules", "schedules"),
+        ("POST", "/schedules/([^/]+)/cancel", "cancel_schedule"),
         ("GET", "/tasks", "tasks"), ("POST", "/tasks", "create_task"), ("POST", "/tasks/batch", "create_tasks"),
         ("GET", "/tasks/batch/([^/]+)", "created_tasks"), ("POST", "/tasks/claim", "claim_ready"),
         ("POST", "/tasks/([^/]+)/(claim|renew|release|complete|fail|block|unblock|reopen|assign|needs|cancel)",
@@ -122,6 +123,7 @@ class Api:
         board.blocks = self.schemas.check_text
         self.files = Attachments(board.log, board.log.path.parent / "attachments")
         board.files = self.files.for_write
+        self.schedules = Schedules(board)
         self.mount = mount.rstrip("/")
         self.table = routes()
         self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
@@ -307,8 +309,17 @@ class Api:
             return 200, tasks.needs(caller, ref, body)
         return 200, tasks.cancel(caller, ref, body)
 
-    def route_no_scheduler(self, caller, query, body, *args):
-        raise not_kept("no_scheduler", "schedules")
+    def route_schedule(self, caller, query, body):
+        return 201, self.schedules.create(caller, body)
+
+    def route_schedules(self, caller, query, body):
+        query.only("re", "channel", "by", "all")
+        all_ = rules.flag(query.one("all"), "all") if query.one("all") is not None else False
+        return 200, self.schedules.listing(caller, {"re": query.one("re"), "channel": query.one("channel"),
+                                                    "by": query.one("by"), "all": all_})
+
+    def route_cancel_schedule(self, caller, query, body, ref):
+        return 200, self.schedules.cancel(caller, ref)
 
     def route_no_grants(self, caller, query, body, *args):
         raise not_kept("no_grants", "grants")

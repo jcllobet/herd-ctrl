@@ -60,6 +60,7 @@ class Board:
         self.on_edit: Optional[Callable[[dict, Caller], None]] = None
         self.blocks: Callable[[str], List[dict]] = lambda text: []
         self.files: Callable[[Caller, Any], List[dict]] = lambda caller, ids: []
+        self.pending_schedules: Callable[[int], List[dict]] = lambda root: []
         self.on_delete: Optional[Callable[[dict, Caller], None]] = None
 
     # ---- reads -------------------------------------------------------------------------------
@@ -106,7 +107,8 @@ class Board:
         elif limit:
             replies = replies[-limit:]
         views = self.views([root] + replies)
-        return {"message": views[0], "replies": views[1:], "cursor": str(self.log.head()), "schedules": []}
+        return {"message": views[0], "replies": views[1:], "cursor": str(self.log.head()),
+                "schedules": self.pending_schedules(root["id"])}
 
     def channel_messages(self, caller: Caller, channel: str, after: Optional[str], limit: Optional[int]) -> dict:
         rules.channel_path(channel)
@@ -209,7 +211,7 @@ class Board:
 
     def new_message(self, caller: Caller, channel: str, text: str, labels: Dict[str, str], no_sync: bool,
                     thread: str, re_id: Optional[int] = None, reply_to: Optional[int] = None,
-                    attachments: Optional[List[dict]] = None) -> dict:
+                    attachments: Optional[List[dict]] = None, schedule: Optional[dict] = None) -> dict:
         """Post one message as `caller` inside an open write: its event, its tables, and its channel's counts."""
         blocks = self.blocks(text)
         stored = self.with_mentions(text)
@@ -217,10 +219,14 @@ class Board:
                    "labels": labels, "noSync": no_sync, "by": caller.author(), "origin": None, "from": None}
         if attachments:
             payload["attachments"] = attachments
+        if schedule:
+            payload["schedule"] = schedule
         message = {"id": 0, "channel": channel, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
                    "labels": dict(labels), "reactions": {}, "by": caller.author(), "noSync": no_sync,
                    "origin": None, "from": None, "createdAt": "", "editedAt": None, "deleted": False,
                    "undelivered": {}, "attachments": list(attachments or []), "links": [], "blocks": blocks}
+        if schedule:
+            message["schedule"] = schedule
         idx = self.apply("message.posted", payload, message)
         self.log.touch_channel(channel, idx, True, re_id is None)
         return message
