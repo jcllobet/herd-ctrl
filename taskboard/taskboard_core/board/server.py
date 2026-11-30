@@ -121,6 +121,7 @@ def routes() -> List[Route]:
         ("POST", "/messages/([^/]+)/sync", "attach_sync"), ("GET", "/links", "linked"),
         ("POST", "/inbox/([^/]+)", "inbox_push"), ("GET", "/inbox/([^/]+)/next", "inbox_next"),
         ("POST", "/inbox/([^/]+)/([^/]+)/ack", "inbox_ack"), ("GET", "/inbox/([^/]+)", "inbox"),
+        ("POST", "/webhooks/([^/]+)", "webhook"),
     ]
     return [(method, re.compile(f"^{path}$"), name) for method, path, name in table]
 
@@ -139,6 +140,7 @@ class Api:
         self.watchers = Watchers(board)
         self.sync = Sync(board, self.watchers)
         self.grants = Grants(board.log) if starting_grants is None else Grants(board.log, starting_grants)
+        self.webhooks: Dict[str, Callable[[dict, bytes], dict]] = {}
         self.mount = mount.rstrip("/")
         self.table = routes()
         self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
@@ -191,7 +193,8 @@ class Api:
 
     def discovery(self, origin: str) -> dict:
         url = origin + self.mount
-        return {"version": VERSION, "url": url, "audience": url, "team_id": None, "project_id": None, "sync": []}
+        sync = [{"key": key, "platform": key} for key in self.webhooks]
+        return {"version": VERSION, "url": url, "audience": url, "team_id": None, "project_id": None, "sync": sync}
 
     def handle(self, method: str, target: str, headers: dict, read_body: Callable[[], bytes],
                origin: str) -> Tuple[int, object]:
@@ -208,6 +211,11 @@ class Api:
                 break
         else:
             raise BoardError(404, "not_found", f"no route: {method} {path}")
+        if name == "webhook":
+            key = unquote(found.group(1))
+            if key not in self.webhooks:
+                raise BoardError(404, "not_found", f"no sync entry {key} on this board")
+            return 200, self.webhooks[key](headers, read_body())
         caller = self.caller(dict(headers, **{":method": method}))
         query = Query(parts.query)
         body = None

@@ -160,7 +160,7 @@ class Sync:
         elif op == "delete":
             self.board.delete(author, str(message["id"]), {"revision": body.get("revision")}, origin=key)
         elif op == "react":
-            self.board.react(author, str(message["id"]), {"emoji": body.get("emoji"), "remove": body.get("remove")})
+            self.board.react(author, str(message["id"]), {"emoji": body.get("emoji"), "remove": body.get("remove")}, origin=key)
         elif op == "labels":
             change = {k: body[k] for k in ("set", "unset", "if") if body.get(k) is not None}
             self.board.label(author, str(message["id"]), change)
