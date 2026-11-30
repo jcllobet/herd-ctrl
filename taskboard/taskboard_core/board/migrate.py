@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import uuid
@@ -85,6 +86,49 @@ def import_taskboard(old: Path, tasks: Tasks, channel: str, owner: Caller) -> Di
         return mapped
 
     return board.write(run)
+
+
+def import_hosted(old_database: Path, legacy_repo: int, tasks: Tasks, channel_of) -> Dict[str, int]:
+    """Copy every repository queue of the old hosted taskboard into its repository's channel, once.
+
+    The old layout is `board.sqlite3` for the legacy repository, and `board.sqlite3.repos/<id>.sqlite3` for each
+    other one, with `sessions.db` beside them naming the repositories people signed in to. A queue already
+    imported is skipped, so a restart imports nothing twice. Returns each channel with how many tasks it got.
+    """
+    board = tasks.board
+    board.log.db.execute("CREATE TABLE IF NOT EXISTS imported (source TEXT PRIMARY KEY, channel TEXT NOT NULL, tasks INTEGER NOT NULL)")
+    repos_dir = old_database.parent / (old_database.name + ".repos")
+    names: Dict[int, str] = {}
+    sessions = repos_dir / "sessions.db"
+    if sessions.is_file():
+        db = sqlite3.connect(f"file:{sessions}?mode=ro", uri=True)
+        try:
+            for repo, rid in db.execute("SELECT repo, rid FROM sessions"):
+                names[rid] = repo
+            for (repos,) in db.execute("SELECT repos FROM viewers"):
+                names.update({r["id"]: r["name"] for r in json.loads(repos)})
+        except sqlite3.Error:
+            pass
+        db.close()
+    sources = {}
+    if old_database.is_file() and legacy_repo:
+        sources[legacy_repo] = old_database
+    for path in sorted(repos_dir.glob("*.sqlite3")) if repos_dir.is_dir() else []:
+        if path.stem.isdecimal():
+            sources[int(path.stem)] = path
+    owner = Caller("herdctrl:import", "person", "herdctrl", "herdctrl", FULL)
+    done: Dict[str, int] = {}
+    for rid, path in sources.items():
+        if board.log.db.execute("SELECT 1 FROM imported WHERE source=?", (str(path),)).fetchone():
+            continue
+        if not has_table(sqlite3.connect(f"file:{path}?mode=ro", uri=True), "tasks"):
+            continue
+        channel = channel_of(names[rid]) if rid in names else f"repo/id-{rid}"
+        mapped = import_taskboard(path, tasks, channel, owner)
+        with board.log.lock:
+            board.log.db.execute("INSERT INTO imported VALUES (?,?,?)", (str(path), channel, len(mapped)))
+        done[channel] = len(mapped)
+    return done
 
 
 def last_worker(notes: list) -> str:

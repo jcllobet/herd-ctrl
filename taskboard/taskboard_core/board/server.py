@@ -128,7 +128,7 @@ def routes() -> List[Route]:
 class Api:
     """The Board protocol over one `Board`: it verifies who calls, then dispatches the route."""
 
-    def __init__(self, board: Board, mount: str = "/api/board"):
+    def __init__(self, board: Board, mount: str = "/api/board", starting_grants=None):
         self.board = board
         self.tasks = Tasks(board)
         self.schemas = Schemas(board.log)
@@ -138,7 +138,7 @@ class Api:
         self.schedules = Schedules(board)
         self.watchers = Watchers(board)
         self.sync = Sync(board, self.watchers)
-        self.grants = Grants(board.log)
+        self.grants = Grants(board.log) if starting_grants is None else Grants(board.log, starting_grants)
         self.mount = mount.rstrip("/")
         self.table = routes()
         self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
@@ -208,7 +208,7 @@ class Api:
                 break
         else:
             raise BoardError(404, "not_found", f"no route: {method} {path}")
-        caller = self.caller(headers)
+        caller = self.caller(dict(headers, **{":method": method}))
         query = Query(parts.query)
         body = None
         if name == "upload":
@@ -466,7 +466,7 @@ class Api:
         return 200, Raw(headers, data)
 
 
-def handler_for(api: Api, public_origin: Optional[str]):
+def handler_for(api: Api, public_origin: Optional[str], pages: Optional[Callable] = None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "herdctrl-board"
@@ -499,8 +499,13 @@ def handler_for(api: Api, public_origin: Optional[str]):
             length = int(headers.get("content-length") or 0)
             read_body = lambda: self.rfile.read(length) if length else b""
             try:
+                parts = urlsplit(self.path)
+                if pages is not None:
+                    page = pages(self.command, parts.path, parse_qs(parts.query), headers, read_body)
+                    if page is not None:
+                        return self.send_json(*page)
                 if (self.command == "GET" and "text/event-stream" in headers.get("accept", "")
-                        and urlsplit(self.path).path == api.mount + "/events"):
+                        and parts.path == api.mount + "/events"):
                     return self.stream(headers)
                 status, body = api.handle(self.command, self.path, headers, read_body, self.origin())
                 self.send_json(status, body)
@@ -550,7 +555,11 @@ def serve(directory: Path, host: str, port: int, mount: str = "/api/board", publ
         token_file.parent.mkdir(parents=True, exist_ok=True)
         token_file.write_text(json.dumps({"url": origin + mount, "token": token, "handle": name}))
         token_file.chmod(0o600)
-    server = ThreadingHTTPServer((host, port), handler_for(api, public_origin))
-    server.daemon_threads = True
     print(f"serving a board at {origin}{mount}, its log in {directory}", flush=True)
+    run_server(api, host, port, public_origin)
+
+
+def run_server(api: Api, host: str, port: int, public_origin: Optional[str], pages: Optional[Callable] = None) -> None:
+    server = ThreadingHTTPServer((host, port), handler_for(api, public_origin, pages))
+    server.daemon_threads = True
     server.serve_forever()

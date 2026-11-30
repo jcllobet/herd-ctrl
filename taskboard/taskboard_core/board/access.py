@@ -143,6 +143,13 @@ class Access:
             patterns[key_of(pattern)] = pattern
         return Access([(p, self.at_pattern(p) & other.at_pattern(p)) for p in patterns.values()]).canonical()
 
+    def union(self, other: "Access") -> "Access":
+        """What either allows, channel by channel."""
+        patterns = {"*": ("all", "")}
+        for pattern, _ in self.entries() + other.entries():
+            patterns[key_of(pattern)] = pattern
+        return Access([(p, self.at_pattern(p) | other.at_pattern(p)) for p in patterns.values()]).canonical()
+
     def summary(self) -> Dict[str, List[str]]:
         named = sorted(((key_of(p), s) for p, s in self.entries()), key=lambda item: (item[0] != "*", item[0]))
         return {name: sorted(perms, key=ORDER.get) for name, perms in named}

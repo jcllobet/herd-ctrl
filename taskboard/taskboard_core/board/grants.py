@@ -255,12 +255,13 @@ def check_change(caller: Access, own: Access, after: List[dict], changed: Option
 class Grants:
     """The board's grants: who may do what in each channel, changed while the board runs."""
 
-    def __init__(self, log):
+    def __init__(self, log, starting=STARTING):
+        """Keep the grants in `log`; a board's first start writes `starting`, Board's three grants by default."""
         self.log = log
         log.db.executescript(SCHEMA)
         with log.lock:
             if log.db.execute("SELECT COUNT(*) FROM grants").fetchone()[0] == 0 and not self.started():
-                for gid, principals, can in STARTING:
+                for gid, principals, can in starting:
                     log.db.execute("INSERT INTO grants VALUES (?,?,?,NULL,NULL)", (gid, json.dumps(principals), json.dumps(can)))
                 log.db.execute("CREATE TABLE IF NOT EXISTS grants_started (at TEXT)")
                 log.db.execute("INSERT INTO grants_started VALUES (?)", (now_iso(),))
@@ -364,7 +365,7 @@ class Grants:
             checked.append({"principals": unique, "can": written_can(body.get("can"))})
         with self.log.lock:
             before = self.all()
-            nxt = (self.log.db.execute("SELECT COALESCE(MAX(id), 3) FROM grants").fetchone()[0]) + 1
+            nxt = max(3, self.log.db.execute("SELECT COALESCE(MAX(id), 0) FROM grants").fetchone()[0]) + 1
             made = [dict(g, id=f"g{nxt + i}", n=nxt + i, by=caller.actor, at=now_iso()) for i, g in enumerate(checked)]
             after = before + made
             for at, grant in enumerate(made):
