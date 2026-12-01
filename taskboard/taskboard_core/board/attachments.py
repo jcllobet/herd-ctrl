@@ -13,6 +13,7 @@ from urllib.parse import quote, unquote
 from .errors import BoardError, invalid
 
 BYTES_MAX = 4 * 1024 * 1024
+IMPORT_BYTES_MAX = 25 * 1024 * 1024
 PER_MESSAGE_MAX = 10
 ID = re.compile(r"^[A-Za-z0-9_-]{22}$")
 MEDIA_TYPE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$")
@@ -43,6 +44,13 @@ def name_problem(name: str) -> Optional[str]:
     return None
 
 
+def imported_file_name(raw: Optional[str]) -> str:
+    """A platform file name made safe for storage: invisible chars and leading dots stripped."""
+    name = file_name(raw)
+    name = "".join(c for c in name if unicodedata.category(c) != "Cf" and c not in "\u2028\u2029").lstrip(". \t")
+    return file_name(name)
+
+
 def media_type(raw: Optional[str], name: str) -> str:
     value = (raw or "").split(";")[0].strip().lower()
     if MEDIA_TYPE.match(value) and len(value) <= 255 and value != "application/octet-stream":
@@ -61,9 +69,19 @@ class Attachments:
         log.db.execute("CREATE TABLE IF NOT EXISTS attachments (id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, "
                        "size INTEGER NOT NULL, uploaded_by TEXT)")
 
+    def store(self, name: str, content_type: Optional[str], data: bytes, uploaded_by: str, limit: int = BYTES_MAX) -> dict:
+        if len(data) > limit:
+            raise BoardError(413, "attachment_too_large", f"a file is at most {limit // (1024 * 1024)} MB")
+        file_id = base64.urlsafe_b64encode(secrets.token_bytes(16)).rstrip(b"=").decode()
+        kind = media_type(content_type, name)
+        path = self.folder / file_id
+        path.write_bytes(data)
+        os.chmod(path, 0o600)
+        with self.log.lock:
+            self.log.db.execute("INSERT INTO attachments VALUES (?,?,?,?,?)", (file_id, name, kind, len(data), uploaded_by))
+        return {"id": file_id, "name": name, "type": kind, "size": len(data)}
+
     def upload(self, caller, headers: dict, data: bytes) -> dict:
-        if len(data) > BYTES_MAX:
-            raise BoardError(413, "attachment_too_large", f"a file is at most {BYTES_MAX // (1024 * 1024)} MB")
         try:
             raw_name = unquote(headers.get("x-board-filename", ""), errors="strict")
         except UnicodeDecodeError:
@@ -72,14 +90,15 @@ class Attachments:
         problem = name_problem(name)
         if problem:
             raise BoardError(400, "invalid_attachment", problem)
-        file_id = base64.urlsafe_b64encode(secrets.token_bytes(16)).rstrip(b"=").decode()
-        kind = media_type(headers.get("content-type"), name)
+        return {"attachment": self.store(name, headers.get("content-type"), data, caller.actor, BYTES_MAX)}
+
+    def import_bytes(self, raw_name: Optional[str], content_type: Optional[str], data: bytes, uploaded_by: str) -> dict:
+        """Store a file fetched from a synced platform, up to 25 MB, sanitizing its name."""
+        return self.store(imported_file_name(raw_name), content_type, data, uploaded_by, IMPORT_BYTES_MAX)
+
+    def read_bytes(self, file_id: str) -> Optional[bytes]:
         path = self.folder / file_id
-        path.write_bytes(data)
-        os.chmod(path, 0o600)
-        with self.log.lock:
-            self.log.db.execute("INSERT INTO attachments VALUES (?,?,?,?,?)", (file_id, name, kind, len(data), caller.actor))
-        return {"attachment": {"id": file_id, "name": name, "type": kind, "size": len(data)}}
+        return path.read_bytes() if ID.match(file_id) and path.is_file() else None
 
     def record(self, file_id: str) -> Optional[dict]:
         if not ID.match(file_id):

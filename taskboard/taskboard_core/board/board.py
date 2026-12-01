@@ -68,6 +68,7 @@ class Board:
         self.blocks: Callable[[str], List[dict]] = lambda text: []
         self.files: Callable[[Caller, Any], List[dict]] = lambda caller, ids: []
         self.pending_schedules: Callable[[int], List[dict]] = lambda root: []
+        self.on_post_sync: Optional[Callable[[Caller, dict, List[Any]], None]] = None
         self.on_delete: Optional[Callable[[dict, Caller], None]] = None
 
     # ---- reads -------------------------------------------------------------------------------
@@ -222,7 +223,8 @@ class Board:
     def new_message(self, caller: Caller, channel: str, text: str, labels: Dict[str, str], no_sync: bool,
                     thread: str, re_id: Optional[int] = None, reply_to: Optional[int] = None,
                     attachments: Optional[List[dict]] = None, schedule: Optional[dict] = None,
-                    origin: Optional[dict] = None, source: Optional[str] = None) -> dict:
+                    origin: Optional[dict] = None, source: Optional[str] = None,
+                    links: Optional[List[dict]] = None) -> dict:
         """Post one message as `caller` inside an open write: its event, its tables, and its channel's counts."""
         blocks = self.blocks(text) if source is None else []
         stored = self.with_mentions(text)
@@ -230,12 +232,14 @@ class Board:
                    "labels": labels, "noSync": no_sync, "by": caller.author(), "origin": origin, "from": source}
         if attachments:
             payload["attachments"] = attachments
+        if links:
+            payload["links"] = links
         if schedule:
             payload["schedule"] = schedule
         message = {"id": 0, "channel": channel, "text": stored, "re": re_id, "replyTo": reply_to, "thread": thread,
                    "labels": dict(labels), "reactions": {}, "by": caller.author(), "noSync": no_sync,
                    "origin": origin, "from": source, "createdAt": "", "editedAt": None, "deleted": False,
-                   "undelivered": {}, "attachments": list(attachments or []), "links": [], "blocks": blocks}
+                   "undelivered": {}, "attachments": list(attachments or []), "links": list(links or []), "blocks": blocks}
         if schedule:
             message["schedule"] = schedule
         idx = self.apply("message.posted", payload, message)
@@ -248,7 +252,7 @@ class Board:
 
     def post(self, caller: Caller, body: Any, along: Optional[Callable[[dict], None]] = None,
              task: bool = False, thread: Optional[str] = None, origin: Optional[dict] = None,
-             source: Optional[str] = None) -> dict:
+             source: Optional[str] = None, links: Optional[List[dict]] = None) -> dict:
         """Post or reply as `caller`. `along` adds events to a new root in the same write; `thread`, `origin` and
         `source` are a sync import's: the root's thread key, where it is on its platform, and its sync key."""
         forced_thread = thread
@@ -306,10 +310,17 @@ class Board:
                 if task and labels:
                     authorize(caller.access, "label", where)
                 thread_key, re_id, reply_to = forced_thread or client_id or str(uuid.uuid4()), None, None
+            sync_targets = body.get("sync")
+            if sync_targets:
+                if not isinstance(sync_targets, list) or len(sync_targets) > 10:
+                    raise invalid("sync is a list of up to 10 targets")
+                authorize(caller.access, "sync", where)
             files = self.files(caller, attachments)
             self.seen(caller)
             message = self.new_message(caller, where, text, labels, no_sync, thread_key, re_id, reply_to, files,
-                                       origin=origin, source=source)
+                                       origin=origin, source=source, links=links)
+            if sync_targets and self.on_post_sync is not None:
+                self.on_post_sync(caller, message, sync_targets)
             if along is not None:
                 along(message)
             if client_id is not None:
@@ -372,6 +383,21 @@ class Board:
         if wanted != message["revision"]:
             raise BoardError(409, "revision_conflict",
                              f"#{message['id']} changed since revision {wanted}: it is at {message['revision']}")
+
+    def set_links(self, caller: Caller, ref: str, links: List[dict], origin: Optional[str] = None) -> dict:
+        """Replace a message's external links and emit `message.linked`."""
+        def run():
+            message = self.readable_message(caller, ref)
+            if message["deleted"]:
+                raise message_not_found(ref)
+            before = json.loads(json.dumps(message))
+            message["links"] = list(links)
+            payload = {"id": message["id"], "thread": message["thread"], "links": list(links),
+                       "by": caller.author(), "from": origin}
+            self.apply("message.linked", payload, message, before)
+
+        self.write(run)
+        return {"ok": True}
 
     def edit(self, caller: Caller, ref: str, body: Any, origin: Optional[str] = None) -> dict:
         body = rules.strict(body, {"text", "revision"})
