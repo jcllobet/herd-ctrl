@@ -5,6 +5,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
@@ -13,20 +14,25 @@ from urllib.parse import urlsplit
 
 from .access import FULL, Access
 from .board import Board, Caller
-from .errors import BoardError, forbidden
+from .errors import BoardError, forbidden, invalid
 from .log import Log
 from .server import Api, Raw, issue_token, run_server
+from .workspace import ROLE_CAPS, Workspace, app_cap
 
 UI = Path(os.environ.get("TASKBOARD_UI_DIR") or Path(__file__).resolve().parents[2] / "board-ui")
 PAGES = {"/app.js": ("app.js", "text/javascript"), "/board.js": ("board.js", "text/javascript"),
          "/style.css": ("style.css", "text/css")}
-
 SESSION_COOKIE = "hb_session"
 STATE_COOKIE = "hb_state"
 COOKIE = "HttpOnly; Secure; SameSite=Lax"
 SESSION_DAYS = 30
 REFRESH_SECONDS = 6 * 3600
 RECENT_DAYS = 90
+BOARD_PATH = re.compile(r"^/api/boards/([a-z0-9][a-z0-9_-]{0,63})(?:/.*)?$")
+APP_REVOKE_PATH = re.compile(r"^/api/admin/apps/([^/]+)/revoke$")
+HOSTED_STARTING_GRANTS = [
+    (3, [{"kind": "all-apps"}], {"*": ["read", "post", "react", "label"]}),
+]
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS members (principal TEXT PRIMARY KEY, user_id INTEGER NOT NULL, login TEXT NOT NULL,
   avatar TEXT, repos TEXT NOT NULL, github TEXT, refresh TEXT, github_expires REAL, refreshed REAL NOT NULL);
@@ -53,16 +59,22 @@ def cookie(headers: dict, name: str) -> str:
 
 
 class Members:
-    """People signed in with GitHub: their login, and the repositories they may use through the App, as channels."""
+    """People signed in with GitHub: their login, their team role, and the repositories they may use through the App."""
 
-    def __init__(self, board: Board, github, owners: List[str]):
+    def __init__(self, board: Board, github, owners: List[str], workspace: Optional[Workspace] = None):
         self.board = board
         self.github = github
         self.owners = {o.lower() for o in owners}
+        self.workspace = workspace
         board.log.db.executescript(SCHEMA)
 
     def principal(self, user: dict) -> str:
         return f"github:user:{user['id']}"
+
+    def role_of(self, login: str) -> str:
+        if self.workspace is not None:
+            return self.workspace.role_of(login)
+        return "owner" if login.lower() in self.owners else "member"
 
     def fetch_repos(self, token: str) -> Tuple[dict, List[dict]]:
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - RECENT_DAYS * 86400))
@@ -88,6 +100,8 @@ class Members:
 
     def open_channels(self, principal: str, repos: List[dict]) -> None:
         caller = self.caller(principal)
+        if not caller.access.anywhere("post"):
+            return
         for repo in repos:
             if not self.board.log.db.execute("SELECT 1 FROM channels WHERE path=?", (repo["channel"],)).fetchone():
                 self.board.create_channel(caller, {"path": repo["channel"]})
@@ -100,8 +114,10 @@ class Members:
         out["repos"] = json.loads(out["repos"])
         return out
 
+    def member_by_user_id(self, user_id: str) -> Optional[dict]:
+        return self.member(f"github:user:{user_id}")
+
     def refresh_if_stale(self, member: dict) -> dict:
-        """Read the member's repositories from GitHub again when the list is more than a few hours old."""
         if time.time() - member["refreshed"] < REFRESH_SECONDS or not member["github"]:
             return member
         try:
@@ -119,12 +135,19 @@ class Members:
         member = self.member(principal)
         if member is None:
             raise BoardError(401, "unauthorized", "this account hasn't signed in here", "sign in with GitHub again")
-        owner = member["login"].lower() in self.owners
-        access = FULL if owner else Access.of({f"{r['channel']}/": "all" for r in member["repos"]} or {"*": []})
+        role = self.role_of(member["login"])
+        access = FULL if role == "owner" else Access.of({f"{r['channel']}/": "all" for r in member["repos"]} or {"*": []})
+        cap = ROLE_CAPS.get(role)
+        if cap is not None:
+            access = access.narrow(Access.of({"*": list(cap)}))
         caller = Caller(principal, "person", member["login"], member["login"], access, member["avatar"])
         caller.extra["member"] = member
-        if owner:
+        caller.extra["role"] = role
+        if role == "owner":
             caller.extra["owner"] = True
+        elif cap is not None:
+            caller.extra["cap_name"] = role
+            caller.extra["cap_perms"] = cap
         return caller
 
     def start_session(self, principal: str) -> str:
@@ -146,13 +169,44 @@ class Members:
 
 
 class HostedApi(Api):
-    """The Board protocol for herdctrl: people sign in with GitHub, and each repository they may use is a channel."""
+    """The Board protocol for herdctrl: GitHub sign-in, team roles, installed apps, OIDC, and per-repo channels."""
 
-    def __init__(self, board: Board, members: Members, origin: str, mount: str = "/api/board"):
-        super().__init__(board, mount, starting_grants=[])
+    def __init__(self, board: Board, members: Members, origin: str, mount: str = "/api/board",
+                 workspace: Optional[Workspace] = None, token_log: Optional[Log] = None, name: Optional[str] = None):
+        super().__init__(board, mount, starting_grants=HOSTED_STARTING_GRANTS)
         self.members = members
+        self.workspace = workspace
+        self.token_log = token_log or board.log
+        self.board_name = name
         self.origin = origin.rstrip("/")
-        self.authenticators = [self.web_session, self.bearer]
+        self.authenticators = [self.web_session, self.app_bearer, self.bearer]
+
+    def discovery(self, origin: str) -> dict:
+        out = super().discovery(origin)
+        if self.board_name:
+            out["name"] = self.board_name
+        return out
+
+    def bearer(self, headers: dict) -> Optional[Caller]:
+        auth = headers.get("authorization", "")
+        if not auth.startswith("Bearer "):
+            return None
+        token = auth[7:]
+        from .oidc import looks_like_jwt
+        if looks_like_jwt(token):
+            return self.admit(self.oidc.verify(token))
+        row = self.token_log.db.execute("SELECT * FROM tokens WHERE hash=?", (digest(token),)).fetchone()
+        if row is None or row["expires"] and row["expires"] < time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()):
+            raise BoardError(401, "unauthorized", "invalid or expired token")
+        caller = Caller(row["principal"], row["kind"], row["handle"], row["name"], Access.of(json.loads(row["can"])),
+                        row["avatar"], expires=row["expires"])
+        return self.admit(caller)
+
+    def app_bearer(self, headers: dict) -> Optional[Caller]:
+        if self.workspace is None:
+            return None
+        caller = self.workspace.authenticate_app(headers)
+        return self.admit(caller) if caller is not None else None
 
     def web_session(self, headers: dict) -> Optional[Caller]:
         session = cookie(headers, SESSION_COOKIE)
@@ -165,7 +219,7 @@ class HostedApi(Api):
             origin = headers.get("origin") or ""
             if urlsplit(origin).netloc != urlsplit(self.origin).netloc:
                 raise forbidden("a write with a session cookie comes from this site's own pages")
-        return self.member_caller(principal)
+        return self.admit_member(principal, Access.of("all"))
 
     def member_caller(self, principal: str) -> Caller:
         member = self.members.member(principal)
@@ -173,17 +227,58 @@ class HostedApi(Api):
             self.members.refresh_if_stale(member)
         return self.members.caller(principal)
 
+    def admit_member(self, principal: str, token_can: Access, expires: Optional[str] = None) -> Caller:
+        member_caller = self.member_caller(principal)
+        user_id = principal.split(":", 2)[-1]
+        who = {"kind": "user", "userId": user_id, "member": True}
+        member_caller.extra["who"] = who
+        member_caller.expires = expires
+        if not member_caller.extra.get("owner"):
+            granted = self.grants.access_for(who)
+            if granted is not None:
+                member_caller.access = member_caller.access.union(granted)
+            cap = member_caller.extra.get("cap_perms")
+            if cap is not None:
+                member_caller.access = member_caller.access.narrow(Access.of({"*": list(cap)}))
+        member_caller.access = member_caller.access.narrow(token_can)
+        return member_caller
+
     def admit(self, caller: Caller) -> Caller:
         if caller.principal.startswith("github:user:"):
-            member_caller = self.member_caller(caller.principal)
-            member_caller.access = member_caller.access.narrow(caller.access)
-            granted = self.grants.access_for({"kind": "user", "userId": caller.principal.split(":", 2)[-1], "member": True})
-            if granted is not None and not member_caller.extra.get("owner"):
-                member_caller.access = member_caller.access.union(granted.narrow(caller.access))
-            member_caller.extra["who"] = {"kind": "user", "userId": caller.principal.split(":", 2)[-1], "member": True}
-            member_caller.expires = caller.expires
-            return member_caller
+            return self.admit_member(caller.principal, caller.access, caller.expires)
         return super().admit(caller)
+
+    def explain_for(self, caller: Caller, asked: dict) -> dict:
+        enriched = dict(asked)
+        member = None
+        if asked.get("app") and self.workspace is not None:
+            app = self.workspace.get_app(asked["app"])
+            if app is not None:
+                enriched["app"] = app["client_id"]
+                enriched["_has_apps"] = True
+                enriched["_cap_name"] = "app"
+                enriched["_cap_perms"] = app_cap(app["scopes"])
+        elif asked.get("user"):
+            member = self.members.member_by_user_id(asked["user"])
+            if member is not None:
+                role = self.members.role_of(member["login"])
+                cap = ROLE_CAPS.get(role)
+                if cap is not None:
+                    enriched["_cap_name"] = role
+                    enriched["_cap_perms"] = cap
+        elif not any(asked.get(k) is not None for k in ("user", "project", "github", "oidc", "app")):
+            member = caller.extra.get("member")
+        result = self.grants.explain(caller, enriched)
+        if member is not None and not result["grants"]:
+            channel = result["channel"]
+            effective = self.admit_member(member["principal"], Access.of("all"))
+            from .access import ORDER, PERMISSIONS
+            perms = sorted((p for p in PERMISSIONS if effective.access.can(p, channel)), key=ORDER.get)
+            if perms:
+                result["can"] = perms
+                if effective.extra.get("cap_name"):
+                    result["capped"] = effective.extra["cap_name"]
+        return result
 
     def device_start(self) -> dict:
         device = upstream(self.members.github.device)
@@ -191,21 +286,21 @@ class HostedApi(Api):
                 if key in device}
 
     def device_login(self, body: dict) -> dict:
-        """Finish a CLI's GitHub device login: a bearer token for the person, for `vb` or an agent."""
+        """Finish a CLI's GitHub device login: a bearer token for the person, valid on every board in this workspace."""
         device_code = (body or {}).get("device_code")
         if not isinstance(device_code, str) or not device_code:
             raise BoardError(400, "invalid_request", "device_code is required")
         credentials = upstream(lambda: self.members.github.exchange(
             grant_type="urn:ietf:params:oauth:grant-type:device_code", device_code=device_code))
         member = upstream(lambda: self.members.remember(credentials))
-        token = issue_token(self.board.log, member["principal"], "person", member["login"], member["login"],
+        token = issue_token(self.token_log, member["principal"], "person", member["login"], member["login"],
                             avatar=member["avatar"])
         return {"url": self.origin + self.mount, "token": token, "login": member["login"],
                 "principal": member["principal"], "channels": [r["channel"] for r in member["repos"]]}
 
     def page(self, method: str, path: str, query: Dict[str, List[str]], headers: dict,
              read_body: Callable[[], bytes]) -> Optional[Tuple[int, object]]:
-        """The site around the board: the landing page, the dashboard, and GitHub sign-in; None for the board's API."""
+        """The site around the board: landing page, dashboard, GitHub sign-in; None for `/api/board`."""
         if path.startswith(self.mount + "/") or path == self.mount:
             return None
         if method == "GET" and path == "/":
@@ -255,6 +350,95 @@ class HostedApi(Api):
                         b"")
 
 
+class MultiBoardSite:
+    """Hosts the default board at `/api/board`, named boards at `/api/boards/<slug>`, roles, and installed apps."""
+
+    def __init__(self, directory: Path, origin: str, default_api: HostedApi, workspace: Workspace, members: Members):
+        self.directory = directory
+        self.origin = origin.rstrip("/")
+        self.default = default_api
+        self.workspace = workspace
+        self.members = members
+        self.boards: Dict[str, HostedApi] = {"general": default_api}
+        self.lock = threading.Lock()
+
+    def api_for(self, slug: str) -> Optional[HostedApi]:
+        slug = slug.lower()
+        with self.lock:
+            if slug in self.boards:
+                return self.boards[slug]
+            info = self.workspace.get_board(slug)
+            if info is None:
+                return None
+            mount = "/api/board" if info["default"] else f"/api/boards/{slug}"
+            bdir = self.workspace.board_dir(slug)
+            board = Board(Log(bdir / "board.sqlite3"), self.origin + mount)
+            api = HostedApi(board, self.members, self.origin, mount=mount, workspace=self.workspace,
+                            token_log=self.default.board.log, name=info["name"])
+            self.boards[slug] = api
+            return api
+
+    def resolve_api(self, path: str) -> Optional[Api]:
+        found = BOARD_PATH.match(path)
+        if not found:
+            return None
+        api = self.api_for(found.group(1))
+        if api is None:
+            raise BoardError(404, "board_not_found", f"no board named {found.group(1)}")
+        return api
+
+    def require_owner(self, caller: Caller, what: str) -> None:
+        if not (caller.extra.get("owner") or caller.access.everywhere("manage")):
+            raise forbidden(f"only an owner may {what}")
+
+    def parse_json(self, read_body: Callable[[], bytes]) -> dict:
+        raw = read_body()
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            raise invalid("the body isn't JSON") from None
+        if not isinstance(parsed, dict):
+            raise invalid("the body is a JSON object")
+        return parsed
+
+    def page(self, method: str, path: str, query: Dict[str, List[str]], headers: dict,
+             read_body: Callable[[], bytes]) -> Optional[Tuple[int, object]]:
+        if path == "/api/board" or path.startswith("/api/board/") or BOARD_PATH.match(path):
+            return None
+        if method == "POST" and path == "/auth/app/token":
+            return 200, self.workspace.issue_app_token(self.parse_json(read_body))
+        if path == "/api/boards":
+            caller = self.default.caller(dict(headers, **{":method": method}))
+            if method == "GET":
+                return 200, self.workspace.list_boards()
+            if method == "POST":
+                self.require_owner(caller, "create a board")
+                return 201, self.workspace.create_board(caller.handle, self.parse_json(read_body))
+        if path == "/api/admin/roles":
+            caller = self.default.caller(dict(headers, **{":method": method}))
+            self.require_owner(caller, "manage team roles")
+            if method == "GET":
+                return 200, {"roles": self.workspace.list_roles()}
+            if method == "POST":
+                body = self.parse_json(read_body)
+                return 200, self.workspace.set_role(caller.handle, str(body.get("login") or ""), str(body.get("role") or ""))
+        if path == "/api/admin/apps":
+            caller = self.default.caller(dict(headers, **{":method": method}))
+            self.require_owner(caller, "manage apps")
+            if method == "GET":
+                return 200, {"apps": self.workspace.list_apps()}
+            if method == "POST":
+                return 201, self.workspace.create_app(caller.handle, self.parse_json(read_body))
+        revoke = APP_REVOKE_PATH.match(path)
+        if method == "POST" and revoke:
+            caller = self.default.caller(dict(headers, **{":method": method}))
+            self.require_owner(caller, "revoke apps")
+            return 200, self.workspace.revoke_app(revoke.group(1))
+        return self.default.page(method, path, query, headers, read_body)
+
+
 def upstream(call: Callable):
     """Run a GitHub call, turning the old taskboard's errors into the Board protocol's."""
     try:
@@ -275,10 +459,13 @@ def upstream(call: Callable):
 def serve_hosted(directory: Path, host: str, port: int, origin: str, github, owners: List[str],
                  slack: Optional[dict] = None, github_sync: Optional[dict] = None,
                  linear_sync: Optional[dict] = None) -> None:
-    """Serve herdctrl: the board at /api/board, its pages, GitHub sign-in, and configured Slack/GitHub/Linear syncs."""
+    """Serve herdctrl: default and named boards, GitHub sign-in, roles, apps, OIDC, and configured syncs."""
+    workspace = Workspace(directory, origin, owners)
     log = Log(directory / "board.sqlite3")
     board = Board(log, origin + "/api/board")
-    api = HostedApi(board, Members(board, github, owners), origin)
+    members = Members(board, github, owners, workspace=workspace)
+    api = HostedApi(board, members, origin, workspace=workspace, name="General")
+    site = MultiBoardSite(directory, origin, api, workspace, members)
     if slack:
         from .slack import SlackApi, SlackSync
         mirror = SlackSync(board, api.sync, api.files,
@@ -303,4 +490,4 @@ def serve_hosted(directory: Path, host: str, port: int, origin: str, github, own
         lin_mirror = LinearSync(board, api.sync, lin_api, linear_sync["secret"], linear_sync["teams"])
         lin_mirror.start()
         api.webhooks["linear"] = lin_mirror.webhook
-    run_server(api, host, port, origin, api.page)
+    run_server(api, host, port, origin, site.page, site.resolve_api)

@@ -8,6 +8,7 @@ from . import rules
 from .access import FULL, ORDER, PERMISSIONS, Access, expand, key_of, parse_can, parse_pattern, under
 from .errors import BoardError, forbidden, invalid
 from .log import now_iso
+from .oidc import check_issuer, sub_prefix
 
 LEVELS = ("principal", "group", "everyone")
 RANK = {level: index for index, level in enumerate(LEVELS)}
@@ -107,7 +108,26 @@ def check_principal(raw: Any, removal: bool = False) -> dict:
             out["event"] = raw["event"]
         return out
     if kind == "oidc":
-        raise BoardError(400, "unsupported_principal", "this board trusts no other OIDC issuer")
+        check_issuer(raw.get("issuer"))
+        given = raw.get("claims")
+        if not isinstance(given, dict):
+            raise invalid_grant("an oidc principal's claims is an object")
+        if not removal and "sub" not in given:
+            raise invalid_grant(f"name a sub for {raw['issuer']}, like project_path:acme/api:*")
+        if len(given) > 32:
+            raise invalid_grant("an oidc principal names at most 32 claims")
+        claims: Dict[str, Any] = {}
+        for name, val in sorted(given.items()):
+            vals = [val] if isinstance(val, str) else list(dict.fromkeys(val)) if isinstance(val, list) else []
+            if not vals or any(not isinstance(v, str) or not v or len(v) > 1000 for v in vals) or len(vals) > 32:
+                raise invalid_grant(f"claim {name} takes a non-empty string or list of up to 32 strings")
+            if name == "sub" and not removal:
+                for v in vals:
+                    if "*" in v and sub_prefix(v) is None:
+                        raise invalid_grant(f"a sub's * goes last, right after : or /, got {v}")
+            vals.sort()
+            claims[name] = vals[0] if len(vals) == 1 else vals
+        return {"kind": "oidc", "issuer": raw["issuer"], "claims": claims}
     if kind == "app":
         if not isinstance(raw.get("app"), str) or not USER_ID.match(raw["app"]):
             raise invalid_grant(f"an app is its client ID, letters, numbers, and ._-, got {raw.get('app')}")
@@ -130,6 +150,8 @@ def removes(removal: dict, principal: dict) -> bool:
     if kind == "github":
         return removal["repository"] == principal["repository"] and all(
             removal.get(k) is None or removal.get(k) == principal.get(k) for k in ("workflow", "branch", "event"))
+    if kind == "oidc":
+        return removal["issuer"] == principal["issuer"] and json.dumps(removal["claims"], sort_keys=True) == json.dumps(principal["claims"], sort_keys=True)
     if kind == "app":
         return removal["clientId"] == principal["clientId"]
     return True
@@ -160,7 +182,30 @@ def level_of(principal: dict, who: dict) -> Optional[str]:
     if kind == "all-projects":
         return "group" if who.get("kind") == "project" and who.get("team") and who.get("environment") in principal["environments"] else None
     if kind == "github":
-        return "principal" if who.get("kind") == "github" and who.get("repository") == principal["repository"] else None
+        if who.get("kind") != "github":
+            return None
+        same = (who.get("repository") or "").lower() == principal["repository"].lower()
+        workflow = principal.get("workflow") is None or (
+            who.get("ref") is not None and who.get("workflowRef") == f"{who['repository']}/{principal['workflow']}@{who['ref']}")
+        branch = principal.get("branch") is None or who.get("ref") == f"refs/heads/{principal['branch']}"
+        event = principal.get("event") is None or who.get("event") == principal["event"]
+        return "principal" if same and workflow and branch and event else None
+    if kind == "app":
+        return "principal" if who.get("kind") == "app" and who.get("clientId") == principal["clientId"] else None
+    if kind == "all-apps":
+        return "group" if who.get("kind") == "app" and who.get("teamApp") else None
+    if kind == "oidc":
+        if who.get("kind") != "oidc" or who.get("issuer") != principal["issuer"]:
+            return None
+        caller_claims = who.get("claims") or {}
+        for name, allowed in principal["claims"].items():
+            if name not in caller_claims:
+                return None
+            given = str(caller_claims[name])
+            options = [allowed] if isinstance(allowed, str) else allowed
+            if not any((given.startswith(sub_prefix(o)) if name == "sub" and sub_prefix(o) is not None else given == o) for o in options):
+                return None
+        return "principal"
     return None
 
 
@@ -269,6 +314,15 @@ class Grants:
     def started(self) -> bool:
         return self.log.db.execute("SELECT 1 FROM sqlite_master WHERE name='grants_started'").fetchone() is not None
 
+    def issuers(self) -> List[str]:
+        """All OIDC issuer URLs named by active grants on this board."""
+        out = []
+        for grant in self.all():
+            for p in grant["principals"]:
+                if p["kind"] == "oidc" and p["issuer"] not in out:
+                    out.append(p["issuer"])
+        return out
+
     def all(self) -> List[dict]:
         rows = self.log.db.execute("SELECT * FROM grants ORDER BY id").fetchall()
         return [{"id": f"g{r['id']}", "n": r["id"], "principals": json.loads(r["principals"]), "can": json.loads(r["can"]),
@@ -288,6 +342,8 @@ class Grants:
                 principals.append(dict(p, repositoryId=None))
             elif kind == "app":
                 principals.append({"kind": "app", "clientId": p["clientId"], "name": None})
+            elif kind == "oidc":
+                principals.append({"kind": "oidc", "issuer": p["issuer"], "claims": dict(p["claims"])})
             else:
                 principals.append(dict(p))
         return {"id": grant["id"], "principals": principals, "can": grant["can"], "capped": False, "by": grant["by"], "at": grant["at"]}
@@ -371,6 +427,9 @@ class Grants:
             for at, grant in enumerate(made):
                 label = "this grant" if len(made) == 1 else f"grant {at + 1} of {len(made)}"
                 self.judge(caller, before, after, changed=grant, lock_me_out=lock_me_out, what=label, doing=label)
+                if any(p["kind"] == "oidc" for p in grant["principals"]):
+                    self.judge(caller, before, after, changed={"can": {"*": "all"}}, lock_me_out=True,
+                               what="naming an oidc issuer", doing="naming an oidc issuer")
             for grant in made:
                 self.log.db.execute("INSERT INTO grants VALUES (?,?,?,?,?)",
                                     (grant["n"], json.dumps(grant["principals"]), json.dumps(grant["can"]), grant["by"], grant["at"]))
@@ -440,27 +499,38 @@ class Grants:
         named = any(query.get(k) is not None for k in ("user", "project", "github", "oidc", "app"))
         if named and not self.lists(caller):
             raise forbidden("this token can't explain what another principal may do: it needs manage at *")
-        if query.get("app") is not None:
+        if query.get("app") is not None and not query.get("_has_apps"):
             return {"channel": channel, "pattern": None, "over": [], "level": None, "grants": [], "capped": None, "can": []}
+        cap_name: Optional[str] = None
+        cap_perms: Optional[tuple] = None
         if named:
             who = self.who_named(query)
             scope = None
+            cap_name, cap_perms = query.get("_cap_name"), query.get("_cap_perms")
         elif caller.extra.get("owner"):
             permissions = sorted((p for p in PERMISSIONS if caller.access.can(p, channel)), key=ORDER.get)
             return {"channel": channel, "pattern": None, "over": [], "level": None, "grants": [], "capped": None, "can": permissions}
         else:
             who, scope = caller.extra.get("who") or {}, caller.extra.get("scope")
+            cap_name, cap_perms = caller.extra.get("cap_name"), caller.extra.get("cap_perms")
         grants = self.all()
         matched = matched_for(grants, who)
         if not admits(who, matched):
             return {"channel": channel, "pattern": None, "over": [], "level": None, "grants": [], "capped": None, "can": []}
         decision = decide(matched, channel)
         permissions = decision["permissions"]
+        capped_by = None
+        if cap_perms is not None:
+            cap_access = Access.of({"*": list(cap_perms)})
+            after_cap = [p for p in permissions if cap_access.can(p, channel)]
+            if len(after_cap) < len(permissions):
+                capped_by = cap_name
+            permissions = after_cap
         if scope is not None:
             permissions = [p for p in permissions if scope.can(p, channel)]
         shown = [self.view(g) for g in decision["grants"]] if self.lists(caller) else []
         return {"channel": channel, "pattern": decision["pattern"], "over": decision["over"], "level": decision["level"],
-                "grants": shown, "capped": None, "can": permissions}
+                "grants": shown, "capped": capped_by, "can": permissions}
 
     @staticmethod
     def who_named(query: dict) -> dict:
@@ -473,5 +543,22 @@ class Grants:
                 raise invalid(f"this board can't look up the project {query['project']}: it verifies tokens itself, so name it by ID, prj_…")
             return {"kind": "project", "projectId": query["project"], "environment": query.get("environment") or "production"}
         if query.get("github") is not None:
-            return {"kind": "github", "repository": query["github"]}
-        raise BoardError(400, "unsupported_principal", "this board trusts no other OIDC issuer")
+            branch = query.get("branch") or "main"
+            who: Dict[str, Any] = {"kind": "github", "repository": query["github"], "ref": f"refs/heads/{branch}"}
+            if query.get("workflow"):
+                wf = query["workflow"] if "/" in query["workflow"] else f".github/workflows/{query['workflow']}"
+                who["workflowRef"] = f"{query['github']}/{wf}@refs/heads/{branch}"
+            if query.get("event"):
+                who["event"] = query["event"]
+            return who
+        if query.get("app") is not None:
+            return {"kind": "app", "clientId": query["app"], "teamApp": True}
+        if query.get("oidc") is not None:
+            claims: Dict[str, str] = {}
+            for pair in query.get("claim") or []:
+                if "=" not in pair:
+                    raise invalid(f"a claim is name=value, and {pair} isn't one")
+                k, _, v = pair.partition("=")
+                claims[k] = v
+            return {"kind": "oidc", "issuer": query["oidc"], "claims": claims}
+        raise BoardError(400, "unsupported_principal", "unknown principal")
