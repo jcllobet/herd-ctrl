@@ -17,6 +17,7 @@ from .errors import BoardError, invalid, not_kept
 from .log import Log
 from .profile_header import parse_profile_header
 from .attachments import Attachments
+from .avatars import avatar_response
 from .log import now_iso
 from .schedules import Schedules
 from .schemas import Schemas
@@ -213,6 +214,9 @@ class Api:
         path = path[len(self.mount):] or "/"
         if path == "/" and method == "GET":
             return 200, self.discovery(origin)
+        if method == "GET" and path.startswith("/avatars/") and "/" not in path[9:]:
+            ctype, data = avatar_response(unquote(path[9:]))
+            return 200, Raw([("Content-Type", ctype), ("Cache-Control", "public, max-age=86400")], data)
         for verb, pattern, name in self.table:
             found = pattern.match(path)
             if found and verb == method:

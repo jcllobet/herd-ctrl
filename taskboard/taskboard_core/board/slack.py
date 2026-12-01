@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .access import FULL
 from .attachments import IMPORT_BYTES_MAX, Attachments
+from .avatars import known_agent
 from .board import Board, Caller
 from .errors import BoardError
 from .sync import Sync
@@ -681,6 +682,23 @@ class SlackSync:
         for channel, forced_thread in targets:
             self.deliver_to(kind, message, payload, actors, channel, forced_thread)
 
+    def icon_for(self, message: dict, author: dict) -> Optional[str]:
+        """Pick a raster `icon_url` for Slack: explicit avatar, built-in agent PNG, or GitHub user avatar."""
+        avatar = author.get("avatar")
+        if isinstance(avatar, str) and avatar.startswith("https://"):
+            if "/avatars/" in avatar and not avatar.endswith(".png"):
+                return avatar.removesuffix(".svg") + ".png"
+            if not avatar.endswith(".svg"):
+                return avatar
+        agent_key = known_agent((message.get("by") or {}).get("profile"))
+        if agent_key:
+            return f"{self.board.url.rstrip('/')}/avatars/{agent_key}.png"
+        if author.get("kind") == "person" and author.get("handle"):
+            handle = re.sub(r"[^A-Za-z0-9-]", "", str(author["handle"]))
+            if handle:
+                return f"https://github.com/{handle}.png?size=128"
+        return None
+
     def deliver_to(self, kind: str, message: dict, payload: dict, actors: Dict[str, dict],
                    channel: str, forced_thread: Optional[str]) -> None:
         copy = self.copy_of(message["id"], channel)
@@ -700,7 +718,7 @@ class SlackSync:
             text = to_slack(message["text"], actors) or "(a file)"
             try:
                 sent = self.api.call("chat.postMessage", channel=channel, text=text, thread_ts=thread_ts,
-                                     username=name[:80], icon_url=author.get("avatar"), unfurl_links=False)
+                                     username=name[:80], icon_url=self.icon_for(message, author), unfurl_links=False)
             except BoardError as error:
                 self.record_failure(message["id"], f"slack:{channel}", error.message)
                 return
