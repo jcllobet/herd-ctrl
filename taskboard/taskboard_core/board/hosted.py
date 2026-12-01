@@ -458,10 +458,17 @@ def upstream(call: Callable):
 
 def serve_hosted(directory: Path, host: str, port: int, origin: str, github, owners: List[str],
                  slack: Optional[dict] = None, github_sync: Optional[dict] = None,
-                 linear_sync: Optional[dict] = None) -> None:
+                 linear_sync: Optional[dict] = None, owner_token: Optional[str] = None) -> None:
     """Serve herdctrl: default and named boards, GitHub sign-in, roles, apps, OIDC, and configured syncs."""
     workspace = Workspace(directory, origin, owners)
     log = Log(directory / "board.sqlite3")
+    if owner_token and owners:
+        handle = owners[0].strip()
+        with log.lock:
+            log.db.execute(
+                "INSERT OR REPLACE INTO tokens VALUES (?,?,?,?,?,?,?,?)",
+                (digest(owner_token), f"local:user:{handle}", "person", handle, handle, None, json.dumps("all"), None),
+            )
     board = Board(log, origin + "/api/board")
     members = Members(board, github, owners, workspace=workspace)
     api = HostedApi(board, members, origin, workspace=workspace, name="General")
@@ -470,7 +477,8 @@ def serve_hosted(directory: Path, host: str, port: int, origin: str, github, own
         from .slack import SlackApi, SlackSync
         mirror = SlackSync(board, api.sync, api.files,
                            SlackApi(slack["token"], slack.get("base", "https://slack.com/api/")),
-                           slack["secret"], slack["mirrors"], allow_join=slack.get("join", True))
+                           slack["secret"], slack.get("mirrors") or {}, allow_join=slack.get("join", True),
+                           auto_prefix=slack.get("auto_prefix"), invite_users=slack.get("invite_users"))
         mirror.start()
         api.webhooks["slack"] = mirror.webhook
     if github_sync:

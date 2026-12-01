@@ -197,7 +197,8 @@ class SlackSync:
     """Two-way mirror of Slack channels and board channels, including files, typing, permalinks, unfurls, read & join."""
 
     def __init__(self, board: Board, sync: Sync, files: Attachments, api: SlackApi, signing_secret: str,
-                 mirrors: Dict[str, str], allow_join: bool = True):
+                 mirrors: Dict[str, str], allow_join: bool = True, auto_prefix: Optional[str] = None,
+                 invite_users: Optional[List[str]] = None):
         self.board = board
         self.sync = sync
         self.files = files
@@ -206,6 +207,9 @@ class SlackSync:
         self.mirrors = dict(mirrors)
         self.by_board: Dict[str, str] = {}
         self.allow_join = allow_join
+        self.auto_prefix = (auto_prefix or "").strip().lower() or None
+        self.invite_users = [u.strip() for u in (invite_users or []) if u.strip()]
+        self.mirror_lock = threading.Lock()
         self.users: Dict[str, Tuple[float, dict]] = {}
         self.permalinks: Dict[Tuple[str, str], Optional[str]] = {}
         self.channels_cache: Dict[str, str] = {}
@@ -217,7 +221,7 @@ class SlackSync:
         sync.register_provider(KEY, self)
 
     def start(self) -> None:
-        """Resolve `#name` mirrors to channel IDs, learn the bot's IDs, and start the outbound delivery loop."""
+        """Resolve `#name` mirrors, auto-create `#<prefix><repo>` channels for existing repo boards, and start delivery."""
         whoami = self.api.call("auth.test")
         self.bot_user = whoami.get("user_id")
         self.bot_id = whoami.get("bot_id")
@@ -230,9 +234,68 @@ class SlackSync:
             self.board.write(lambda path=board_channel: self.ensure_channel(path))
         self.mirrors = resolved
         self.by_board = {v: k for k, v in resolved.items()}
+        if self.auto_prefix:
+            rows = self.board.log.db.execute("SELECT path FROM channels WHERE path LIKE 'repo/%' ORDER BY path").fetchall()
+            for (path,) in rows:
+                try:
+                    self.ensure_mirror(path)
+                except Exception as error:
+                    print(f"slack auto-mirror for {path} failed: {error}", flush=True)
         with self.board.log.lock:
             self.board.log.db.execute("INSERT OR IGNORE INTO slack_position VALUES (1, ?)", (self.board.log.head(),))
         threading.Thread(target=self.deliver_loop, name="slack-out", daemon=True).start()
+
+    def auto_slack_name(self, board_channel: str) -> Optional[str]:
+        """`repo/jcllobet/pastor-ai` with prefix `agent-` -> `agent-pastor-ai` (Slack-safe, <=80 chars)."""
+        if not self.auto_prefix or not board_channel.startswith("repo/"):
+            return None
+        parts = board_channel.split("/")
+        if len(parts) < 3:
+            return None
+        slug = re.sub(r"[^a-z0-9_-]+", "-", parts[2].lower()).strip("-_") or "repo"
+        return f"{self.auto_prefix}{slug}"[:80].rstrip("-_")
+
+    def ensure_mirror(self, board_channel: str) -> Optional[str]:
+        """Ensure a `repo/<owner>/<name>` board channel has a mirrored `#<auto_prefix><name>` Slack channel."""
+        if board_channel in self.by_board:
+            return self.by_board[board_channel]
+        name = self.auto_slack_name(board_channel)
+        if not name:
+            return None
+        with self.mirror_lock:
+            if board_channel in self.by_board:
+                return self.by_board[board_channel]
+            cid = self.channels_cache.get("#" + name)
+            if cid is None:
+                self.refresh_channels()
+                cid = self.channels_cache.get("#" + name)
+            if cid is None:
+                try:
+                    created = self.api.call("conversations.create", name=name, is_private=False)
+                    cid = (created.get("channel") or {}).get("id")
+                    if cid:
+                        self.channels_cache["#" + name] = cid
+                except BoardError as error:
+                    if slack_code(error) == "name_taken":
+                        self.refresh_channels()
+                        cid = self.channels_cache.get("#" + name)
+                    else:
+                        raise
+            if not cid:
+                return None
+            try:
+                self.api.call("conversations.join", channel=cid)
+            except BoardError:
+                pass
+            for uid in self.invite_users:
+                try:
+                    self.api.call("conversations.invite", channel=cid, users=uid)
+                except BoardError:
+                    pass
+            self.mirrors[cid] = board_channel
+            self.by_board[board_channel] = cid
+            print(f"slack auto-mirrored #{name} ({cid}) <-> {board_channel}", flush=True)
+            return cid
 
     def refresh_channels(self) -> Dict[str, str]:
         names: Dict[str, str] = {}
@@ -598,12 +661,19 @@ class SlackSync:
         return [item["id"] for item in uploaded]
 
     def deliver(self, row, actors: Dict[str, dict]) -> None:
+        payload = json.loads(row["payload"])
+        if row["type"] == "channel.created":
+            channel = payload.get("channel")
+            if channel and self.auto_prefix:
+                self.ensure_mirror(channel)
+            return
         if not row["snapshot"]:
             return
         message = json.loads(row["snapshot"])
-        payload = json.loads(row["payload"])
         if message.get("noSync") or payload.get("from") == KEY:
             return
+        if self.auto_prefix and message["channel"] not in self.by_board:
+            self.ensure_mirror(message["channel"])
         targets = self.slack_targets_for(message)
         if not targets:
             return

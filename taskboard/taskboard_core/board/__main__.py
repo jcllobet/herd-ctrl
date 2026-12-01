@@ -80,10 +80,13 @@ def run_hosted(args) -> None:
         for channel, count in done.items():
             print(f"imported {count} tasks into {channel}", flush=True)
     slack = None
-    if env.get("SLACK_BOT_TOKEN") and env.get("SLACK_SIGNING_SECRET") and env.get("HERDCTRL_SLACK_MIRRORS"):
+    if env.get("SLACK_BOT_TOKEN") and env.get("SLACK_SIGNING_SECRET") and (
+            env.get("HERDCTRL_SLACK_MIRRORS") or env.get("HERDCTRL_SLACK_AUTO_PREFIX")):
         slack = {"token": env["SLACK_BOT_TOKEN"], "secret": env["SLACK_SIGNING_SECRET"],
-                 "mirrors": json.loads(env["HERDCTRL_SLACK_MIRRORS"]),
-                 "join": env.get("HERDCTRL_SLACK_JOIN", "1") != "0"}
+                 "mirrors": json.loads(env["HERDCTRL_SLACK_MIRRORS"]) if env.get("HERDCTRL_SLACK_MIRRORS") else {},
+                 "join": env.get("HERDCTRL_SLACK_JOIN", "1") != "0",
+                 "auto_prefix": env.get("HERDCTRL_SLACK_AUTO_PREFIX"),
+                 "invite_users": [u.strip() for u in env.get("HERDCTRL_SLACK_INVITE_USERS", "").split(",") if u.strip()]}
     github_sync = None
     if env.get("GITHUB_WEBHOOK_SECRET") and env.get("HERDCTRL_GITHUB_MIRRORS") and (
             env.get("GITHUB_SYNC_TOKEN") or (env.get("GITHUB_APP_ID") and env.get("GITHUB_PRIVATE_KEY") and env.get("GITHUB_INSTALLATION_ID"))):
@@ -100,7 +103,8 @@ def run_hosted(args) -> None:
                        "teams": json.loads(env["HERDCTRL_LINEAR_MIRRORS"])}
     print(f"serving herdctrl at {env['TASKBOARD_ORIGIN']}, its log in {args.dir}", flush=True)
     serve_hosted(args.dir, args.host, args.port, env["TASKBOARD_ORIGIN"].rstrip("/"), github, owners,
-                 slack=slack, github_sync=github_sync, linear_sync=linear_sync)
+                 slack=slack, github_sync=github_sync, linear_sync=linear_sync,
+                 owner_token=env.get("HERDCTRL_OWNER_TOKEN"))
 
 
 def post(url: str, body: dict) -> tuple:
