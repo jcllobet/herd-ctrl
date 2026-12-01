@@ -64,7 +64,35 @@ class Sync:
     def __init__(self, board: Board, watchers):
         self.board = board
         self.watchers = watchers
+        self.providers: Dict[str, Any] = {}
         board.log.db.executescript(SCHEMA)
+        board.on_post_sync = self.attach_targets
+
+    def register_provider(self, key: str, provider: Any) -> None:
+        self.providers[key] = provider
+
+    def attach_targets(self, caller: Caller, message: dict, raw_targets: List[Any]) -> None:
+        """Resolve and attach external targets named in `POST /messages`'s `sync` field inside an open write."""
+        root = message["re"] if message["re"] is not None else message["id"]
+        for item in raw_targets:
+            if isinstance(item, dict):
+                raw_target, kind = item.get("target"), item.get("kind", "channel")
+            elif isinstance(item, str):
+                raw_target, kind = item, "channel"
+            else:
+                raise invalid("a sync target is a string or { target, kind }")
+            if not isinstance(raw_target, str) or ":" not in raw_target:
+                raise invalid("a sync target looks like slack:#incidents or slack:C0123")
+            key, _, rest = raw_target.partition(":")
+            provider = self.providers.get(key)
+            if provider is not None and hasattr(provider, "resolve_target"):
+                resolved, kind = provider.resolve_target(rest, kind)
+                target = f"{key}:{resolved}"
+            else:
+                target = raw_target
+            if self.attach(message["thread"], root, message["channel"], target, target):
+                self.board.log.append("thread.synced", {"thread": message["thread"], "target": target,
+                                                        "cause": "request", "kind": kind, "by": caller.author()})
 
     def narrowed(self, caller: Caller, what: str) -> None:
         if caller.extra.get("narrowed"):
@@ -164,7 +192,22 @@ class Sync:
         elif op == "labels":
             change = {k: body[k] for k in ("set", "unset", "if") if body.get(k) is not None}
             self.board.label(author, str(message["id"]), change)
+        elif op == "links":
+            self.board.set_links(author, str(message["id"]), self.resolve_links(body.get("links") or []), origin=key)
         return {"message": str(message["id"])}
+
+    def resolve_links(self, links: List[dict]) -> List[dict]:
+        """Attach board message IDs to links whose external thread and message already exist on the board."""
+        out = []
+        for link in links:
+            item = dict(link)
+            if item.get("message") is None and item.get("thread") and item.get("externalMessage"):
+                row = self.board.log.db.execute("SELECT message FROM sync_external_messages WHERE thread=? AND ext=?",
+                                                (item["thread"], str(item["externalMessage"]))).fetchone()
+                if row:
+                    item["message"] = row[0]
+            out.append(item)
+        return out
 
     def import_post(self, caller: Caller, author: Caller, body: dict) -> dict:
         key, origin, client_id = body.get("from"), body.get("origin"), body.get("id")
@@ -188,8 +231,9 @@ class Sync:
         post = {"text": text, "noSync": body.get("noSync"), "labels": body.get("labels"), "attachments": body.get("attachments"),
                 "after": body.get("after")}
         post.update({"channel": channel} if channel is not None else {"re": re_})
+        links = self.resolve_links(body.get("links") or []) if body.get("links") else None
         made = self.board.post(author, {k: v for k, v in post.items() if v is not None}, thread=thread,
-                               origin=origin if isinstance(origin, dict) else None, source=key)
+                               origin=origin if isinstance(origin, dict) else None, source=key, links=links)
         mid = int(made["message"]["id"])
 
         def record():
@@ -295,14 +339,77 @@ class Sync:
             copy = self.board.log.db.execute("SELECT copy FROM sync_copies WHERE message=? AND target=?",
                                              (message["id"], target)).fetchone()
             copy = json.loads(copy[0]) if copy else None
-            targets.append({"target": target, "key": target_key(target),
-                            "thread": copy["thread"] if copy else row["external"].get(target),
-                            "message": copy["message"] if copy else None, "url": None,
+            key = target_key(target)
+            ext_thread = copy["thread"] if copy else row["external"].get(target)
+            ext_msg = copy["message"] if copy else None
+            provider = self.providers.get(key)
+            url = None
+            if provider is not None and ext_thread and ext_msg and hasattr(provider, "url"):
+                try:
+                    url = provider.url(ext_thread, ext_msg)
+                except Exception:
+                    url = None
+            targets.append({"target": target, "key": key, "thread": ext_thread, "message": ext_msg, "url": url,
                             "undelivered": message["undelivered"].get(target)})
         return {"targets": targets}
 
     def linked(self, caller: Caller, url: str) -> dict:
+        if not url:
+            raise invalid("url is required")
+        for key, provider in self.providers.items():
+            if not hasattr(provider, "locate"):
+                continue
+            located = provider.locate(url)
+            if not located:
+                continue
+            thread = f"{key}:{located['thread']}"
+            row = self.board.log.db.execute("SELECT message FROM sync_external_messages WHERE thread=? AND ext=?",
+                                            (thread, str(located["message"]))).fetchone()
+            if row is not None:
+                found = self.board.log.message(row[0])
+                if found is not None and caller.access.readable(found["channel"]):
+                    return {"message": self.board.view(found)}
         raise BoardError(404, "message_not_found", "no message on this board for that link")
+
+    def typing(self, caller: Caller, ref: str, status: Optional[str]) -> dict:
+        message = self.board.readable_message(caller, ref)
+        authorize(caller.access, "post", message["channel"])
+        if status is not None and (not isinstance(status, str) or not 1 <= len(status.strip()) <= 50):
+            raise invalid("status is 1 to 50 characters")
+        row = self.thread_row(message["thread"])
+        sent = []
+        for target in (row["targets"] if row else []):
+            key = target_key(target)
+            provider = self.providers.get(key)
+            ext_thread = row["external"].get(target)
+            if provider is None or not ext_thread or not hasattr(provider, "typing"):
+                continue
+            try:
+                if provider.typing(ext_thread, status.strip() if status else None):
+                    sent.append(ext_thread)
+            except Exception:
+                continue
+        return {"targets": sent}
+
+    def read_source(self, caller: Caller, key: str, target: str, limit: int, after: Optional[str]) -> dict:
+        if not caller.access.everywhere("manage"):
+            raise forbidden("reading a source on demand needs manage in every channel")
+        provider = self.providers.get(key)
+        if provider is None or not hasattr(provider, "read"):
+            raise BoardError(404, "not_synced_here", f"no sync entry {key} runs here")
+        if not target or len(target) > 4000:
+            raise invalid("target is required")
+        return provider.read(target, limit, after)
+
+    def join_source(self, caller: Caller, key: str, target: str) -> dict:
+        if not caller.access.everywhere("manage"):
+            raise forbidden("joining a source channel needs manage in every channel")
+        provider = self.providers.get(key)
+        if provider is None or not hasattr(provider, "join"):
+            raise BoardError(404, "not_synced_here", f"no sync entry {key} runs here")
+        if not target or len(target) > 4000:
+            raise invalid("target is required")
+        return provider.join(target)
 
     # ---- the inbox ---------------------------------------------------------------------------
 

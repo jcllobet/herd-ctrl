@@ -21,6 +21,7 @@ from .log import now_iso
 from .schedules import Schedules
 from .schemas import Schemas
 from .grants import Grants
+from .oidc import OidcVerifier, looks_like_jwt
 from .sync import Sync
 from .tasks import Tasks
 from .watchers import Watchers
@@ -118,7 +119,9 @@ def routes() -> List[Route]:
         ("POST", "/sync/imports", "sync_import"), ("POST", "/sync/receipts", "sync_receipt"),
         ("GET", "/sync/threads/([^/]+)", "sync_thread"), ("GET", "/sync/find", "sync_find"),
         ("GET", "/sync/copies", "sync_copies"), ("GET", "/messages/([^/]+)/sync", "synced"),
-        ("POST", "/messages/([^/]+)/sync", "attach_sync"), ("GET", "/links", "linked"),
+        ("POST", "/messages/([^/]+)/sync", "attach_sync"), ("POST", "/messages/([^/]+)/typing", "typing"),
+        ("GET", "/links", "linked"),
+        ("GET", "/sources/([^/]+)/read", "read_source"), ("POST", "/sources/([^/]+)/join", "join_source"),
         ("POST", "/inbox/([^/]+)", "inbox_push"), ("GET", "/inbox/([^/]+)/next", "inbox_next"),
         ("POST", "/inbox/([^/]+)/([^/]+)/ack", "inbox_ack"), ("GET", "/inbox/([^/]+)", "inbox"),
         ("POST", "/webhooks/([^/]+)", "webhook"),
@@ -141,6 +144,7 @@ class Api:
         self.sync = Sync(board, self.watchers)
         self.grants = Grants(board.log) if starting_grants is None else Grants(board.log, starting_grants)
         self.webhooks: Dict[str, Callable[[dict, bytes], dict]] = {}
+        self.oidc = OidcVerifier(board.url, self.grants.issuers)
         self.mount = mount.rstrip("/")
         self.table = routes()
         self.authenticators: List[Callable[[dict], Optional[Caller]]] = [self.bearer]
@@ -149,7 +153,10 @@ class Api:
         auth = headers.get("authorization", "")
         if not auth.startswith("Bearer "):
             return None
-        row = self.board.log.db.execute("SELECT * FROM tokens WHERE hash=?", (digest(auth[7:]),)).fetchone()
+        token = auth[7:]
+        if looks_like_jwt(token):
+            return self.admit(self.oidc.verify(token))
+        row = self.board.log.db.execute("SELECT * FROM tokens WHERE hash=?", (digest(token),)).fetchone()
         if row is None or row["expires"] and row["expires"] < time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()):
             raise BoardError(401, "unauthorized", "invalid or expired token")
         caller = Caller(row["principal"], row["kind"], row["handle"], row["name"], Access.of(json.loads(row["can"])),
@@ -161,7 +168,8 @@ class Api:
         if caller.principal.startswith("local:user:"):
             caller.extra["owner"] = True
             return caller
-        who = {"kind": "user", "userId": caller.principal.split(":", 2)[-1], "member": True} if caller.kind == "person" else {}
+        who = caller.extra.get("who") or (
+            {"kind": "user", "userId": caller.principal.split(":", 2)[-1], "member": True} if caller.kind == "person" else {})
         granted = self.grants.access_for(who)
         if granted is None:
             raise BoardError(403, "forbidden", f"this token can't use this board: no grant lets in {caller.handle}")
@@ -397,6 +405,19 @@ class Api:
         return 200, self.sync.receipt(caller, {"kind": "thread", "message": ref, "target": target, "targetKind": "channel",
                                                "cause": "request"})
 
+    def route_typing(self, caller, query, body, ref):
+        body = rules.strict(body, {"status"})
+        return 200, self.sync.typing(caller, ref, body.get("status"))
+
+    def route_read_source(self, caller, query, body, key):
+        query.only("target", "limit", "after")
+        return 200, self.sync.read_source(caller, key, query.one("target") or "", query.number("limit", 1, 200) or 50,
+                                          query.one("after"))
+
+    def route_join_source(self, caller, query, body, key):
+        body = rules.strict(body, {"target"})
+        return 200, self.sync.join_source(caller, key, body.get("target") or "")
+
     def route_linked(self, caller, query, body):
         query.only("url")
         return 200, self.sync.linked(caller, query.one("url") or "")
@@ -451,10 +472,16 @@ class Api:
 
     def route_explain(self, caller, query, body):
         query.only("channel", "user", "project", "environment", "github", "workflow", "branch", "event", "oidc", "claim", "app")
-        asked = {k: query.one(k) for k in ("channel", "user", "project", "environment", "github", "oidc", "app")}
+        asked: Dict[str, object] = {k: query.one(k) for k in ("channel", "user", "project", "environment", "github", "workflow", "branch", "event", "oidc", "app")}
+        claims = query.many("claim")
+        if claims:
+            asked["claim"] = claims
         if sum(asked[k] is not None for k in ("user", "project", "github", "oidc", "app")) > 1:
             raise invalid("name one principal: user, project, github, oidc, or app")
-        return 200, self.grants.explain(caller, asked)
+        return 200, self.explain_for(caller, asked)
+
+    def explain_for(self, caller, asked: dict) -> dict:
+        return self.grants.explain(caller, asked)
 
     def route_schemas(self, caller, query, body):
         return 200, self.schemas.listing()
@@ -474,7 +501,8 @@ class Api:
         return 200, Raw(headers, data)
 
 
-def handler_for(api: Api, public_origin: Optional[str], pages: Optional[Callable] = None):
+def handler_for(api: Api, public_origin: Optional[str], pages: Optional[Callable] = None,
+                resolve_api: Optional[Callable[[str], Optional[Api]]] = None):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = "herdctrl-board"
@@ -512,22 +540,23 @@ def handler_for(api: Api, public_origin: Optional[str], pages: Optional[Callable
                     page = pages(self.command, parts.path, parse_qs(parts.query), headers, read_body)
                     if page is not None:
                         return self.send_json(*page)
+                target_api = (resolve_api(parts.path) if resolve_api is not None else None) or api
                 if (self.command == "GET" and "text/event-stream" in headers.get("accept", "")
-                        and parts.path == api.mount + "/events"):
-                    return self.stream(headers)
-                status, body = api.handle(self.command, self.path, headers, read_body, self.origin())
+                        and parts.path == target_api.mount + "/events"):
+                    return self.stream(target_api, headers)
+                status, body = target_api.handle(self.command, self.path, headers, read_body, self.origin())
                 self.send_json(status, body)
             except BoardError as error:
                 self.send_json(error.status, error.body())
             except Exception as error:
                 self.send_json(500, {"error": {"code": "internal", "message": f"{type(error).__name__}: {error}"}})
 
-        def stream(self, headers: dict) -> None:
-            caller = api.caller(headers)
+        def stream(self, target_api: Api, headers: dict) -> None:
+            caller = target_api.caller(headers)
             query = Query(urlsplit(self.path).query)
-            filters, after, _, include_all, _ = api.events_args(query)
+            filters, after, _, include_all, _ = target_api.events_args(query)
             start = headers.get("last-event-id") or after
-            cursor = api.board.events(caller, filters, start, 0, include_all, None)["cursor"] if start else str(api.board.log.head())
+            cursor = target_api.board.events(caller, filters, start, 0, include_all, None)["cursor"] if start else str(target_api.board.log.head())
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-store")
@@ -538,7 +567,7 @@ def handler_for(api: Api, public_origin: Optional[str], pages: Optional[Callable
                 cursor = start
             deadline = time.monotonic() + SSE_SECONDS
             while time.monotonic() < deadline:
-                page = api.board.events(caller, filters, cursor, min(5.0, deadline - time.monotonic()), include_all, None)
+                page = target_api.board.events(caller, filters, cursor, min(5.0, deadline - time.monotonic()), include_all, None)
                 for event in page["events"]:
                     self.wfile.write(f"id: {event['cursor']}\nevent: message\ndata: {json.dumps(event)}\n\n".encode())
                 cursor = page["cursor"]
@@ -567,7 +596,8 @@ def serve(directory: Path, host: str, port: int, mount: str = "/api/board", publ
     run_server(api, host, port, public_origin)
 
 
-def run_server(api: Api, host: str, port: int, public_origin: Optional[str], pages: Optional[Callable] = None) -> None:
-    server = ThreadingHTTPServer((host, port), handler_for(api, public_origin, pages))
+def run_server(api: Api, host: str, port: int, public_origin: Optional[str], pages: Optional[Callable] = None,
+               resolve_api: Optional[Callable[[str], Optional[Api]]] = None) -> None:
+    server = ThreadingHTTPServer((host, port), handler_for(api, public_origin, pages, resolve_api))
     server.daemon_threads = True
     server.serve_forever()

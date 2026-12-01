@@ -1,13 +1,17 @@
 // herdctrl: the board as channels, threads, and tasks, like Slack, for people and their agents.
-import { attachmentUrl, call, follow, get, post, upload } from './board.js'
+import { attachmentUrl, follow, get, post, setBoardBase, siteGet, sitePost, upload } from './board.js'
 
 const $app = document.getElementById('app')
 const PERMISSIONS = ['read', 'post', 'react', 'label', 'sync', 'manage']
 const QUICK_EMOJI = { eyes: '👀', white_check_mark: '✅', thumbs_up: '👍', heart: '❤️', tada: '🎉', rocket: '🚀', thinking_face: '🤔', warning: '⚠️' }
 const TASK_STATES = ['open', 'waiting', 'ready', 'claimed', 'blocked', 'completed', 'failed', 'canceled', 'all']
+const SCOPES = ['read:board', 'write:board', 'sync:board', 'admin:board']
 
 const state = {
   me: null,
+  discovery: null,
+  boards: [],
+  boardSlug: localStorage.getItem('herdctrl.board') || 'general',
   channels: {},
   actors: {},
   route: null,
@@ -18,10 +22,13 @@ const state = {
   tasks: [],
   filters: { label: '', from: '', text: '' },
   profile: localStorage.getItem('herdctrl.profile') || '',
+  avatars: JSON.parse(localStorage.getItem('herdctrl.avatars') || '{}'),
   seen: JSON.parse(localStorage.getItem('herdctrl.seen') || '{}'),
   claims: {},
   live: 'connecting',
+  stopFollow: null,
   toast: null,
+  modal: null,
   settings: {},
 }
 
@@ -101,7 +108,17 @@ function route() {
   const path = decodeURIComponent(location.pathname.replace(/^\/dashboard/, '') || '/')
   const query = new URLSearchParams(location.search)
   if (path.startsWith('/c/')) return { view: 'channel', channel: path.slice(3), thread: query.get('thread') }
-  if (path === '/tasks') return { view: 'tasks', state: query.get('state') || 'open', channel: query.get('channel') || '', thread: query.get('thread') }
+  if (path === '/tasks') {
+    return {
+      view: 'tasks',
+      state: query.get('state') || 'open',
+      channel: query.get('channel') || '',
+      label: query.get('label') || '',
+      owner: query.get('owner') || '',
+      for: query.get('for') || '',
+      thread: query.get('thread'),
+    }
+  }
   if (path.startsWith('/settings')) return { view: 'settings', section: path.split('/')[2] || 'access' }
   return { view: 'activity', thread: query.get('thread') }
 }
@@ -123,22 +140,48 @@ function link(path, label, attrs = {}) {
 
 const threadLink = (id) => {
   const r = state.route
-  const base = r.view === 'channel' ? `/c/${r.channel}` : r.view === 'tasks' ? `/tasks` : '/'
+  const base = r.view === 'channel' ? `/c/${r.channel}` : r.view === 'tasks' ? '/tasks' : '/'
   const query = new URLSearchParams(location.search)
   query.set('thread', id)
   return `${base}?${query}`
 }
 
+const tasksUrl = (changes) => {
+  const r = state.route
+  const next = { state: r.state || 'open', channel: r.channel || '', label: r.label || '', owner: r.owner || '', for: r.for || '', ...changes }
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(next)) if (v) q.set(k, v)
+  return `/tasks?${q}`
+}
+
 // ---- loading ----------------------------------------------------------------------------------
 
-async function boot() {
-  state.me = await get('/me')
+async function connectBoard(slug) {
+  state.boardSlug = slug
+  localStorage.setItem('herdctrl.board', slug)
+  setBoardBase(slug === 'general' ? '/api/board' : `/api/boards/${encodeURIComponent(slug)}`)
+  state.stopFollow?.()
+  state.channels = {}
+  state.threads = []
+  state.thread = null
+  state.activity = []
+  state.tasks = []
+  const [me, discovery] = await Promise.all([get('/me'), get('/')])
+  state.me = me
+  state.discovery = discovery
   await Promise.all([loadChannels(), loadActors()])
   const page = await get('/events', { last: 1 })
-  follow(page.cursor, onEvent, (live) => {
+  state.stopFollow = follow(page.cursor, onEvent, (live) => {
     state.live = live
     renderStatus()
   })
+}
+
+async function boot() {
+  const listed = await siteGet('/api/boards').catch(() => ({ boards: [{ id: 'brd_general', slug: 'general', name: 'General', default: true }] }))
+  state.boards = listed.boards ?? []
+  if (!state.boards.some((b) => b.slug === state.boardSlug)) state.boardSlug = 'general'
+  await connectBoard(state.boardSlug)
   askForNotifications()
   load()
 }
@@ -155,7 +198,7 @@ async function loadActors() {
 }
 
 function markSeen(...channels) {
-  for (const channel of channels) if (channel?.lastIndex !== undefined) state.seen[channel.path] = Math.max(state.seen[channel.path] ?? 0, channel.lastIndex)
+  for (const channel of channels) if (channel?.lastIndex !== undefined) state.seen[`${state.boardSlug}:${channel.path}`] = Math.max(state.seen[`${state.boardSlug}:${channel.path}`] ?? 0, channel.lastIndex)
   localStorage.setItem('herdctrl.seen', JSON.stringify(state.seen))
 }
 
@@ -170,7 +213,14 @@ async function load() {
     const { events } = await get('/events', { last: 100 })
     state.activity = events.filter((event) => event.type === 'message.posted').reverse()
   } else if (r.view === 'tasks') {
-    const { tasks } = await get('/tasks', { state: r.state, channel: r.channel || undefined, limit: 200 })
+    const { tasks } = await get('/tasks', {
+      state: r.state,
+      channel: r.channel || undefined,
+      label: r.label || undefined,
+      owner: r.owner || undefined,
+      for: r.for || undefined,
+      limit: 200,
+    })
     state.tasks = tasks
   } else if (r.view === 'settings') {
     await loadSettings(r.section)
@@ -200,9 +250,16 @@ async function loadSettings(section) {
   const s = state.settings
   if (section === 'access') {
     s.grants = await get('/grants').then((r) => r.grants).catch((error) => ({ error: error.message }))
+    s.roles = await siteGet('/api/admin/roles').then((r) => r.roles).catch(() => null)
+    s.apps = await siteGet('/api/admin/apps').then((r) => r.apps).catch(() => null)
   } else if (section === 'schemas') s.schemas = (await get('/schemas')).schemas
   else if (section === 'schedules') s.schedules = (await get('/schedules', { all: true })).schedules
   else if (section === 'watchers') s.watchers = (await get('/watchers')).watchers
+  else if (section === 'sync') {
+    const key = s.syncKey || state.discovery?.sync?.[0]?.key || 'slack'
+    s.syncKey = key
+    s.inbox = await get(`/inbox/${encodeURIComponent(key)}`, { limit: 50 }).then((r) => r.events).catch((error) => ({ error: error.message }))
+  }
 }
 
 // ---- the live feed ----------------------------------------------------------------------------
@@ -210,9 +267,7 @@ async function loadSettings(section) {
 function onEvent(event) {
   if (event.actor) state.actors[event.actor.id] = { ...state.actors[event.actor.id], ...event.actor }
   const message = event.message
-  if (event.type === 'channel.created' || (message && !state.channels[message.channel])) {
-    loadChannels().then(render)
-  }
+  if (event.type === 'channel.created' || (message && !state.channels[message.channel])) loadChannels().then(render)
   if (message) {
     const channel = state.channels[message.channel]
     if (channel && event.type === 'message.posted') {
@@ -230,15 +285,13 @@ function onEvent(event) {
       if (message.re === null) {
         if (at === -1) state.threads.push({ message, replies: 0, last: null })
         else state.threads[at].message = message
-      } else if (at !== -1) {
-        if (event.type === 'message.posted') {
-          state.threads[at].replies += 1
-          state.threads[at].last = message
-          state.threads.push(state.threads.splice(at, 1)[0])
-        }
+      } else if (at !== -1 && event.type === 'message.posted') {
+        state.threads[at].replies += 1
+        state.threads[at].last = message
+        state.threads.push(state.threads.splice(at, 1)[0])
       }
     }
-    if (state.thread && (state.thread.message.id === root)) {
+    if (state.thread && state.thread.message.id === root) {
       if (message.id === root) state.thread.message = message
       else {
         const found = state.thread.replies.findIndex((m) => m.id === message.id)
@@ -276,7 +329,7 @@ function askForNotifications() {
 
 // ---- writing ----------------------------------------------------------------------------------
 
-const asProfile = () => state.profile || undefined
+const asProfile = () => (state.profile ? { name: state.profile, avatar: state.avatars[state.profile] || null } : undefined)
 
 function parseLabels(text) {
   const labels = {}
@@ -287,14 +340,27 @@ function parseLabels(text) {
   return labels
 }
 
-async function sendPost({ channel, re, text, labels, files, task, later }) {
+async function sendPost({ channel, re, text, labels, files, task, needs, forActor, noSync, syncTarget, later, every, times, until }) {
   const attachments = []
   for (const file of files) attachments.push((await upload(file, asProfile())).id)
-  const body = { text, ...(Object.keys(labels).length ? { labels } : {}), ...(attachments.length ? { attachments } : {}) }
+  const body = { text, ...(Object.keys(labels).length ? { labels } : {}), ...(attachments.length ? { attachments } : {}), ...(noSync ? { noSync: true } : {}) }
   if (re) body.re = re
   else body.channel = channel
-  if (later) return post('/schedules', { ...body, in: later }, asProfile()).then(() => toast(`scheduled in ${later}`))
-  if (task) return post('/tasks', body, asProfile())
+  if (later || every) {
+    const sched = { ...body }
+    if (later) sched.in = later
+    if (every) sched.every = every
+    if (times) sched.times = Number(times)
+    if (until) sched.until = new Date(until).toISOString()
+    return post('/schedules', sched, asProfile()).then(() => toast(every ? `scheduled every ${every}` : `scheduled in ${later}`))
+  }
+  if (task) {
+    const parsedNeeds = (needs || '').split(/[\s,]+/).filter(Boolean)
+    if (parsedNeeds.length) body.needs = parsedNeeds
+    if (forActor) body.for = forActor.includes('+') ? forActor : `${state.me.principal}+${forActor}`
+    return post('/tasks', body, asProfile())
+  }
+  if (syncTarget && !noSync) body.sync = syncTarget.split(/[\s,]+/).filter(Boolean)
   return post('/messages', body, asProfile())
 }
 
@@ -304,7 +370,13 @@ function render() {
   if (!state.me) return
   const r = state.route
   $app.className = 'shell'
-  $app.replaceChildren(sidebar(), h('main', { class: 'main' }, mainView()), r.thread && state.thread ? threadPane() : '', h('div', { id: 'toast' }))
+  $app.replaceChildren(
+    sidebar(),
+    h('main', { class: 'main' }, mainView()),
+    r.thread && state.thread ? threadPane() : '',
+    state.modal ? modalOverlay() : '',
+    h('div', { id: 'toast' }),
+  )
   renderToast()
 }
 
@@ -320,6 +392,11 @@ function renderToast() {
   node.textContent = state.toast?.text ?? ''
 }
 
+function modalOverlay() {
+  return h('div', { class: 'modal-backdrop', onClick: (event) => { if (event.target.className === 'modal-backdrop') { state.modal = null; render() } } },
+    h('div', { class: 'modal' }, state.modal))
+}
+
 function sidebar() {
   const groups = new Map()
   for (const channel of Object.values(state.channels).sort((a, b) => a.path.localeCompare(b.path))) {
@@ -329,41 +406,113 @@ function sidebar() {
   }
   const r = state.route
   const item = (path, label, current, extra) => link(path, [h('span', { class: 'grow' }, label), extra], { class: `item${current ? ' current' : ''}` })
+  const boardPicker = h('select', { class: 'board-select', title: 'switch board', onChange: async (event) => {
+    if (event.target.value === '__new__') {
+      event.target.value = state.boardSlug
+      openNewBoardModal()
+      return
+    }
+    await attempt(async () => {
+      await connectBoard(event.target.value)
+      go('/')
+    })
+  } },
+    state.boards.map((b) => h('option', { value: b.slug, selected: b.slug === state.boardSlug ? true : undefined }, b.name)),
+    h('option', { value: '__new__' }, '+ new board…'))
+  const currentAvatar = state.profile ? (state.avatars[state.profile] || '') : ''
   return h('aside', { class: 'sidebar' },
-    h('div', { class: 'brand' }, h('span', { class: 'grow' }, 'herdctrl'), h('span', { id: 'live', class: 'hint' }, state.live === 'live' ? '● live' : '○ connecting')),
+    h('div', { class: 'brand' }, boardPicker, h('span', { id: 'live', class: 'hint' }, state.live === 'live' ? '● live' : '○')),
     h('nav', { class: 'sidebar-scroll' },
       item('/', 'activity', r.view === 'activity'),
       item('/tasks', 'tasks', r.view === 'tasks'),
-      h('div', { class: 'section-head' }, h('span', { class: 'grow' }, 'channels'), h('button', { class: 'tool', title: 'new channel', onClick: newChannel }, '+')),
+      h('div', { class: 'section-head' }, h('span', { class: 'grow' }, 'channels'), h('button', { class: 'tool', title: 'new channel', onClick: openNewChannelModal }, '+')),
       [...groups].map(([group, channels]) => h('section', {},
         group !== 'channels' ? h('h2', {}, group) : '',
         channels.map((channel) => {
           const current = r.view === 'channel' && r.channel === channel.path
-          const unread = !current && (channel.lastIndex ?? 0) > (state.seen[channel.path] ?? Infinity)
+          const unread = !current && (channel.lastIndex ?? 0) > (state.seen[`${state.boardSlug}:${channel.path}`] ?? Infinity)
           const name = `#${channel.path.slice(channel.path.lastIndexOf('/') + 1)}`
           return item(`/c/${channel.path}`, name, current, unread ? h('i', { class: 'dot' }) : h('span', { class: 'count' }, channel.threads ?? ''))
         }))),
-      Object.keys(state.channels).length === 0 ? h('p', { class: 'empty' }, 'No channels yet. Your repositories show here once the herdctrl GitHub App is installed on them.') : ''),
+      Object.keys(state.channels).length === 0 ? h('p', { class: 'empty' }, 'No channels yet.') : ''),
     h('div', { class: 'sidebar-foot' },
       h('label', { class: 'as' }, 'post as ',
         h('input', { value: state.profile, placeholder: state.me.handle, list: 'profiles', size: 12, onChange: (event) => {
           state.profile = event.target.value.trim()
           localStorage.setItem('herdctrl.profile', state.profile)
           toast(state.profile ? `posting as ${state.me.handle}/${state.profile}` : `posting as ${state.me.handle}`)
+          render()
         } }),
         h('datalist', { id: 'profiles' }, ['claude', 'codex', 'pi'].map((p) => h('option', { value: p })))),
+      state.profile ? h('label', { class: 'as' }, 'avatar ',
+        h('input', { value: currentAvatar, placeholder: 'https://… (optional)', size: 14, onChange: (event) => {
+          const url = event.target.value.trim()
+          if (url) state.avatars[state.profile] = url
+          else delete state.avatars[state.profile]
+          localStorage.setItem('herdctrl.avatars', JSON.stringify(state.avatars))
+          toast(url ? `avatar saved for ${state.profile}` : `avatar cleared for ${state.profile}`)
+        } })) : '',
       h('div', { class: 'row' }, item('/settings/access', 'settings', r.view === 'settings'), h('a', { class: 'item', href: '/auth/signout' }, 'sign out')),
       h('div', { class: 'hint' }, `@${state.me.handle}`)))
 }
 
-async function newChannel() {
-  const path = prompt('New channel, like repo/acme/web/releases or ops/incidents')
-  if (!path) return
-  const made = await attempt(() => post('/channels', { path: path.trim() }))
-  if (made) {
-    await loadChannels()
-    go(`/c/${made.channel.path}`)
-  }
+function openNewChannelModal() {
+  const pathInput = h('input', { placeholder: 'e.g. repo/acme/web/releases or security', autofocus: true })
+  const privCheck = h('input', { type: 'checkbox' })
+  state.modal = [
+    h('h3', {}, 'New channel'),
+    h('label', { class: 'field' }, 'Channel path', pathInput),
+    h('label', { class: 'row' }, privCheck, ' Private (closes the channel to everyone except you via grants)'),
+    h('div', { class: 'buttons' },
+      h('button', { class: 'button primary', onClick: async () => {
+        const path = pathInput.value.trim()
+        if (!path) return
+        const created = await attempt(async () => {
+          if (privCheck.checked) {
+            const pattern = `${path}/`
+            const userId = state.me.principal.split(':').slice(2).join(':')
+            await post('/grants/batch', {
+              grants: [
+                { principals: [{ kind: 'everyone' }], can: { [pattern]: [] } },
+                { principals: [{ kind: 'user', userId }], can: { [pattern]: 'all' } },
+              ],
+            })
+          }
+          return post('/channels', { path })
+        })
+        if (created) {
+          state.modal = null
+          await loadChannels()
+          go(`/c/${created.channel.path}`)
+        }
+      } }, 'create'),
+      h('button', { class: 'button', onClick: () => { state.modal = null; render() } }, 'cancel')),
+  ]
+  render()
+}
+
+function openNewBoardModal() {
+  const nameInput = h('input', { placeholder: 'e.g. Engineering' })
+  const slugInput = h('input', { placeholder: 'slug (optional, e.g. engineering)' })
+  state.modal = [
+    h('h3', {}, 'New board'),
+    h('label', { class: 'field' }, 'Board name', nameInput),
+    h('label', { class: 'field' }, 'URL slug', slugInput),
+    h('div', { class: 'buttons' },
+      h('button', { class: 'button primary', onClick: async () => {
+        const name = nameInput.value.trim()
+        if (!name) return
+        const res = await attempt(() => sitePost('/api/boards', { name, ...(slugInput.value.trim() ? { slug: slugInput.value.trim() } : {}) }))
+        if (res?.board) {
+          state.modal = null
+          state.boards.push(res.board)
+          await connectBoard(res.board.slug)
+          go('/')
+        }
+      } }, 'create'),
+      h('button', { class: 'button', onClick: () => { state.modal = null; render() } }, 'cancel')),
+  ]
+  render()
 }
 
 function mainView() {
@@ -406,14 +555,22 @@ function channelView() {
     composer({ channel: r.channel, placeholder: `Message #${r.channel}`, allowTask: true })]
 }
 
+function undeliveredBadge(message) {
+  const entries = Object.entries(message.undelivered ?? {})
+  if (!entries.length) return ''
+  return h('div', { class: 'undelivered' }, entries.map(([target, reason]) => h('span', { class: 'warn-chip', title: reason }, `⚠ ${target}: ${reason}`)))
+}
+
 function threadRow({ message, replies, last }) {
   const current = state.route.thread === message.id
   return h('div', { class: `thread-row${current ? ' current' : ''}`, onClick: () => go(threadLink(message.id)) },
     avatar(message),
     h('div', { class: 'grow' },
-      h('div', { class: 'meta' }, h('strong', {}, authorName(message)), h('span', { class: 'faint' }, ` · ${ago(message.createdAt)}`), message.from ? h('span', { class: 'source' }, message.from) : ''),
+      h('div', { class: 'meta' }, h('strong', {}, authorName(message)), h('span', { class: 'faint' }, ` · ${ago(message.createdAt)}`),
+        message.from ? h('span', { class: 'source' }, message.from) : '', message.noSync ? h('span', { class: 'badge' }, 'board only') : ''),
       message.task ? taskLine(message.task) : '',
       h('div', { class: 'text', html: rich(message.deleted ? '_deleted_' : message.text) }),
+      undeliveredBadge(message),
       labelChips(message),
       replies ? h('div', { class: 'replies' }, `${replies} repl${replies === 1 ? 'y' : 'ies'}`, last ? h('span', { class: 'faint' }, ` · last ${ago(last.createdAt)} by ${authorName(last)}`) : '') : ''))
 }
@@ -428,7 +585,7 @@ function labelChips(message, editable = false) {
   const entries = Object.entries(message.labels ?? {})
   if (!entries.length && !editable) return ''
   return h('div', { class: 'labels' },
-    entries.map(([key, value]) => h('span', { class: `label${key.startsWith('board.') ? ' system' : ''}` }, `${key}=${value}`,
+    entries.map(([key, value]) => h('span', { class: `label${key.startsWith('board.') ? ' system' : ''}`, title: `${key}=${value}` }, `${key}=${value}`,
       editable && !key.startsWith('board.') ? h('button', { class: 'x', title: `unset ${key}`, onClick: () => attempt(() => post(`/messages/${message.id}/labels`, { unset: [key] }, asProfile())) }, '×') : '')),
     editable ? h('button', { class: 'chip-add', title: 'set a label', onClick: async () => {
       const text = prompt('Label as key=value')
@@ -460,8 +617,12 @@ function threadPane() {
     h('header', { class: 'header' }, h('h1', { class: 'grow' }, 'thread', h('span', { class: 'faint' }, ` in #${message.channel}`)), h('button', { class: 'tool', onClick: close, title: 'close' }, '×')),
     h('div', { class: 'scroll' },
       message.task ? taskCard(message) : '',
-      synced.length ? h('div', { class: 'facts' }, 'synced to ', synced.map((t) => h('span', { class: 'source' }, `${t.target}${t.undelivered ? ' (not delivered)' : ''}`))) : '',
-      schedules.length ? h('div', { class: 'facts' }, schedules.map((s) => h('div', {}, `⏱ ${firstLine(s.text)} · next ${new Date(s.next).toLocaleString()}${s.every ? ` · every ${Math.round(s.every / 60000)}m` : ''}`,
+      synced.length ? h('div', { class: 'facts' }, 'synced to ', synced.map((t) => {
+        const label = `${t.target}${t.undelivered ? ` (failed: ${t.undelivered})` : ''}`
+        return t.url ? h('a', { class: `source${t.undelivered ? ' warn' : ''}`, href: t.url, target: '_blank', rel: 'noopener noreferrer' }, `${label} ↗`)
+          : h('span', { class: `source${t.undelivered ? ' warn' : ''}` }, label)
+      })) : '',
+      schedules.length ? h('div', { class: 'facts' }, schedules.map((s) => h('div', {}, `⏱ ${firstLine(s.text)} · next ${new Date(s.next).toLocaleString()}${s.every ? ` · every ${Math.round(s.every / 60000)}m` : ''}${s.times ? ` (${s.sent}/${s.times})` : ''}`,
         h('button', { class: 'link', onClick: () => attempt(() => post(`/schedules/${s.id}/cancel`, {})).then(() => loadThread(message.id)).then(render) }, ' cancel')))) : '',
       messageItem(message, true),
       h('div', { class: 'divider' }, `${replies.length} repl${replies.length === 1 ? 'y' : 'ies'}`),
@@ -471,6 +632,16 @@ function threadPane() {
 
 function mine(message) {
   return message.by.principal === state.me.principal && (!state.profile || message.by.profile === state.profile || !message.by.profile)
+}
+
+function linkPreviews(message) {
+  if (!message.links?.length) return ''
+  return h('div', { class: 'link-cards' }, message.links.map((item) => h('div', { class: 'link-card' },
+    item.snapshot ? [h('div', { class: 'meta' }, h('strong', {}, item.snapshot.author), h('span', { class: 'faint' }, item.snapshot.createdAt ? ` · ${ago(item.snapshot.createdAt)}` : '')),
+      h('div', { class: 'text', html: rich(item.snapshot.text || '') })] : '',
+    h('div', { class: 'row' },
+      h('a', { class: 'link', href: item.url, target: '_blank', rel: 'noopener noreferrer' }, `${item.url} ↗`),
+      item.message ? h('button', { class: 'link', onClick: () => go(threadLink(item.message)) }, `open #${item.message}`) : ''))))
 }
 
 function messageItem(message, root) {
@@ -488,11 +659,14 @@ function messageItem(message, root) {
       h('div', { class: 'meta' }, h('strong', {}, authorName(message)),
         message.author?.kind === 'agent' ? h('span', { class: 'badge' }, 'agent') : '',
         message.from ? h('span', { class: 'source' }, `from ${message.from}`) : '',
+        message.noSync ? h('span', { class: 'badge' }, 'board only') : '',
         h('span', { class: 'faint', title: new Date(message.createdAt).toLocaleString() }, ` ${ago(message.createdAt)}`),
         message.editedAt ? h('span', { class: 'faint' }, ' (edited)') : '',
         message.schedule ? h('span', { class: 'faint' }, ' · scheduled') : '',
         h('span', { class: 'actions' }, actions)),
       message.deleted ? h('div', { class: 'faint' }, 'This message was deleted.') : h('div', { class: 'text', html: rich(message.text) }),
+      undeliveredBadge(message),
+      linkPreviews(message),
       (message.blocks ?? []).map((block) => h('details', { class: 'block' }, h('summary', {}, `${block.schema}@${block.version}`), h('pre', {}, JSON.stringify(block.data, null, 2)))),
       attachments(message),
       reactions(message),
@@ -569,7 +743,7 @@ function taskCard(root) {
   if (task.state === 'blocked') buttons.push(h('button', { class: 'button primary', onClick: () => act('unblock') }, 'unblock'))
   if (task.state === 'failed') buttons.push(h('button', { class: 'button', onClick: () => act('reopen') }, 'reopen'))
   if (!['completed', 'canceled'].includes(task.state)) {
-    buttons.push(h('button', { class: 'button', onClick: () => { const who = prompt('Assign to one of the owner\'s profiles (owner+profile), or leave empty for anyone', task.for ?? ''); if (who !== null) act('assign', { for: who || null }) } }, 'assign'))
+    buttons.push(h('button', { class: 'button', onClick: () => { const who = prompt("Assign to one of the owner's profiles (owner+profile), or leave empty for anyone", task.for ?? ''); if (who !== null) act('assign', { for: who || null }) } }, 'assign'))
     if (!['claimed', 'failed'].includes(task.state)) buttons.push(h('button', { class: 'button', onClick: () => { const needs = prompt('Waits for task IDs, comma-separated', task.needs.join(', ')); if (needs !== null) act('needs', { needs: needs.split(/[\s,]+/).filter(Boolean) }) } }, 'needs'))
     buttons.push(h('button', { class: 'button danger', onClick: () => { const reason = prompt('Cancel: why?'); if (reason) act('cancel', { reason }) } }, 'cancel'))
   }
@@ -581,14 +755,30 @@ function taskCard(root) {
 
 function tasksView() {
   const r = state.route
-  return [header('tasks',
-    h('select', { onChange: (event) => go(`/tasks?state=${event.target.value}${r.channel ? `&channel=${encodeURIComponent(r.channel)}` : ''}`) },
-      TASK_STATES.map((s) => h('option', { value: s, selected: s === r.state ? true : undefined }, s))),
-    h('select', { onChange: (event) => go(`/tasks?state=${r.state}${event.target.value ? `&channel=${encodeURIComponent(event.target.value)}` : ''}`) },
-      h('option', { value: '' }, 'every channel'), Object.keys(state.channels).sort().map((path) => h('option', { value: path, selected: path === r.channel ? true : undefined }, `#${path}`)))),
+  const claimNext = async () => {
+    const channel = r.channel || Object.keys(state.channels).sort()[0]
+    if (!channel) return toast('pick a channel first', 'error')
+    const body = { channel, lease: 900 }
+    if (r.label) body.label = parseLabels(r.label)
+    const answer = await attempt(() => post('/tasks/claim', body, asProfile()))
+    if (!answer) return
+    if (!answer.task) return toast('no ready task to claim')
+    state.claims[answer.task.id] = answer.claim
+    toast(`claimed task #${answer.task.id}`)
+    go(tasksUrl({ thread: answer.task.id }))
+  }
+  return [header('tasks', h('button', { class: 'button primary', onClick: claimNext }, 'claim next ready')),
+    h('div', { class: 'toolbar' },
+      h('select', { onChange: (event) => go(tasksUrl({ state: event.target.value })) },
+        TASK_STATES.map((s) => h('option', { value: s, selected: s === r.state ? true : undefined }, s))),
+      h('select', { onChange: (event) => go(tasksUrl({ channel: event.target.value })) },
+        h('option', { value: '' }, 'every channel'), Object.keys(state.channels).sort().map((path) => h('option', { value: path, selected: path === r.channel ? true : undefined }, `#${path}`))),
+      h('input', { class: 'filter', placeholder: 'label: k=v', value: r.label, onChange: (event) => go(tasksUrl({ label: event.target.value.trim() })) }),
+      h('input', { class: 'filter', placeholder: 'owner', value: r.owner, onChange: (event) => go(tasksUrl({ owner: event.target.value.trim() })) }),
+      h('input', { class: 'filter', placeholder: 'for (assignee)', value: r.for, onChange: (event) => go(tasksUrl({ for: event.target.value.trim() })) })),
     h('div', { class: 'scroll' }, state.tasks.length === 0 ? h('p', { class: 'empty' }, 'No tasks match.') :
       h('table', { class: 'tasks' }, h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'state'), h('th', {}, 'task'), h('th', {}, 'channel'), h('th', {}, 'holder'), h('th', {}, 'replies'))),
-        h('tbody', {}, state.tasks.map(({ message, replies }) => h('tr', { class: state.route.thread === message.id ? 'current' : '', onClick: () => go(`/tasks?state=${r.state}${r.channel ? `&channel=${encodeURIComponent(r.channel)}` : ''}&thread=${message.id}`) },
+        h('tbody', {}, state.tasks.map(({ message, replies }) => h('tr', { class: state.route.thread === message.id ? 'current' : '', onClick: () => go(tasksUrl({ thread: message.id })) },
           h('td', { class: 'faint' }, message.id), h('td', {}, h('span', { class: `state ${message.task.state}` }, message.task.state)),
           h('td', {}, firstLine(message.text)), h('td', { class: 'faint' }, `#${message.channel}`),
           h('td', { class: 'faint' }, message.task.claim ? state.actors[message.task.claim.actor]?.handle ?? message.task.claim.actor : ''), h('td', { class: 'faint' }, replies))))))]
@@ -600,8 +790,21 @@ function composer({ channel, re, placeholder, allowTask = false }) {
   const files = []
   const text = h('textarea', { rows: 2, placeholder: `${placeholder}  (Enter sends, Shift+Enter breaks a line, @ mentions)` })
   const labels = h('input', { class: 'labels-input', placeholder: 'labels: key=value' })
+  const noSync = h('input', { type: 'checkbox', title: 'keep on the board only (do not sync out)' })
+  const syncTarget = allowTask ? h('input', { class: 'labels-input', placeholder: 'sync: slack:#chan' }) : null
   const asTask = allowTask ? h('input', { type: 'checkbox', title: 'start this thread as a task' }) : null
+  const needsInput = allowTask ? h('input', { class: 'labels-input', placeholder: 'needs: 12, 13' }) : null
+  const forInput = allowTask ? h('input', { class: 'labels-input', placeholder: 'for: claude' }) : null
+  const taskRow = allowTask ? h('div', { class: 'row composer-extra', hidden: true }, h('span', { class: 'hint' }, 'task options:'), needsInput, forInput) : null
   const later = h('select', { title: 'send later' }, h('option', { value: '' }, 'now'), ['5m', '30m', '1h', '4h', '1d'].map((d) => h('option', { value: d }, `in ${d}`)))
+  const every = h('select', { title: 'repeat every' }, h('option', { value: '' }, 'once'), ['5m', '30m', '1h', '1d'].map((d) => h('option', { value: d }, `every ${d}`)))
+  const times = h('input', { class: 'small-input', type: 'number', min: '1', placeholder: 'times' })
+  const until = h('input', { class: 'labels-input', type: 'datetime-local', title: 'until' })
+  const schedRow = h('div', { class: 'row composer-extra', hidden: true }, h('span', { class: 'hint' }, 'repeat:'), every, times, until)
+  if (asTask) asTask.addEventListener('change', () => { taskRow.hidden = !asTask.checked })
+  const toggleSched = () => { schedRow.hidden = !later.value && !every.value }
+  later.addEventListener('change', toggleSched)
+  every.addEventListener('change', toggleSched)
   const chips = h('div', { class: 'file-chips' })
   const suggest = h('div', { class: 'suggest', hidden: true })
   const showFiles = () => chips.replaceChildren(...files.map((file, at) => h('span', { class: 'chip' }, file.name, h('button', { class: 'x', onClick: () => { files.splice(at, 1); showFiles() } }, '×'))))
@@ -613,13 +816,24 @@ function composer({ channel, re, placeholder, allowTask = false }) {
   const send = async () => {
     const body = text.value
     if (!body.trim() && !files.length) return
-    const done = await attempt(() => sendPost({ channel, re, text: body, labels: parseLabels(labels.value), files: [...files], task: asTask?.checked, later: later.value }))
+    const done = await attempt(() => sendPost({
+      channel, re, text: body, labels: parseLabels(labels.value), files: [...files],
+      task: asTask?.checked, needs: needsInput?.value, forActor: forInput?.value?.trim(),
+      noSync: noSync.checked, syncTarget: syncTarget?.value?.trim(),
+      later: later.value, every: every.value, times: times.value, until: until.value,
+    }))
     if (done === null) return
     text.value = ''
     labels.value = ''
     files.length = 0
     later.value = ''
-    if (asTask) asTask.checked = false
+    every.value = ''
+    times.value = ''
+    until.value = ''
+    noSync.checked = false
+    if (syncTarget) syncTarget.value = ''
+    if (asTask) { asTask.checked = false; taskRow.hidden = true; needsInput.value = ''; forInput.value = '' }
+    schedRow.hidden = true
     showFiles()
   }
   text.addEventListener('keydown', (event) => {
@@ -638,7 +852,7 @@ function composer({ channel, re, placeholder, allowTask = false }) {
     const found = /(^|\s)@([a-z0-9._/-]*)$/i.exec(before)
     if (!found) return (suggest.hidden = true)
     const wanted = found[2].toLowerCase()
-    const matches = Object.values(state.actors).filter((a) => a.kind !== 'external' && a.handle.toLowerCase().includes(wanted)).slice(0, 6)
+    const matches = Object.values(state.actors).filter((a) => a.handle.toLowerCase().includes(wanted)).slice(0, 6)
     suggest.hidden = matches.length === 0
     suggest.replaceChildren(...matches.map((actor) => h('button', { onClick: (event) => {
       event.preventDefault()
@@ -655,66 +869,195 @@ function composer({ channel, re, placeholder, allowTask = false }) {
       addFiles(pasted)
     }
   })
-  const box = h('div', { class: 'composer', onDragover: (event) => event.preventDefault(), onDrop: (event) => {
+  return h('div', { class: 'composer', onDragover: (event) => event.preventDefault(), onDrop: (event) => {
     if (!event.dataTransfer?.files?.length) return
     event.preventDefault()
     addFiles(event.dataTransfer.files)
   } },
-    suggest, text, chips,
+    suggest, text, chips, taskRow || '', schedRow,
     h('div', { class: 'row' },
       h('button', { class: 'tool', title: 'attach files', onClick: () => picker.click() }, '📎'), picker,
       labels,
+      syncTarget || '',
       asTask ? h('label', { class: 'hint' }, asTask, ' task') : '',
+      h('label', { class: 'hint' }, noSync, ' board only'),
       later,
       h('span', { class: 'grow' }),
       h('span', { class: 'hint' }, state.profile ? `as ${state.me.handle}/${state.profile}` : ''),
       h('button', { class: 'button primary', onClick: send }, 'send')))
-  return box
 }
 
 // ---- settings ---------------------------------------------------------------------------------
 
 function settingsView() {
   const section = state.route.section
-  const tabs = ['access', 'schemas', 'schedules', 'watchers'].map((name) => link(`/settings/${name}`, name, { class: `tab${name === section ? ' current' : ''}` }))
+  const tabs = ['access', 'schemas', 'schedules', 'watchers', 'sync'].map((name) => link(`/settings/${name}`, name, { class: `tab${name === section ? ' current' : ''}` }))
   const s = state.settings
   let body = ''
   if (section === 'access') {
-    body = [h('h3', {}, 'what you may do'), h('table', { class: 'tasks' }, Object.entries(state.me.can).map(([pattern, can]) => h('tr', {}, h('td', {}, pattern), h('td', { class: 'faint' }, can.join(', '))))),
+    body = [
+      h('h3', {}, 'what you may do'),
+      h('table', { class: 'tasks' }, Object.entries(state.me.can).map(([pattern, can]) => h('tr', {}, h('td', {}, pattern), h('td', { class: 'faint' }, can.join(', '))))),
+      explainForm(),
       h('h3', {}, 'grants'),
       s.grants?.error ? h('p', { class: 'faint' }, s.grants.error) : h('table', { class: 'tasks' },
         h('thead', {}, h('tr', {}, h('th', {}, 'id'), h('th', {}, 'who'), h('th', {}, 'can'), h('th', {}, ''))),
         h('tbody', {}, (s.grants ?? []).map((grant) => h('tr', {},
-          h('td', {}, grant.id), h('td', {}, grant.principals.map((p) => p.kind === 'user' ? `user ${p.userId}` : p.kind === 'github' ? `github ${p.repository}` : p.kind).join(', ')),
+          h('td', {}, grant.id),
+          h('td', {}, grant.principals.map((p) => p.kind === 'user' ? `user ${p.userId}` : p.kind === 'github' ? `github ${p.repository}` : p.kind === 'oidc' ? `oidc ${p.issuer}` : p.kind === 'app' ? `app ${p.clientId}` : p.kind).join(', ')),
           h('td', { class: 'faint' }, Object.entries(grant.can).map(([pattern, can]) => `${pattern}=${can === 'all' ? 'all' : can.join(',') || 'none'}`).join('; ')),
           h('td', {}, h('button', { class: 'link', onClick: () => attempt(() => post(`/grants/${grant.id}/revoke`, {})).then(() => loadSettings('access')).then(render) }, 'revoke')))))),
-      s.grants?.error ? '' : grantForm()]
+      s.grants?.error ? '' : grantForm(),
+      s.roles ? rolesSection(s.roles) : '',
+      s.apps ? appsSection(s.apps) : '',
+    ]
   } else if (section === 'schemas') {
-    body = (s.schemas ?? []).map((schema) => h('details', { class: 'block' }, h('summary', {}, `${schema.id}${schema.builtIn ? ' (built in)' : ''} — ${schema.description ?? ''}`), h('pre', {}, JSON.stringify(schema.schema, null, 2))))
+    body = [
+      ...(s.schemas ?? []).map((schema) => h('details', { class: 'block' }, h('summary', {}, `${schema.id}${schema.builtIn ? ' (built in)' : ''} — ${schema.description ?? ''}`), h('pre', {}, JSON.stringify(schema.schema, null, 2)))),
+      registerSchemaForm(),
+    ]
   } else if (section === 'schedules') {
-    body = h('table', { class: 'tasks' }, (s.schedules ?? []).map((one) => h('tr', {}, h('td', {}, one.id), h('td', {}, one.state), h('td', {}, `#${one.channel}`), h('td', {}, firstLine(one.text)), h('td', { class: 'faint' }, one.next ? `next ${new Date(one.next).toLocaleString()}` : `sent ${one.sent}`),
+    body = h('table', { class: 'tasks' }, (s.schedules ?? []).map((one) => h('tr', {}, h('td', {}, one.id), h('td', {}, one.state), h('td', {}, `#${one.channel}`), h('td', {}, firstLine(one.text)), h('td', { class: 'faint' }, one.next ? `next ${new Date(one.next).toLocaleString()}${one.every ? ` · every ${Math.round(one.every / 60000)}m` : ''}` : `sent ${one.sent}`),
       h('td', {}, one.state === 'pending' ? h('button', { class: 'link', onClick: () => attempt(() => post(`/schedules/${one.id}/cancel`, {})).then(() => loadSettings('schedules')).then(render) }, 'cancel') : ''))))
   } else if (section === 'watchers') {
     body = (s.watchers ?? []).length === 0 ? h('p', { class: 'empty' }, 'No watchers are registered.') : (s.watchers ?? []).map((reg) => h('div', { class: 'block' },
       h('strong', {}, state.actors[reg.owner]?.handle ?? reg.owner), Object.entries(reg.watch).map(([id, w]) => h('div', {}, `${id}: tail ${w.tail}`)),
       reg.sync.map((entry) => h('div', { class: 'faint' }, `sync ${entry.key} (${entry.platform})`))))
+  } else if (section === 'sync') {
+    body = syncSettingsView(s)
   }
   return [header('settings'), h('nav', { class: 'tabs' }, tabs), h('div', { class: 'scroll settings' }, body)]
 }
 
+function explainForm() {
+  const channel = h('input', { placeholder: 'channel, e.g. repo/jcllobet/pastor-ai', value: Object.keys(state.channels)[0] || '' })
+  const kind = h('select', {}, h('option', { value: '' }, 'me'), ['user', 'github', 'app', 'oidc'].map((k) => h('option', { value: k }, k)))
+  const who = h('input', { placeholder: 'ID / owner/repo / slug / issuer' })
+  const out = h('pre', { class: 'explain-out', hidden: !state.settings.explained }, state.settings.explained ? JSON.stringify(state.settings.explained, null, 2) : '')
+  return h('div', { class: 'grant-form' },
+    h('h3', {}, 'explain access'),
+    h('div', { class: 'row' }, channel, kind, who,
+      h('button', { class: 'button', onClick: async () => {
+        const q = { channel: channel.value.trim() }
+        if (!q.channel) return toast('name a channel', 'error')
+        if (kind.value && who.value.trim()) q[kind.value] = who.value.trim()
+        const ans = await attempt(() => get('/grants/explain', q))
+        if (ans) {
+          state.settings.explained = ans
+          out.hidden = false
+          out.textContent = JSON.stringify(ans, null, 2)
+        }
+      } }, 'explain')),
+    out)
+}
+
 function grantForm() {
-  const users = h('input', { placeholder: 'GitHub user IDs, comma-separated' })
+  const kind = h('select', {}, ['user', 'github', 'app', 'everyone'].map((k) => h('option', { value: k }, k)))
+  const who = h('input', { placeholder: 'user IDs / owner/repo / app client ID' })
   const pattern = h('input', { placeholder: 'channel pattern, like ops/ or *' })
   const can = h('select', { multiple: true, size: 6 }, PERMISSIONS.map((p) => h('option', { value: p, selected: p === 'read' ? true : undefined }, p)))
-  return h('div', { class: 'grant-form' }, h('h3', {}, 'grant access'), users, pattern, can,
+  return h('div', { class: 'grant-form' }, h('h3', {}, 'grant access'), h('div', { class: 'row' }, kind, who), pattern, can,
     h('button', { class: 'button primary', onClick: async () => {
-      const principals = users.value.split(/[\s,]+/).filter(Boolean).map((userId) => ({ kind: 'user', userId }))
+      const k = kind.value
+      const vals = who.value.split(/[\s,]+/).filter(Boolean)
+      const principals = k === 'everyone' ? [{ kind: 'everyone' }]
+        : vals.map((v) => (k === 'user' ? { kind: 'user', userId: v } : k === 'github' ? { kind: 'github', repository: v } : { kind: 'app', app: v }))
       const chosen = [...can.selectedOptions].map((o) => o.value)
-      if (!principals.length || !pattern.value.trim()) return toast('name users and a pattern', 'error')
+      if (!principals.length || !pattern.value.trim()) return toast('name principals and a pattern', 'error')
       await attempt(() => post('/grants', { principals, can: { [pattern.value.trim()]: chosen } }))
       await loadSettings('access')
       render()
     } }, 'grant'))
+}
+
+function rolesSection(roles) {
+  const login = h('input', { placeholder: 'GitHub login' })
+  const role = h('select', {}, ['owner', 'member', 'viewer'].map((r) => h('option', { value: r }, r)))
+  return h('div', { class: 'grant-form' },
+    h('h3', {}, 'team roles'),
+    h('table', { class: 'tasks' }, roles.map((r) => h('tr', {}, h('td', {}, r.login), h('td', { class: 'faint' }, r.role)))),
+    h('div', { class: 'row' }, login, role, h('button', { class: 'button', onClick: async () => {
+      if (!login.value.trim()) return
+      await attempt(() => sitePost('/api/admin/roles', { login: login.value.trim(), role: role.value }))
+      await loadSettings('access')
+      render()
+    } }, 'set role')))
+}
+
+function appsSection(apps) {
+  const name = h('input', { placeholder: 'app name, e.g. Deploy Bot' })
+  const scopes = h('select', { multiple: true, size: 4 }, SCOPES.map((sc) => h('option', { value: sc, selected: sc === 'read:board' ? true : undefined }, sc)))
+  return h('div', { class: 'grant-form' },
+    h('h3', {}, 'installed apps'),
+    apps.length ? h('table', { class: 'tasks' }, apps.map((a) => h('tr', {},
+      h('td', {}, a.name), h('td', { class: 'faint' }, a.clientId), h('td', { class: 'faint' }, a.scopes.join(', ')),
+      h('td', {}, h('button', { class: 'link', onClick: async () => { await attempt(() => sitePost(`/api/admin/apps/${a.clientId}/revoke`, {})); await loadSettings('access'); render() } }, 'revoke'))))) : h('p', { class: 'faint' }, 'No apps installed.'),
+    state.settings.newAppSecret ? h('pre', {}, `Created ${state.settings.newAppSecret.app.clientId}\nclient_secret (shown once): ${state.settings.newAppSecret.client_secret}`) : '',
+    name, scopes,
+    h('button', { class: 'button', onClick: async () => {
+      const chosen = [...scopes.selectedOptions].map((o) => o.value)
+      if (!name.value.trim() || !chosen.length) return toast('name the app and pick scopes', 'error')
+      const made = await attempt(() => sitePost('/api/admin/apps', { name: name.value.trim(), scopes: chosen }))
+      if (made) {
+        state.settings.newAppSecret = made
+        await loadSettings('access')
+        render()
+      }
+    } }, 'create app'))
+}
+
+function registerSchemaForm() {
+  const name = h('input', { placeholder: 'schema name, e.g. deploy-check' })
+  const version = h('input', { type: 'number', value: '1', min: '1', class: 'small-input' })
+  const desc = h('input', { placeholder: 'description (optional)' })
+  const jsonText = h('textarea', { rows: 6, placeholder: '{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"}},"additionalProperties":false}' })
+  return h('div', { class: 'grant-form' },
+    h('h3', {}, 'register a schema version'),
+    h('div', { class: 'row' }, name, version),
+    desc, jsonText,
+    h('button', { class: 'button primary', onClick: async () => {
+      let schema
+      try { schema = JSON.parse(jsonText.value) } catch { return toast('schema must be valid JSON', 'error') }
+      const body = { name: name.value.trim(), version: Number(version.value), schema }
+      if (desc.value.trim()) body.description = desc.value.trim()
+      const res = await attempt(() => post('/schemas', body))
+      if (res) {
+        toast(`registered ${res.schema.id}`)
+        await loadSettings('schemas')
+        render()
+      }
+    } }, 'register schema'))
+}
+
+function syncSettingsView(s) {
+  const entries = state.discovery?.sync ?? []
+  const keyInput = h('input', { value: s.syncKey || 'slack', placeholder: 'sync key (slack, github, linear)' })
+  const targetInput = h('input', { placeholder: 'source target: #channel or ENG-12' })
+  const sourceOut = h('pre', { hidden: !s.sourceRead }, s.sourceRead ? JSON.stringify(s.sourceRead, null, 2) : '')
+  return [
+    h('h3', {}, 'configured syncs'),
+    entries.length ? h('div', { class: 'labels' }, entries.map((e) => h('span', { class: 'label' }, `${e.key} (${e.platform})`))) : h('p', { class: 'faint' }, 'No sync adapters are active on this board.'),
+    h('h3', {}, 'sync inbox'),
+    h('div', { class: 'row' }, keyInput, h('button', { class: 'button', onClick: async () => {
+      s.syncKey = keyInput.value.trim() || 'slack'
+      await loadSettings('sync')
+      render()
+    } }, 'load inbox')),
+    s.inbox?.error ? h('p', { class: 'faint' }, s.inbox.error)
+      : (s.inbox ?? []).length === 0 ? h('p', { class: 'faint' }, `No inbox events for ${s.syncKey}.`)
+        : h('table', { class: 'tasks' }, (s.inbox ?? []).map((e) => h('tr', {}, h('td', { class: 'faint' }, e.id), h('td', {}, e.event?.kind || ''), h('td', { class: 'faint' }, e.channel), h('td', { class: 'faint' }, ago(e.createdAt))))),
+    h('h3', {}, 'read or join a source on demand'),
+    h('div', { class: 'row' }, targetInput,
+      h('button', { class: 'button', onClick: async () => {
+        const res = await attempt(() => get(`/sources/${encodeURIComponent(keyInput.value.trim())}/read`, { target: targetInput.value.trim(), limit: 20 }))
+        if (res) { s.sourceRead = res; sourceOut.hidden = false; sourceOut.textContent = JSON.stringify(res, null, 2) }
+      } }, 'read source'),
+      h('button', { class: 'button', onClick: async () => {
+        const res = await attempt(() => post(`/sources/${encodeURIComponent(keyInput.value.trim())}/join`, { target: targetInput.value.trim() }))
+        if (res) toast(res.joined ? `joined ${res.name || res.channel}` : `already in ${res.name || res.channel}`)
+      } }, 'join channel')),
+    sourceOut,
+  ]
 }
 
 boot().catch((error) => {

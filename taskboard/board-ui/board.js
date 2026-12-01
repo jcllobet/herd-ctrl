@@ -1,6 +1,11 @@
 // The Board protocol as the page uses it: same-origin requests with the session cookie, and the live feed.
 
-const BASE = '/api/board'
+let base = '/api/board'
+
+export const boardBase = () => base
+export function setBoardBase(next) {
+  base = next.replace(/\/+$/, '')
+}
 
 export class BoardError extends Error {
   constructor(status, code, message, hint) {
@@ -11,15 +16,26 @@ export class BoardError extends Error {
   }
 }
 
-/** Calls one route. `profile` posts as one of your profiles; a 401 sends the page back through sign-in. */
-export async function call(method, path, { body, query, profile, raw, headers = {} } = {}) {
-  const url = new URL(BASE + path, location.origin)
+/** Format `x-board-profile` as an RFC 8941 structured Item with optional avatar URL. */
+export function profileHeader(profile) {
+  if (!profile) return null
+  if (typeof profile === 'string') return profile
+  if (!profile.name) return null
+  if (!profile.avatar) return profile.name
+  const safe = profile.avatar.replace(/[\\"]/g, (c) => `\\${c}`)
+  return `${profile.name};avatar="${safe}"`
+}
+
+/** Calls one route on the active board (or an absolute `/api/...` workspace route when `absolute: true`). */
+export async function call(method, path, { body, query, profile, raw, headers = {}, absolute = false } = {}) {
+  const url = new URL((absolute ? '' : base) + path, location.origin)
   for (const [key, value] of Object.entries(query ?? {})) {
     if (value === undefined || value === null || value === '') continue
     for (const one of Array.isArray(value) ? value : [value]) url.searchParams.append(key, one)
   }
   const init = { method, credentials: 'same-origin', headers: { ...headers } }
-  if (profile) init.headers['x-board-profile'] = profile
+  const prof = profileHeader(profile)
+  if (prof) init.headers['x-board-profile'] = prof
   if (raw !== undefined) init.body = raw
   else if (body !== undefined) {
     init.headers['content-type'] = 'application/json'
@@ -42,6 +58,8 @@ export async function call(method, path, { body, query, profile, raw, headers = 
 
 export const get = (path, query) => call('GET', path, { query })
 export const post = (path, body, profile) => call('POST', path, { body, profile })
+export const siteGet = (path, query) => call('GET', path, { query, absolute: true })
+export const sitePost = (path, body) => call('POST', path, { body, absolute: true })
 
 /** Uploads one file and answers its attachment: `{ id, name, type, size }`. */
 export async function upload(file, profile) {
@@ -53,19 +71,19 @@ export async function upload(file, profile) {
   return attachment
 }
 
-export const attachmentUrl = (id) => `${BASE}/attachments/${encodeURIComponent(id)}`
+export const attachmentUrl = (id) => `${base}/attachments/${encodeURIComponent(id)}`
 
 /**
- * Follows the board's events from `after`, with the server-sent stream, which reconnects from the last
- * event it saw. `onEvent` gets each event; `onState` gets 'live' or 'reconnecting'.
+ * Follows the active board's events from `after`, reconnecting from the last event seen.
  */
 export function follow(after, onEvent, onState) {
   let cursor = after
   let source = null
   let closed = false
+  const endpoint = base + '/events'
   const open = () => {
     if (closed) return
-    const url = new URL(BASE + '/events', location.origin)
+    const url = new URL(endpoint, location.origin)
     if (cursor) url.searchParams.set('after', cursor)
     source = new EventSource(url, { withCredentials: true })
     source.onopen = () => onState?.('live')
