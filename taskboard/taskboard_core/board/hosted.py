@@ -273,8 +273,9 @@ def upstream(call: Callable):
 
 
 def serve_hosted(directory: Path, host: str, port: int, origin: str, github, owners: List[str],
-                 slack: Optional[dict] = None) -> None:
-    """Serve herdctrl: the board at /api/board, its pages around it, with GitHub sign-in, and Slack when configured."""
+                 slack: Optional[dict] = None, github_sync: Optional[dict] = None,
+                 linear_sync: Optional[dict] = None) -> None:
+    """Serve herdctrl: the board at /api/board, its pages, GitHub sign-in, and configured Slack/GitHub/Linear syncs."""
     log = Log(directory / "board.sqlite3")
     board = Board(log, origin + "/api/board")
     api = HostedApi(board, Members(board, github, owners), origin)
@@ -285,4 +286,21 @@ def serve_hosted(directory: Path, host: str, port: int, origin: str, github, own
                            slack["secret"], slack["mirrors"], allow_join=slack.get("join", True))
         mirror.start()
         api.webhooks["slack"] = mirror.webhook
+    if github_sync:
+        from .github_sync import GitHubApi, GitHubSync
+        gh_api = GitHubApi(token=github_sync.get("token"), app_id=github_sync.get("app_id"),
+                           private_key=github_sync.get("private_key"), installation_id=github_sync.get("installation_id"),
+                           base=github_sync.get("base", "https://api.github.com"))
+        gh_mirror = GitHubSync(board, api.sync, gh_api, github_sync["secret"], github_sync["repos"],
+                               bot_user_id=github_sync.get("bot_user_id"))
+        gh_mirror.start()
+        api.webhooks["github"] = gh_mirror.webhook
+    if linear_sync:
+        from .linear_sync import LinearApi, LinearSync
+        lin_api = LinearApi(token=linear_sync.get("token"), client_id=linear_sync.get("client_id"),
+                            client_secret=linear_sync.get("client_secret"),
+                            endpoint=linear_sync.get("endpoint", "https://api.linear.app/graphql"))
+        lin_mirror = LinearSync(board, api.sync, lin_api, linear_sync["secret"], linear_sync["teams"])
+        lin_mirror.start()
+        api.webhooks["linear"] = lin_mirror.webhook
     run_server(api, host, port, origin, api.page)
