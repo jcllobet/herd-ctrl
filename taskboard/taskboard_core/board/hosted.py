@@ -280,8 +280,9 @@ def serve_hosted(directory: Path, host: str, port: int, origin: str, github, own
     api = HostedApi(board, Members(board, github, owners), origin)
     if slack:
         from .slack import SlackApi, SlackSync
-        mirror = SlackSync(board, api.sync, SlackApi(slack["token"], slack.get("base", "https://slack.com/api/")),
-                           slack["secret"], slack["mirrors"])
+        mirror = SlackSync(board, api.sync, api.files,
+                           SlackApi(slack["token"], slack.get("base", "https://slack.com/api/")),
+                           slack["secret"], slack["mirrors"], allow_join=slack.get("join", True))
         mirror.start()
         api.webhooks["slack"] = mirror.webhook
     run_server(api, host, port, origin, api.page)

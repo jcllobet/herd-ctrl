@@ -118,7 +118,9 @@ def routes() -> List[Route]:
         ("POST", "/sync/imports", "sync_import"), ("POST", "/sync/receipts", "sync_receipt"),
         ("GET", "/sync/threads/([^/]+)", "sync_thread"), ("GET", "/sync/find", "sync_find"),
         ("GET", "/sync/copies", "sync_copies"), ("GET", "/messages/([^/]+)/sync", "synced"),
-        ("POST", "/messages/([^/]+)/sync", "attach_sync"), ("GET", "/links", "linked"),
+        ("POST", "/messages/([^/]+)/sync", "attach_sync"), ("POST", "/messages/([^/]+)/typing", "typing"),
+        ("GET", "/links", "linked"),
+        ("GET", "/sources/([^/]+)/read", "read_source"), ("POST", "/sources/([^/]+)/join", "join_source"),
         ("POST", "/inbox/([^/]+)", "inbox_push"), ("GET", "/inbox/([^/]+)/next", "inbox_next"),
         ("POST", "/inbox/([^/]+)/([^/]+)/ack", "inbox_ack"), ("GET", "/inbox/([^/]+)", "inbox"),
         ("POST", "/webhooks/([^/]+)", "webhook"),
@@ -396,6 +398,19 @@ class Api:
         target = (body or {}).get("target")
         return 200, self.sync.receipt(caller, {"kind": "thread", "message": ref, "target": target, "targetKind": "channel",
                                                "cause": "request"})
+
+    def route_typing(self, caller, query, body, ref):
+        body = rules.strict(body, {"status"})
+        return 200, self.sync.typing(caller, ref, body.get("status"))
+
+    def route_read_source(self, caller, query, body, key):
+        query.only("target", "limit", "after")
+        return 200, self.sync.read_source(caller, key, query.one("target") or "", query.number("limit", 1, 200) or 50,
+                                          query.one("after"))
+
+    def route_join_source(self, caller, query, body, key):
+        body = rules.strict(body, {"target"})
+        return 200, self.sync.join_source(caller, key, body.get("target") or "")
 
     def route_linked(self, caller, query, body):
         query.only("url")
