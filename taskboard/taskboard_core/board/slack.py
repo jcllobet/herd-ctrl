@@ -194,18 +194,28 @@ def forward_text(links: List[dict]) -> str:
     return "\n\n".join(parts)
 
 
+REPO_TAG = re.compile(r"^\s*(?:`([^`\n]+)`|\[([^\]\n]+)\]|([a-z0-9][a-z0-9._/-]*):)\s*", re.IGNORECASE)
+
+
+def board_label(board_channel: str) -> str:
+    """Short repo tag shown at the start of root messages in a shared Slack channel."""
+    parts = board_channel.split("/")
+    return parts[-1] if parts else board_channel
+
+
 class SlackSync:
     """Two-way mirror of Slack channels and board channels, including files, typing, permalinks, unfurls, read & join."""
 
     def __init__(self, board: Board, sync: Sync, files: Attachments, api: SlackApi, signing_secret: str,
-                 mirrors: Dict[str, str], allow_join: bool = True, auto_prefix: Optional[str] = None,
+                 mirrors: Dict[str, Any], allow_join: bool = True, auto_prefix: Optional[str] = None,
                  invite_users: Optional[List[str]] = None):
         self.board = board
         self.sync = sync
         self.files = files
         self.api = api
         self.secret = signing_secret.encode()
-        self.mirrors = dict(mirrors)
+        self.raw_mirrors = dict(mirrors)
+        self.mirrors: Dict[str, List[str]] = {}
         self.by_board: Dict[str, str] = {}
         self.allow_join = allow_join
         self.auto_prefix = (auto_prefix or "").strip().lower() or None
@@ -222,19 +232,23 @@ class SlackSync:
         sync.register_provider(KEY, self)
 
     def start(self) -> None:
-        """Resolve `#name` mirrors, auto-create `#<prefix><repo>` channels for existing repo boards, and start delivery."""
+        """Resolve `#name` mirrors (1-to-1 or many-to-1), auto-mirror if enabled, and start outbound delivery."""
         whoami = self.api.call("auth.test")
         self.bot_user = whoami.get("user_id")
         self.bot_id = whoami.get("bot_id")
         self.team_id = whoami.get("team_id")
         self.refresh_channels()
-        resolved = {}
-        for slack_channel, board_channel in self.mirrors.items():
+        resolved: Dict[str, List[str]] = {}
+        by_board: Dict[str, str] = {}
+        for slack_channel, target in self.raw_mirrors.items():
             channel_id = self.channels_cache.get(slack_channel, slack_channel)
-            resolved[channel_id] = board_channel
-            self.board.write(lambda path=board_channel: self.ensure_channel(path))
+            board_channels = list(target) if isinstance(target, list) else [target]
+            resolved[channel_id] = board_channels
+            for bc in board_channels:
+                by_board[bc] = channel_id
+                self.board.write(lambda path=bc: self.ensure_channel(path))
         self.mirrors = resolved
-        self.by_board = {v: k for k, v in resolved.items()}
+        self.by_board = by_board
         if self.auto_prefix:
             rows = self.board.log.db.execute("SELECT path FROM channels WHERE path LIKE 'repo/%' ORDER BY path").fetchall()
             for (path,) in rows:
@@ -293,7 +307,7 @@ class SlackSync:
                     self.api.call("conversations.invite", channel=cid, users=uid)
                 except BoardError:
                     pass
-            self.mirrors[cid] = board_channel
+            self.mirrors.setdefault(cid, []).append(board_channel)
             self.by_board[board_channel] = cid
             print(f"slack auto-mirrored #{name} ({cid}) <-> {board_channel}", flush=True)
             return cid
@@ -524,8 +538,8 @@ class SlackSync:
     def inbound(self, event: dict) -> None:
         kind = event.get("type")
         channel = event.get("channel") or (event.get("item") or {}).get("channel")
-        board_channel = self.mirrors.get(channel)
-        if board_channel is None:
+        board_channels = self.mirrors.get(channel)
+        if not board_channels:
             return
         if kind == "message":
             subtype = event.get("subtype")
@@ -561,7 +575,7 @@ class SlackSync:
                 return
             if subtype not in (None, "thread_broadcast", "file_share") or self.ours(event) or not event.get("user"):
                 return
-            self.import_message(channel, board_channel, event)
+            self.import_message(channel, board_channels, event)
         elif kind in ("reaction_added", "reaction_removed"):
             item = event.get("item") or {}
             if event.get("user") == self.bot_user or item.get("type") != "message":
@@ -574,7 +588,20 @@ class SlackSync:
                                                     "message": str(row[0]), "emoji": event.get("reaction"),
                                                     "remove": kind == "reaction_removed"})
 
-    def import_message(self, channel: str, board_channel: str, event: dict) -> None:
+    def route_shared(self, board_channels: List[str], text: str) -> Tuple[str, str]:
+        """In a shared Slack channel, route a top-level message prefixed with `` `repo` `` to that repo's board channel."""
+        if len(board_channels) == 1:
+            return board_channels[0], text
+        found = REPO_TAG.match(text)
+        if found:
+            wanted = (found.group(1) or found.group(2) or found.group(3) or "").strip().lower()
+            for bc in board_channels:
+                if wanted in (bc.lower(), board_label(bc).lower()):
+                    rest = text[found.end():].strip()
+                    return bc, rest or text
+        return board_channels[0], text
+
+    def import_message(self, channel: str, board_channels: List[str], event: dict) -> None:
         ts, thread_ts = event["ts"], event.get("thread_ts") or event["ts"]
         thread = f"slack:{channel}:{thread_ts}"
         who = self.author(event["user"])
@@ -600,8 +627,10 @@ class SlackSync:
             body.update(re=str(found["root"]), origin={"channel": f"slack:{channel}", "thread": thread, "subthread": None,
                                                         "message": ts, "context": None})
         else:
-            body.update(channel=board_channel, origin={"channel": f"slack:{channel}", "thread": thread, "subthread": None,
-                                                       "message": ts, "context": None})
+            chosen, cleaned = self.route_shared(board_channels, text)
+            body["text"] = cleaned
+            body.update(channel=chosen, origin={"channel": f"slack:{channel}", "thread": thread, "subthread": None,
+                                                "message": ts, "context": None})
         self.sync.import_write(self.principal, body)
 
     # ---- outbound: board messages into Slack -----------------------------------------------------
@@ -716,6 +745,10 @@ class SlackSync:
             if author.get("via"):
                 name = f"{name} via {author['via']['name']}"
             text = to_slack(message["text"], actors) or "(a file)"
+            if message["re"] is None and len(self.mirrors.get(channel, [])) > 1:
+                tag = f"`{board_label(message['channel'])}`"
+                if not text.startswith(tag):
+                    text = f"{tag} {text}"
             try:
                 sent = self.api.call("chat.postMessage", channel=channel, text=text, thread_ts=thread_ts,
                                      username=name[:80], icon_url=self.icon_for(message, author), unfurl_links=False)

@@ -59,14 +59,27 @@ KNOWN = {
     "codex": ("#000000", "path", OPENAI_PATH),
     "grok": ("#000000", "path", X_PATH),
     "pi": ("#1f1f1f", "glyph", "π"),
+    "t3": ("#17153b", "glyph", "T3"),
+    "cursor": ("#111111", "glyph", "▸"),
+}
+ALIASES = {
+    "claude-code": "claude", "claudecode": "claude", "anthropic": "claude",
+    "openai": "codex", "chatgpt": "codex",
+    "t3-code": "t3", "t3code": "t3", "t3-nightly": "t3",
+    "pi-agent": "pi", "pi-coding-agent": "pi",
 }
 
 
 def known_agent(profile: Optional[str]) -> Optional[str]:
-    """Map `pi`, `claude`, `codex`, `grok` (or `claude-1`) to its built-in avatar key."""
+    """Map `pi`, `claude`, `claude-code`, `codex`, `t3`, `t3-code`, `cursor`, `grok` (or `<name>-1`) to its avatar key."""
     if not profile:
         return None
-    low = profile.lower()
+    low = profile.lower().strip()
+    if low in ALIASES:
+        return ALIASES[low]
+    for prefix, target in ALIASES.items():
+        if low.startswith(prefix + "-") or low.startswith(prefix + "_"):
+            return target
     for key in KNOWN:
         if low == key or low.startswith(key + "-") or low.startswith(key + "_"):
             return key
