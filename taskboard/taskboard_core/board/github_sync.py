@@ -342,6 +342,9 @@ class GitHubSync:
             origin = {"channel": f"{KEY}:{repo.lower()}:{'issues' if is_issue else 'pulls'}",
                       "thread": ext_thread, "subthread": None, "message": ext_id, "context": None}
             if action == "created":
+                if self.board.log.db.execute("SELECT 1 FROM sync_external_messages WHERE thread=? AND ext=?",
+                                             (ext_thread, ext_id)).fetchone():
+                    return
                 root = self.ensure_root(repo, number, is_issue, channel, pr if is_review else (None if not is_issue else issue))
                 re_target = str(root["id"])
                 if is_review and comment.get("in_reply_to_id"):

@@ -130,6 +130,7 @@ class LinearSync:
         self.team_ids: Dict[str, str] = {}
         self.issue_urls: Dict[str, str] = {}
         self.bot_user_id: Optional[str] = None
+        self.personal_token = bool(api.static_token and api.static_token.startswith("lin_api_"))
         self.principal = Caller("herdctrl:sync:linear", "deployment", "linear", "Linear sync", FULL)
         board.log.db.executescript(SCHEMA)
         sync.register_provider(KEY, self)
@@ -319,7 +320,9 @@ class LinearSync:
             if payload.get("url") or data.get("url"):
                 self.issue_urls[data["id"]] = payload.get("url") or data["url"]
             if action == "create":
-                if self.bot_user_id and data.get("creatorId") == self.bot_user_id:
+                if not self.personal_token and self.bot_user_id and data.get("creatorId") == self.bot_user_id:
+                    return
+                if self.root_for(ext_thread) is not None:
                     return
                 self.ensure_issue_root(team_key, data["id"], channel, data, payload.get("url"), actor)
             elif action == "update":
@@ -351,7 +354,7 @@ class LinearSync:
                     })
         elif kind == "Comment":
             user = data.get("user") or actor
-            if self.bot_user_id and (user or {}).get("id") == self.bot_user_id:
+            if not self.personal_token and self.bot_user_id and (user or {}).get("id") == self.bot_user_id:
                 return
             issue = data.get("issue") or {}
             issue_id = data.get("issueId") or issue.get("id")
@@ -364,6 +367,9 @@ class LinearSync:
             cid = str(data["id"])
             origin = {"channel": f"{KEY}:{team_key}", "thread": ext_thread, "subthread": None, "message": cid, "context": None}
             if action == "create":
+                if self.board.log.db.execute("SELECT 1 FROM sync_external_messages WHERE thread=? AND ext=?",
+                                             (ext_thread, cid)).fetchone():
+                    return
                 root = self.ensure_issue_root(team_key, issue_id, channel)
                 re_target = str(root["id"])
                 if data.get("parentId"):
