@@ -82,9 +82,25 @@ def run_hosted(args) -> None:
     slack = None
     if env.get("SLACK_BOT_TOKEN") and env.get("SLACK_SIGNING_SECRET") and env.get("HERDCTRL_SLACK_MIRRORS"):
         slack = {"token": env["SLACK_BOT_TOKEN"], "secret": env["SLACK_SIGNING_SECRET"],
-                 "mirrors": json.loads(env["HERDCTRL_SLACK_MIRRORS"])}
+                 "mirrors": json.loads(env["HERDCTRL_SLACK_MIRRORS"]),
+                 "join": env.get("HERDCTRL_SLACK_JOIN", "1") != "0"}
+    github_sync = None
+    if env.get("GITHUB_WEBHOOK_SECRET") and env.get("HERDCTRL_GITHUB_MIRRORS") and (
+            env.get("GITHUB_SYNC_TOKEN") or (env.get("GITHUB_APP_ID") and env.get("GITHUB_PRIVATE_KEY") and env.get("GITHUB_INSTALLATION_ID"))):
+        github_sync = {"token": env.get("GITHUB_SYNC_TOKEN"), "app_id": env.get("GITHUB_APP_ID"),
+                       "private_key": env.get("GITHUB_PRIVATE_KEY"),
+                       "installation_id": int(env["GITHUB_INSTALLATION_ID"]) if env.get("GITHUB_INSTALLATION_ID") else None,
+                       "secret": env["GITHUB_WEBHOOK_SECRET"], "repos": json.loads(env["HERDCTRL_GITHUB_MIRRORS"]),
+                       "bot_user_id": int(env["GITHUB_BOT_USER_ID"]) if env.get("GITHUB_BOT_USER_ID") else None}
+    linear_sync = None
+    if env.get("LINEAR_WEBHOOK_SECRET") and env.get("HERDCTRL_LINEAR_MIRRORS") and (
+            env.get("LINEAR_API_KEY") or (env.get("LINEAR_CLIENT_ID") and env.get("LINEAR_CLIENT_SECRET"))):
+        linear_sync = {"token": env.get("LINEAR_API_KEY"), "client_id": env.get("LINEAR_CLIENT_ID"),
+                       "client_secret": env.get("LINEAR_CLIENT_SECRET"), "secret": env["LINEAR_WEBHOOK_SECRET"],
+                       "teams": json.loads(env["HERDCTRL_LINEAR_MIRRORS"])}
     print(f"serving herdctrl at {env['TASKBOARD_ORIGIN']}, its log in {args.dir}", flush=True)
-    serve_hosted(args.dir, args.host, args.port, env["TASKBOARD_ORIGIN"].rstrip("/"), github, owners, slack)
+    serve_hosted(args.dir, args.host, args.port, env["TASKBOARD_ORIGIN"].rstrip("/"), github, owners,
+                 slack=slack, github_sync=github_sync, linear_sync=linear_sync)
 
 
 def post(url: str, body: dict) -> tuple:
