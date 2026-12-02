@@ -462,15 +462,18 @@ def serve_hosted(directory: Path, host: str, port: int, origin: str, github, own
     """Serve herdctrl: default and named boards, GitHub sign-in, roles, apps, OIDC, and configured syncs."""
     workspace = Workspace(directory, origin, owners)
     log = Log(directory / "board.sqlite3")
+    board = Board(log, origin + "/api/board")
+    members = Members(board, github, owners, workspace=workspace)
     if owner_token and owners:
         handle = owners[0].strip()
+        row = log.db.execute("SELECT principal, avatar FROM members WHERE lower(login)=?", (handle.lower(),)).fetchone()
+        principal = row["principal"] if row else f"local:user:{handle}"
+        avatar = row["avatar"] if row else None
         with log.lock:
             log.db.execute(
                 "INSERT OR REPLACE INTO tokens VALUES (?,?,?,?,?,?,?,?)",
-                (digest(owner_token), f"local:user:{handle}", "person", handle, handle, None, json.dumps("all"), None),
+                (digest(owner_token), principal, "person", handle, handle, avatar, json.dumps("all"), None),
             )
-    board = Board(log, origin + "/api/board")
-    members = Members(board, github, owners, workspace=workspace)
     api = HostedApi(board, members, origin, workspace=workspace, name="General")
     site = MultiBoardSite(directory, origin, api, workspace, members)
     if slack:
