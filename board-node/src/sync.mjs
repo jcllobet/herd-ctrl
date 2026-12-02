@@ -7,10 +7,57 @@ import { slack } from '@vercel/board/sync-slack'
 import { knownAgent } from './avatars.mjs'
 
 const REPO_TAG = /^\s*(?:`([^`\n]+)`|\[([^\]\n]+)\]|([a-z0-9][a-z0-9._/-]*):)\s*/i
+const SESSION_ICONS = ['⚒️', '🚧', '👀', '✅', '💤', '❌']
+const THUMB_TAG = /\s*\[thumb:(https:\/\/[^\]]+)\]\s*/
 
 function shortRepoLabel(boardChannel) {
   const parts = String(boardChannel || '').split('/')
   return parts.at(-1) || boardChannel
+}
+
+/**
+ * Upgrade a 3-line living session root (`<icon> ...`, `→ ...` / `⚖️ ...`, `_meta_`, optional `[thumb:https://...]`)
+ * into clean Slack Block Kit (section + optional right-hand thumbnail + context bar + "View prompt" modal button).
+ * Returns `null` for ordinary messages/replies so normal Slack threads stay plain text.
+ */
+function buildSessionBlocks(text, boardMessageId) {
+  if (typeof text !== 'string' || !text.includes('\n')) return null
+  let thumb = null
+  const clean = text.replace(THUMB_TAG, (_, url) => {
+    thumb = url
+    return ''
+  }).trim()
+  const lines = clean.split('\n').map((l) => l.trim()).filter(Boolean)
+  if (lines.length < 2) return null
+  const first = lines[0]
+  if (!SESSION_ICONS.some((ic) => first.startsWith(ic) || first.includes(`\` ${ic}`) || first.includes(`\`  ${ic}`))) return null
+  const last = lines.at(-1)
+  const hasMeta = lines.length >= 3 && last.startsWith('_') && last.endsWith('_')
+  const meta = hasMeta ? last.slice(1, -1) : null
+  const bodyLines = hasMeta ? lines.slice(0, -1) : lines
+  const section = {
+    type: 'section',
+    text: { type: 'mrkdwn', text: bodyLines.join('\n') },
+  }
+  if (thumb) {
+    section.accessory = { type: 'image', image_url: thumb, alt_text: 'Session preview' }
+  }
+  const blocks = [section]
+  if (meta) {
+    blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: meta }] })
+  }
+  if (boardMessageId) {
+    blocks.push({
+      type: 'actions',
+      elements: [{
+        type: 'button',
+        text: { type: 'plain_text', text: 'View prompt', emoji: true },
+        action_id: 'herdctrl_view_prompt',
+        value: String(boardMessageId),
+      }],
+    })
+  }
+  return { blocks, fallback: bodyLines.join(' — ') }
 }
 
 /**
@@ -28,22 +75,40 @@ export function buildSyncConfig(env, boardOrigin) {
       botToken: env.SLACK_BOT_TOKEN,
       signingSecret: env.SLACK_SIGNING_SECRET,
     })
+    const boardIdByKey = new Map()
+    const enhancePayload = (args, isRoot) => {
+      if (!args) return args
+      const text = typeof args.text === 'string' ? args.text : typeof args.markdown_text === 'string' ? args.markdown_text : null
+      if (isRoot && text) {
+        const key = `${args.channel}:${text.slice(0, 60)}`
+        const boardMsgId = boardIdByKey.get(key) || boardIdByKey.get(`last:${args.channel}`) || null
+        const card = buildSessionBlocks(text, boardMsgId)
+        if (card) {
+          const next = { ...args, text: card.fallback, blocks: card.blocks }
+          delete next.markdown_text
+          return next
+        }
+      }
+      return args
+    }
     if (slackAdapter.client?.chat?.postMessage) {
       const herdctrlIcon = `${boardOrigin}/api/board/avatars/herdctrl.png?v=2`
       const origPost = slackAdapter.client.chat.postMessage.bind(slackAdapter.client.chat)
-      slackAdapter.client.chat.postMessage = (args) => {
+      slackAdapter.client.chat.postMessage = (rawArgs) => {
+        const args = enhancePayload(rawArgs, !rawArgs?.thread_ts)
         if (!args || args.icon_url || args.icon_emoji) return origPost(args)
-        // 1. App/board/GitHub messages (no username): pass username + icon_url together so Slack honors icon_url
         if (!args.username || args.username === 'herdctrl-board') {
           return origPost({ ...args, username: 'herdctrl-board', icon_url: herdctrlIcon })
         }
-        // 2. Human users posting as themselves (single GitHub handle): use their GitHub avatar
         if (/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(args.username)) {
           return origPost({ ...args, icon_url: `https://github.com/${args.username}.png?size=128` })
         }
-        // 3. Any other custom label without an avatar: fall back to herdctrl sheep+cursor icon
         return origPost({ ...args, icon_url: herdctrlIcon })
       }
+    }
+    if (slackAdapter.client?.chat?.update) {
+      const origUpdate = slackAdapter.client.chat.update.bind(slackAdapter.client.chat)
+      slackAdapter.client.chat.update = (rawArgs) => origUpdate(enhancePayload(rawArgs, true))
     }
 
     // Map Slack channel name/ID -> list of board channels, and board channel -> Slack channel name/ID
@@ -104,10 +169,25 @@ export function buildSyncConfig(env, boardOrigin) {
       }
       const slackDest = byBoard.get(msg.channel)
       const shared = Boolean(slackDest && (bySlackName.get(slackDest)?.length ?? 0) > 1)
+      const cid = (slackDest && [...idToBoards.entries()].find(([, list]) => list.includes(msg.channel))?.[0]) || slackDest
+      if (cid && msg.re === null) boardIdByKey.set(`last:${cid}`, msg.id)
       if (shared) {
         const tag = `\`${shortRepoLabel(msg.channel)}\``
         await ctx.deliver({
-          render: ({ message }) => (message.re === null && !message.text.startsWith(tag) ? `${tag} ${message.text}` : message.text),
+          render: ({ message }) => {
+            if (message.re !== null) return message.text
+            // Put status icon before the repo tag when the root starts with a status emoji (`✅ `mcp` ...`)
+            const iconMatch = /^(⚒️|🚧|👀|✅|💤|❌)\s+/.exec(message.text)
+            let rendered
+            if (iconMatch) {
+              const rest = message.text.slice(iconMatch[0].length)
+              rendered = rest.startsWith(tag) ? message.text : `${iconMatch[1]} ${tag} ${rest}`
+            } else {
+              rendered = message.text.startsWith(tag) ? message.text : `${tag} ${message.text}`
+            }
+            if (cid) boardIdByKey.set(`${cid}:${rendered.slice(0, 60)}`, message.id)
+            return rendered
+          },
         })
       } else {
         await ctx.deliver()

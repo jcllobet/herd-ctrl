@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
@@ -256,6 +256,52 @@ export function createHerdctrlApp({ dir, origin, github = null, owners = [], own
           const custom = customAvatarResponse(av[1])
           if (custom) return custom
         }
+      }
+
+      // 4b. Slack Interactivity ("View prompt" modal button on living session cards)
+      if (request.method === 'POST' && pathname === '/api/board/webhooks/slack/interact') {
+        if (!env.SLACK_SIGNING_SECRET || !env.SLACK_BOT_TOKEN) return json(404, { error: { code: 'not_found', message: 'slack not configured' } })
+        const raw = await request.text()
+        const stamp = request.headers.get('x-slack-request-timestamp') || ''
+        const sig = request.headers.get('x-slack-signature') || ''
+        if (!/^\d+$/.test(stamp) || Math.abs(Date.now() / 1000 - Number(stamp)) > 300) {
+          return json(401, { error: { code: 'unauthorized', message: 'stale Slack request' } })
+        }
+        const expected = 'v0=' + createHmac('sha256', env.SLACK_SIGNING_SECRET).update(`v0:${stamp}:${raw}`).digest('hex')
+        if (!sig || sig.length !== expected.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(sig))) {
+          return json(401, { error: { code: 'unauthorized', message: 'bad Slack signature' } })
+        }
+        const form = new URLSearchParams(raw)
+        const payload = JSON.parse(form.get('payload') || '{}')
+        const action = (payload.actions || [])[0]
+        if (payload.type === 'block_actions' && action?.action_id === 'herdctrl_view_prompt' && payload.trigger_id) {
+          const msgId = action.value
+          const thread = await defaultEntry.instance.thread(msgId).catch(() => null)
+          const root = thread?.message
+          const replies = thread?.replies || []
+          const quotedReply = replies.find((r) => (r.text || '').trim().startsWith('>'))
+          const promptText = quotedReply ? quotedReply.text : (root?.text || 'Prompt not found.')
+          const metaLine = (root?.text || '').split('\n').find((l) => l.trim().startsWith('_') && l.trim().endsWith('_')) || ''
+          const modal = {
+            type: 'modal',
+            title: { type: 'plain_text', text: 'Session Prompt' },
+            close: { type: 'plain_text', text: 'Close' },
+            blocks: [
+              {
+                type: 'context',
+                elements: [{ type: 'mrkdwn', text: `*Channel:* \`${root?.channel || 'unknown'}\`  ·  *Thread:* #${msgId}${metaLine ? `  ·  ${metaLine}` : ''}` }],
+              },
+              { type: 'divider' },
+              { type: 'section', text: { type: 'mrkdwn', text: promptText.slice(0, 2900) } },
+            ],
+          }
+          await fetch('https://slack.com/api/views.open', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'Content-Type': 'application/json; charset=utf-8' },
+            body: JSON.stringify({ trigger_id: payload.trigger_id, view: modal }),
+          }).catch((err) => console.warn('views.open failed:', err.message))
+        }
+        return new Response('', { status: 200 })
       }
 
       // 5. Default board (/api/board/*) and named boards (/api/boards/:slug/*)
