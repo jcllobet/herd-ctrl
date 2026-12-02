@@ -1,18 +1,22 @@
 services:
   - type: web
     name: pastor-taskboard
-    runtime: python
+    runtime: node
     region: frankfurt
     plan: 0.5c-512mb
     numInstances: 1
-    rootDir: taskboard
-    buildCommand: pip install -e ".[hosted]"
-    startCommand: python -m taskboard_core.board serve-hosted --dir /var/data/herdctrl --port "$PORT"
+    rootDir: board-node
+    buildCommand: npm ci --ignore-scripts
+    startCommand: npm start
     disk:
       name: taskboard-data
       mountPath: /var/data
       sizeGB: 1
     envVars:
+      - key: NODE_VERSION
+        value: "22.21.1"
+      - key: HERDCTRL_DIR
+        value: /var/data/herdctrl-node
       - key: TASKBOARD_JWT_SECRET
         generateValue: true
       - key: TASKBOARD_ORIGIN
@@ -25,5 +29,3 @@ services:
         sync: false
       - key: TASKBOARD_OWNERS
         value: jcllobet
-      - key: TASKBOARD_IMPORT_FROM
-        value: /var/data/board.sqlite3
