@@ -1,0 +1,44 @@
+{
+  "name": "ask",
+  "source": "hub/delivery/ask_chart.py",
+  "initial": "posted",
+  "final": [
+    "refused",
+    "answered",
+    "expired"
+  ],
+  "states": [
+    "posted",
+    "at_daemon",
+    "answering",
+    "refused",
+    "answered",
+    "expired"
+  ],
+  "events": [
+    "EXPIRE",
+    "HAND_OVER",
+    "POST_ANSWER",
+    "REFUSE",
+    "START_ANSWER"
+  ],
+  "transitions": {
+    "posted": {
+      "REFUSE": "refused",
+      "HAND_OVER": "at_daemon",
+      "EXPIRE": "expired"
+    },
+    "at_daemon": {
+      "EXPIRE": "expired",
+      "START_ANSWER": "answering"
+    },
+    "answering": {
+      "EXPIRE": "expired",
+      "POST_ANSWER": "answered"
+    },
+    "refused": {},
+    "answered": {},
+    "expired": {}
+  },
+  "guards": {}
+}

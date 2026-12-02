@@ -1,0 +1,53 @@
+{
+  "valid": [
+    {
+      "repo": "github.com/acme/payments",
+      "kind": "task",
+      "title": "Retry refunds on 503"
+    },
+    {
+      "repo": "github.com/acme/payments",
+      "kind": "thread",
+      "title": "Should refunds retry?",
+      "text": "The client sees 503s from the bank twice a day.",
+      "id": "jan-1"
+    },
+    {
+      "repo": "github.com/acme/payments",
+      "kind": "thread",
+      "title": "Should refunds retry?",
+      "with": [
+        "jan/claude-code#9a1",
+        "jesus"
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.kind",
+      "value": {
+        "repo": "github.com/acme/payments",
+        "kind": "bug",
+        "title": "x"
+      }
+    },
+    {
+      "path": "$.title",
+      "value": {
+        "repo": "github.com/acme/payments",
+        "kind": "task"
+      }
+    },
+    {
+      "path": "$.with[0]",
+      "value": {
+        "repo": "github.com/acme/payments",
+        "kind": "thread",
+        "title": "x",
+        "with": [
+          ""
+        ]
+      }
+    }
+  ]
+}

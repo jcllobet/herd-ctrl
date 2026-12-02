@@ -1,0 +1,16 @@
+{
+  "valid": [
+    {},
+    {
+      "by": "jesus"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.yes",
+      "value": {
+        "yes": true
+      }
+    }
+  ]
+}

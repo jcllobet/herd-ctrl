@@ -1,0 +1,98 @@
+{
+  "name": "task",
+  "source": "hub/board/chart.py, Board events removed, CANCEL by a reader added",
+  "initial": "ready",
+  "final": [
+    "completed",
+    "canceled"
+  ],
+  "states": [
+    "suggested",
+    "declined",
+    "ready",
+    "working",
+    "checkin",
+    "blocked",
+    "paused",
+    "offered",
+    "completed",
+    "canceled"
+  ],
+  "events": [
+    "ACCEPT",
+    "ACCESS_LOST",
+    "ANSWERED",
+    "ASK_HUMAN",
+    "CANCEL",
+    "CHECKIN",
+    "CLAIM",
+    "CLAIM_HANDOFF",
+    "COMPLETE",
+    "DECLINE",
+    "LEASE_LAPSED",
+    "MEMBER_REMOVED",
+    "OFFER",
+    "OFFER_EXPIRED",
+    "PARK_DEADLINE",
+    "PAUSE",
+    "RESUBMIT",
+    "RESUME",
+    "SLICE_END",
+    "VETO",
+    "WITHDRAW"
+  ],
+  "transitions": {
+    "suggested": {
+      "ACCEPT": "ready",
+      "DECLINE": "declined",
+      "WITHDRAW": "canceled"
+    },
+    "declined": {
+      "RESUBMIT": "suggested",
+      "WITHDRAW": "canceled"
+    },
+    "ready": {
+      "CLAIM": "working",
+      "CANCEL": "canceled"
+    },
+    "working": {
+      "SLICE_END": "checkin",
+      "CHECKIN": "working",
+      "COMPLETE": "completed",
+      "ASK_HUMAN": "blocked",
+      "PAUSE": "paused",
+      "LEASE_LAPSED": "paused",
+      "MEMBER_REMOVED": "paused",
+      "ACCESS_LOST": "paused",
+      "CANCEL": "canceled"
+    },
+    "checkin": {
+      "CHECKIN": "working",
+      "COMPLETE": "completed",
+      "ASK_HUMAN": "blocked",
+      "PAUSE": "paused",
+      "LEASE_LAPSED": "paused",
+      "MEMBER_REMOVED": "paused",
+      "ACCESS_LOST": "paused",
+      "CANCEL": "canceled"
+    },
+    "blocked": {
+      "ANSWERED": "ready"
+    },
+    "paused": {
+      "RESUME": "working",
+      "OFFER": "offered",
+      "PARK_DEADLINE": "ready",
+      "CANCEL": "canceled"
+    },
+    "offered": {
+      "CLAIM_HANDOFF": "working",
+      "RESUME": "working",
+      "VETO": "paused",
+      "OFFER_EXPIRED": "paused"
+    },
+    "completed": {},
+    "canceled": {}
+  },
+  "guards": {}
+}

@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool.pastor_decide@1",
+  "type": "object",
+  "properties": {
+    "thread": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "act": {
+      "type": "string",
+      "enum": [
+        "say",
+        "ask",
+        "answer",
+        "share_context",
+        "propose",
+        "counter",
+        "accept",
+        "escalate",
+        "withdraw",
+        "argue",
+        "concede",
+        "suggest",
+        "adopt",
+        "reject",
+        "decide",
+        "change_mode",
+        "claim",
+        "renew",
+        "release",
+        "block",
+        "step_done",
+        "amend",
+        "system"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 4000
+    },
+    "proposal": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Act in a decision: propose, accept, argue, concede, suggest, decide, and so on.",
+  "required": [
+    "thread",
+    "act",
+    "text"
+  ]
+}

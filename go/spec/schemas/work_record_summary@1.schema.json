@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "work_record_summary@1",
+  "title": "pastor.work_record_summary@1",
+  "description": "The summary of a work record that record.posted carries: who wrote it, which task, counts, the first 20 files and the first 500 characters of the note. The full work_record@1 is in GET /v1/tasks/{id}/records, and attachment is its file name.",
+  "type": "object",
+  "properties": {
+    "task": {"type": "string", "minLength": 1, "maxLength": 200},
+    "repo": {"type": "string", "minLength": 1, "maxLength": 200},
+    "seq": {"type": "integer", "minimum": 1},
+    "kind": {"type": "string", "enum": ["checkin", "paused", "handoff", "completed", "late_work"]},
+    "agent": {"type": "string", "minLength": 1, "maxLength": 200},
+    "at_ms": {"type": "integer", "minimum": 0},
+    "reason": {"type": ["string", "null"], "enum": ["usage_limit", "rate_limit", "session_closed", "lease_lapsed", "stopped", "stalled", "member_removed", "access_lost", "usage_low", "handed_back", null]},
+    "base": {"type": ["string", "null"], "maxLength": 64},
+    "snapshot": {
+      "type": ["object", "null"],
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "maxLength": 200},
+        "commit": {"type": "string", "minLength": 1, "maxLength": 64},
+        "taken_at_ms": {"type": "integer", "minimum": 0}
+      },
+      "required": ["ref", "commit", "taken_at_ms"],
+      "additionalProperties": false
+    },
+    "files_total": {"type": "integer", "minimum": 0},
+    "added": {"type": "integer", "minimum": 0},
+    "removed": {"type": "integer", "minimum": 0},
+    "files": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 1000},
+          "change": {"type": "string", "enum": ["added", "modified", "deleted", "renamed"]},
+          "added": {"type": "integer", "minimum": 0},
+          "removed": {"type": "integer", "minimum": 0}
+        },
+        "required": ["path", "change", "added", "removed"],
+        "additionalProperties": false
+      }
+    },
+    "withheld_total": {"type": "integer", "minimum": 0},
+    "note": {"type": "string", "maxLength": 500},
+    "note_cut": {"type": "boolean"},
+    "diff_bytes": {"type": "integer", "minimum": 0},
+    "diff_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+    "diff_truncated": {"type": "boolean"},
+    "attachment": {"type": "string", "minLength": 1, "maxLength": 200}
+  },
+  "required": ["task", "repo", "seq", "kind", "agent", "at_ms", "reason", "base", "snapshot", "files_total", "added", "removed", "files", "withheld_total", "note", "note_cut", "diff_bytes", "diff_sha256", "diff_truncated", "attachment"],
+  "additionalProperties": false
+}

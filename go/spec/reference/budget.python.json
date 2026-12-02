@@ -1,0 +1,30 @@
+{
+ "deliver-into-session": {
+  "p95_ms": 0.47
+ },
+ "frontend-stream": {
+  "p95_ms": 13.05,
+  "runs": 5,
+  "subscribers": 10
+ },
+ "guard-edit": {
+  "p95_ms": 11.12
+ },
+ "hook-scripts": {
+  "http_empty_p95_ms": 0.6,
+  "pre_sh_p95_ms": 11.7,
+  "claude_pre_sh_p95_ms": 11.62,
+  "claude_post_sh_p95_ms": 11.71,
+  "claude_post_sh_deliver_p95_ms": 11.51,
+  "hung_give_up_max_ms": 1022.32,
+  "runs": 30
+ },
+ "negotiate.p95_ms": 6.87,
+ "send-message": {
+  "hub_p95_ms": 11.5,
+  "p95_in_thread_ms": 11.96,
+  "p95_ms": 11.94,
+  "runs": 5,
+  "sends_per_run": 200
+ }
+}

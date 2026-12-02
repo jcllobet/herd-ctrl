@@ -1,0 +1,38 @@
+{
+  "name": "intent",
+  "source": "hub/intents/chart.py, BACK_ON_BOARD renamed PARK_DEADLINE, ON_MAIN added to parked",
+  "initial": "held",
+  "final": [
+    "released",
+    "freed"
+  ],
+  "states": [
+    "held",
+    "parked",
+    "released",
+    "freed"
+  ],
+  "events": [
+    "CONTROLLER_STOPPED",
+    "NEXT_CONTROLLER",
+    "ON_MAIN",
+    "PARK_DEADLINE",
+    "TASK_ENDED"
+  ],
+  "transitions": {
+    "held": {
+      "ON_MAIN": "released",
+      "CONTROLLER_STOPPED": "parked",
+      "TASK_ENDED": "freed"
+    },
+    "parked": {
+      "ON_MAIN": "released",
+      "TASK_ENDED": "freed",
+      "NEXT_CONTROLLER": "held",
+      "PARK_DEADLINE": "freed"
+    },
+    "released": {},
+    "freed": {}
+  },
+  "guards": {}
+}

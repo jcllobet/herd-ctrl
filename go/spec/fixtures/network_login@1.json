@@ -1,0 +1,19 @@
+{
+  "valid": [
+    {
+      "login": "jan"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.login",
+      "value": {
+        "login": ""
+      }
+    },
+    {
+      "path": "$.login",
+      "value": {}
+    }
+  ]
+}

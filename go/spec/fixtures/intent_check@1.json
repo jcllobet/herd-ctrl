@@ -1,0 +1,44 @@
+{
+  "valid": [
+    {
+      "edits": [
+        {
+          "file": "README.md",
+          "regions": [
+            "*"
+          ]
+        }
+      ]
+    },
+    {
+      "edits": [
+        {
+          "file": "src/a.py",
+          "regions": [
+            "<module>",
+            "Cart.total"
+          ]
+        }
+      ],
+      "tasks": [
+        {
+          "task": "t_01JDA0",
+          "claim": "tc_01JDA0"
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.edits[0].regions",
+      "value": {
+        "edits": [
+          {
+            "file": "src/a.py",
+            "regions": []
+          }
+        ]
+      }
+    }
+  ]
+}

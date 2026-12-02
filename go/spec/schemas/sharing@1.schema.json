@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sharing@1",
+  "type": "object",
+  "properties": {
+    "take": {
+      "type": "string",
+      "enum": [
+        "on",
+        "off"
+      ]
+    },
+    "give": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "window",
+        "ask",
+        "never"
+      ]
+    },
+    "window_s": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "repos": {
+      "type": [
+        "array",
+        "string"
+      ],
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "maxItems": 200
+    },
+    "at_once": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "daily": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reserve": {
+      "type": "number",
+      "minimum": 0
+    },
+    "quiet_hours": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 5
+        },
+        "to": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 5
+        },
+        "tz": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "tz"
+      ]
+    },
+    "sessions": {
+      "type": "string",
+      "enum": [
+        "on",
+        "off"
+      ]
+    },
+    "by": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    }
+  },
+  "additionalProperties": false,
+  "required": []
+}

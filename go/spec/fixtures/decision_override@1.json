@@ -1,0 +1,25 @@
+{
+  "valid": [
+    {
+      "choice": "keep sync API",
+      "reason": "simpler for callers"
+    },
+    {
+      "choice": "option A",
+      "by": "jesus"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.choice",
+      "value": {}
+    },
+    {
+      "path": "$.reason",
+      "value": {
+        "choice": "option A",
+        "reason": 7
+      }
+    }
+  ]
+}

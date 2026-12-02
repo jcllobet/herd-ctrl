@@ -1,0 +1,15 @@
+{
+  "valid": [
+    {
+      "text": "The backoff doubles from 0.5 s to 10 s, in hub.py."
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.text",
+      "value": {
+        "text": ""
+      }
+    }
+  ]
+}

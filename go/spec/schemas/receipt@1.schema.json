@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "receipt@1",
+  "type": "object",
+  "properties": {
+    "message": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "recipient": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "sent",
+        "delivered",
+        "read",
+        "acked",
+        "expired",
+        "unanswered",
+        "dropped"
+      ]
+    },
+    "attempts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "updated_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "via": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "tool_boundary_hook",
+        "rewake_waiter",
+        "linger_hook",
+        "steer",
+        "webhook",
+        "poll",
+        "frontend",
+        "resume",
+        null
+      ]
+    },
+    "waiting_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "offline",
+        "busy",
+        "no_session",
+        "limited",
+        null
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "message",
+    "recipient",
+    "state",
+    "attempts",
+    "updated_ms"
+  ]
+}

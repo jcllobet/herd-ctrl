@@ -1,0 +1,48 @@
+{
+  "name": "receipt",
+  "source": "hub/delivery/receipts.py",
+  "initial": "sent",
+  "final": [
+    "acked",
+    "expired",
+    "unanswered",
+    "dropped"
+  ],
+  "states": [
+    "sent",
+    "delivered",
+    "read",
+    "acked",
+    "expired",
+    "unanswered",
+    "dropped"
+  ],
+  "events": [
+    "ANSWER",
+    "DELIVER",
+    "DROP",
+    "READ",
+    "REPLY_DEADLINE_AFTER_NUDGE",
+    "TTL_PASSES"
+  ],
+  "transitions": {
+    "sent": {
+      "DELIVER": "delivered",
+      "TTL_PASSES": "expired",
+      "DROP": "dropped"
+    },
+    "delivered": {
+      "READ": "read",
+      "REPLY_DEADLINE_AFTER_NUDGE": "unanswered"
+    },
+    "read": {
+      "REPLY_DEADLINE_AFTER_NUDGE": "unanswered",
+      "ANSWER": "acked"
+    },
+    "acked": {},
+    "expired": {},
+    "unanswered": {},
+    "dropped": {}
+  },
+  "guards": {}
+}

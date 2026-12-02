@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {
+      "app": "discuss",
+      "topic": "refunds API",
+      "with": [
+        "jan"
+      ],
+      "mode": "debate"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.with",
+      "value": {
+        "app": "chat",
+        "topic": "x",
+        "with": []
+      }
+    }
+  ]
+}

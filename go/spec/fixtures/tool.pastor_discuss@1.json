@@ -1,0 +1,16 @@
+{
+  "valid": [
+    {
+      "with": "jan",
+      "topic": "refunds API shape"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.topic",
+      "value": {
+        "with": "jan"
+      }
+    }
+  ]
+}

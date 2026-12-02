@@ -1,0 +1,35 @@
+{
+  "name": "suggestion",
+  "source": "hub/board/chart.py",
+  "initial": "suggested",
+  "final": [
+    "accepted",
+    "withdrawn"
+  ],
+  "states": [
+    "suggested",
+    "declined",
+    "accepted",
+    "withdrawn"
+  ],
+  "events": [
+    "ACCEPT",
+    "DECLINE",
+    "RESUBMIT",
+    "WITHDRAW"
+  ],
+  "transitions": {
+    "suggested": {
+      "ACCEPT": "accepted",
+      "DECLINE": "declined",
+      "WITHDRAW": "withdrawn"
+    },
+    "declined": {
+      "RESUBMIT": "suggested",
+      "WITHDRAW": "withdrawn"
+    },
+    "accepted": {},
+    "withdrawn": {}
+  },
+  "guards": {}
+}
