@@ -29,3 +29,31 @@ services:
         sync: false
       - key: TASKBOARD_OWNERS
         value: jcllobet
+
+  # Pastor's hub (go/), mirrored onto the Board above. Owners are GitHub logins, so a member signed in to
+  # herdctrl.com acts on the Board as their hub self. Owner and frontend tokens are written once to
+  # /var/data/tokens.json; read them from the service's shell and hand each owner theirs.
+  - type: web
+    name: pastor-hub
+    runtime: go
+    region: frankfurt
+    plan: starter
+    numInstances: 1
+    rootDir: go
+    buildCommand: go build -trimpath -o bin/pastor ./cmd/pastor
+    startCommand: ./bin/pastor serve --bootstrap-owner-tokens /var/data/tokens.json
+    disk:
+      name: pastor-hub-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: PASTOR_DB
+        value: /var/data/hub.db
+      - key: PASTOR_BIND
+        value: 0.0.0.0
+      - key: PASTOR_OWNERS
+        value: jcllobet,jesusmanuelrg
+      - key: PASTOR_BOARD_URL
+        value: https://herdctrl.com/api/board
+      - key: PASTOR_BOARD_TOKEN
+        sync: false
