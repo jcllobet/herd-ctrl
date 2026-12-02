@@ -276,12 +276,17 @@ export function createHerdctrlApp({ dir, origin, github = null, owners = [], own
         const action = (payload.actions || [])[0]
         if (payload.type === 'block_actions' && action?.action_id === 'herdctrl_view_prompt' && payload.trigger_id) {
           const msgId = action.value
-          const thread = await defaultEntry.instance.thread(msgId).catch(() => null)
+          const adminActor = { id: 'system:slack-modal', name: 'herdctrl-board', kind: 'service', roles: ['admin'] }
+          const thread = await defaultEntry.instance.as(adminActor).thread(msgId).catch((err) => {
+            console.warn('slack interact thread lookup failed:', msgId, err?.message)
+            return null
+          })
           const root = thread?.message
           const replies = thread?.replies || []
           const quotedReply = replies.find((r) => (r.text || '').trim().startsWith('>'))
-          const promptText = quotedReply ? quotedReply.text : (root?.text || 'Prompt not found.')
-          const metaLine = (root?.text || '').split('\n').find((l) => l.trim().startsWith('_') && l.trim().endsWith('_')) || ''
+          const promptText = quotedReply ? quotedReply.text : (root?.text || `Prompt not found for message #${msgId}.`)
+          const statusLine = (root?.text || '').split('\n').find((l) => /^\*{1,2}Status:\*{1,2}/i.test(l.trim())) || ''
+          const statusMrkdwn = statusLine.replace(/\*\*([^*\n]+)\*\*/g, '*$1*')
           const modal = {
             type: 'modal',
             title: { type: 'plain_text', text: 'Session Prompt' },
@@ -289,17 +294,19 @@ export function createHerdctrlApp({ dir, origin, github = null, owners = [], own
             blocks: [
               {
                 type: 'context',
-                elements: [{ type: 'mrkdwn', text: `*Channel:* \`${root?.channel || 'unknown'}\`  ·  *Thread:* #${msgId}${metaLine ? `  ·  ${metaLine}` : ''}` }],
+                elements: [{ type: 'mrkdwn', text: `*Channel:* \`${root?.channel || 'unknown'}\`  ·  *Thread:* #${msgId}${statusMrkdwn ? `  ·  ${statusMrkdwn}` : ''}` }],
               },
               { type: 'divider' },
               { type: 'section', text: { type: 'mrkdwn', text: promptText.slice(0, 2900) } },
             ],
           }
-          await fetch('https://slack.com/api/views.open', {
+          const resp = await fetch('https://slack.com/api/views.open', {
             method: 'POST',
             headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'Content-Type': 'application/json; charset=utf-8' },
             body: JSON.stringify({ trigger_id: payload.trigger_id, view: modal }),
-          }).catch((err) => console.warn('views.open failed:', err.message))
+          })
+          const body = await resp.json().catch(() => ({}))
+          if (!body.ok) console.warn('views.open failed:', body.error, body.response_metadata)
         }
         return new Response('', { status: 200 })
       }

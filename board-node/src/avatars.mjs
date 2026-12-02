@@ -5,10 +5,11 @@ const AVATARS_DIR = resolve(import.meta.dirname, '../../taskboard/board-ui/avata
 const ALIASES = {
   'claude-code': 'claude', claudecode: 'claude', anthropic: 'claude',
   openai: 'codex', chatgpt: 'codex',
+  gemini: 'google',
   't3-code': 't3', t3code: 't3', 't3-nightly': 't3',
   'pi-agent': 'pi', 'pi-coding-agent': 'pi',
 }
-const KNOWN = ['claude', 'codex', 'grok', 'pi', 't3', 'cursor', 'herdctrl']
+const KNOWN = ['claude', 'codex', 'google', 'grok', 'pi', 't3', 'cursor', 'herdctrl']
 
 export function knownAgent(profile) {
   if (!profile) return null

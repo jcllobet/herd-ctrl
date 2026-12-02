@@ -7,7 +7,8 @@ import { slack } from '@vercel/board/sync-slack'
 import { knownAgent } from './avatars.mjs'
 
 const REPO_TAG = /^\s*(?:`([^`\n]+)`|\[([^\]\n]+)\]|([a-z0-9][a-z0-9._/-]*):)\s*/i
-const DIALOGUE_LINE = /^\*{1,2}[^*\n]+\((?:Human|Agent)\):\*{1,2}\s+/
+const DIALOGUE_LINE = /^(?:(?::[a-z0-9_+-]+:|🗣️)\s+|\*{1,2}[^*\n]+\((?:Human|Agent)\):\*{1,2}\s+)/
+const AGENT_LINE = /^(?::[a-z0-9_+-]+:|🤖)\s+/
 
 function shortRepoLabel(boardChannel) {
   const parts = String(boardChannel || '').split('/')
@@ -15,8 +16,8 @@ function shortRepoLabel(boardChannel) {
 }
 
 /**
- * Upgrade a clean 3-line Human/Agent dialogue card (`**Name (Human):** ask`, `**model (Agent):** response`, `_repo · Status_`)
- * into calm, emoji-free Slack Block Kit (section + muted context bar + subtle "View prompt" button).
+ * Upgrade a 3-line Human/Agent dialogue card (`:employee_emoji: ask`, `:<agent>_bot: **model:** response`, `**Status:** ...`)
+ * into clean Slack Block Kit (section + muted context status bar + interactive "View prompt" modal button).
  */
 function buildSessionBlocks(text, boardMessageId) {
   if (typeof text !== 'string' || !text.includes('\n')) return null
@@ -24,6 +25,7 @@ function buildSessionBlocks(text, boardMessageId) {
   if (lines.length < 2) return null
   const first = lines[0].replace(/^`[^`]+`\s+/, '')
   if (!DIALOGUE_LINE.test(first)) return null
+  if (!AGENT_LINE.test(lines[1]) && !/^\*{1,2}[^*\n]+\(Agent\):\*{1,2}\s+/.test(lines[1])) return null
   const toSlackBold = (s) => s.replace(/\*\*([^*\n]+)\*\*/g, '*$1*')
   const last = lines.at(-1)
   const isStatusLine = lines.length >= 3 && (/^\*{1,2}Status:\*{1,2}/i.test(last) || (last.startsWith('_') && last.endsWith('_')))
