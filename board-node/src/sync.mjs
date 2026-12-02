@@ -29,10 +29,21 @@ export function buildSyncConfig(env, boardOrigin) {
       signingSecret: env.SLACK_SIGNING_SECRET,
     })
     if (slackAdapter.client?.chat?.postMessage) {
-      const defaultIcon = `${boardOrigin}/api/board/avatars/herdctrl.png`
+      const herdctrlIcon = `${boardOrigin}/api/board/avatars/herdctrl.png?v=2`
       const origPost = slackAdapter.client.chat.postMessage.bind(slackAdapter.client.chat)
-      slackAdapter.client.chat.postMessage = (args) =>
-        origPost(args?.icon_url || args?.icon_emoji ? args : { ...args, icon_url: defaultIcon })
+      slackAdapter.client.chat.postMessage = (args) => {
+        if (!args || args.icon_url || args.icon_emoji) return origPost(args)
+        // 1. App/board/GitHub messages (no username): pass username + icon_url together so Slack honors icon_url
+        if (!args.username || args.username === 'herdctrl-board') {
+          return origPost({ ...args, username: 'herdctrl-board', icon_url: herdctrlIcon })
+        }
+        // 2. Human users posting as themselves (single GitHub handle): use their GitHub avatar
+        if (/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(args.username)) {
+          return origPost({ ...args, icon_url: `https://github.com/${args.username}.png?size=128` })
+        }
+        // 3. Any other custom label without an avatar: fall back to herdctrl sheep+cursor icon
+        return origPost({ ...args, icon_url: herdctrlIcon })
+      }
     }
 
     // Map Slack channel name/ID -> list of board channels, and board channel -> Slack channel name/ID
