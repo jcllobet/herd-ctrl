@@ -111,6 +111,10 @@ code { background: var(--shade); padding: 1px 4px; border-radius: 4px; }
 .warn-chip { font-size: 11px; border-radius: 4px; padding: 1px 6px; background: rgba(199, 0, 0, 0.12); color: var(--red); }
 .link-cards { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .link-card { border-left: 3px solid var(--hairline); padding: 4px 10px; background: var(--shade); border-radius: 0 6px 6px 0; font-size: 12px; }
+.reply-quote { display: block; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); border-left: 2px solid var(--blue); padding: 1px 8px; margin-bottom: 3px; background: var(--shade); border-radius: 0 4px 4px 0; }
+.reply-quote:hover { color: var(--bright); }
+.reply-banner { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); background: var(--shade); border-left: 2px solid var(--blue); padding: 3px 8px; border-radius: 0 4px 4px 0; }
+.message.flash { background: var(--accent-transparent); transition: background 0.6s ease; }
 .mention { color: var(--blue); background: rgba(9, 105, 218, 0.1); border-radius: 4px; padding: 0 2px; }
 .mention.me { background: rgba(154, 103, 0, 0.18); color: var(--amber); }
 

@@ -36,6 +36,16 @@ def main(argv=None) -> None:
     login = commands.add_parser("login", help="sign in to a hosted board with GitHub, for vb and agents")
     login.add_argument("--url", default=os.environ.get("BOARD_URL", "https://herdctrl.com"),
                        help="the board's site, such as https://herdctrl.com")
+    work = commands.add_parser("work", help="poll the board for ready tasks and run Pi, Claude Code, or Codex")
+    work.add_argument("--runtime", choices=("pi", "claude", "codex"), default="pi")
+    work.add_argument("--profile", help="agent profile name (default: same as --runtime)")
+    work.add_argument("--channel", default="repo/", help="channel or subtree to poll (default: repo/)")
+    work.add_argument("--label", help="only claim tasks wearing key=value")
+    work.add_argument("--pool", action="store_true", help="also claim unassigned ready tasks, not only assigned ones")
+    work.add_argument("--once", action="store_true", help="claim and run at most one task, then exit")
+    work.add_argument("--poll", type=float, default=4.0, help="seconds between polls when idle")
+    work.add_argument("--config", type=Path, help="board credentials JSON (default: ~/.config/herdctrl/board.json)")
+    work.add_argument("--workspace-map", type=Path, help="channel->path JSON (auto-discovers ~/Code if absent)")
     args = parser.parse_args(argv)
     if args.action == "import":
         return run_import(args)
@@ -43,6 +53,8 @@ def main(argv=None) -> None:
         return run_hosted(args)
     if args.action == "login":
         return run_login(args)
+    if args.action == "work":
+        return run_work(args)
     serve(args.dir, args.host, args.port, args.mount, args.origin, args.token_file, args.handle)
 
 
@@ -139,6 +151,24 @@ def run_login(args) -> None:
         if status != 428:
             raise SystemExit(f"login failed: {answer.get('error', {}).get('message', status)}")
     raise SystemExit("login timed out: run it again")
+
+
+def run_work(args) -> None:
+    from .worker import BoardClient, BoardWorker, DEFAULT_CONFIG, DEFAULT_MAP, discover_checkouts
+
+    cfg_path = args.config or DEFAULT_CONFIG
+    if not cfg_path.is_file():
+        raise SystemExit(f"no board credentials at {cfg_path}; run login first")
+    cfg = json.loads(cfg_path.read_text())
+    map_path = args.workspace_map or DEFAULT_MAP
+    if map_path.is_file():
+        workspaces = json.loads(map_path.read_text())
+    else:
+        workspaces = discover_checkouts([Path.home() / "pastor-ai", Path.home() / "Code"])
+    client = BoardClient(cfg["url"], cfg["token"], args.profile or args.runtime)
+    worker = BoardWorker(client, args.runtime, workspaces, channel=args.channel,
+                         only_assigned=not args.pool, label=args.label)
+    worker.serve(once=args.once, poll_s=args.poll)
 
 
 if __name__ == "__main__":

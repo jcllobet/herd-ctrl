@@ -23,6 +23,7 @@ from .schedules import Schedules
 from .schemas import Schemas
 from .grants import Grants
 from .oidc import OidcVerifier, looks_like_jwt
+from .openapi import build_openapi
 from .sync import Sync
 from .tasks import Tasks
 from .watchers import Watchers
@@ -125,7 +126,7 @@ def routes() -> List[Route]:
         ("GET", "/sources/([^/]+)/read", "read_source"), ("POST", "/sources/([^/]+)/join", "join_source"),
         ("POST", "/inbox/([^/]+)", "inbox_push"), ("GET", "/inbox/([^/]+)/next", "inbox_next"),
         ("POST", "/inbox/([^/]+)/([^/]+)/ack", "inbox_ack"), ("GET", "/inbox/([^/]+)", "inbox"),
-        ("POST", "/webhooks/([^/]+)", "webhook"),
+        ("POST", "/webhooks/([^/]+)", "webhook"), ("POST", "/wake", "wake"),
     ]
     return [(method, re.compile(f"^{path}$"), name) for method, path, name in table]
 
@@ -203,7 +204,8 @@ class Api:
     def discovery(self, origin: str) -> dict:
         url = origin + self.mount
         sync = [{"key": key, "platform": key} for key in self.webhooks]
-        return {"version": VERSION, "url": url, "audience": url, "team_id": None, "project_id": None, "sync": sync}
+        return {"version": VERSION, "url": url, "audience": url, "team_id": None, "project_id": None,
+                "sync": sync, "wake_by_path": self.watchers.wake_by_path}
 
     def handle(self, method: str, target: str, headers: dict, read_body: Callable[[], bytes],
                origin: str) -> Tuple[int, object]:
@@ -214,6 +216,8 @@ class Api:
         path = path[len(self.mount):] or "/"
         if path == "/" and method == "GET":
             return 200, self.discovery(origin)
+        if path == "/openapi.json" and method == "GET":
+            return 200, build_openapi(VERSION, origin + self.mount, self.table)
         if method == "GET" and path.startswith("/avatars/") and "/" not in path[9:]:
             ctype, data = avatar_response(unquote(path[9:]))
             return 200, Raw([("Content-Type", ctype), ("Cache-Control", "public, max-age=86400")], data)
@@ -228,6 +232,9 @@ class Api:
             if key not in self.webhooks:
                 raise BoardError(404, "not_found", f"no sync entry {key} on this board")
             return 200, self.webhooks[key](headers, read_body())
+        if name == "wake":
+            woke = self.watchers.match_new()
+            return 200, {"ok": True, "ran": len(woke)}
         caller = self.caller(dict(headers, **{":method": method}))
         query = Query(parts.query)
         body = None

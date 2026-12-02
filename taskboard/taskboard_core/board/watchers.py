@@ -7,6 +7,9 @@ import secrets
 import shlex
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -14,12 +17,16 @@ from . import rules
 from .access import Access
 from .board import Board, Caller
 from .errors import BoardError, forbidden, invalid
+from .oidc import private_host
 from .views import event_view
 
 WATCHERS_MAX = 64
 LEASE_S = 300
 TRIES_MAX = 5
+WAKE_TIMEOUT_S = 5
 WATCHER_ID = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,31}$")
+PATH_RE = re.compile(r"^/[^?#]*$")
+VERCEL_PROJECT = re.compile(r"^vercel:project:([^:]+):(.+)$")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS registrations (owner TEXT PRIMARY KEY, doc TEXT NOT NULL, since INTEGER NOT NULL,
                                           position INTEGER NOT NULL);
@@ -67,19 +74,31 @@ def parse_tail(tail: str) -> dict:
 
 
 class Watchers:
-    """Registered watchers: each registrant's tails, matched against the log, queued per watcher and thread."""
+    """Registered watchers: each registrant's tails, matched against the log, queued per watcher and thread,
+    with optional HTTPS push wake-ups (`POST <url>/wake`) and `wake_by_path` support."""
 
-    def __init__(self, board: Board):
+    def __init__(self, board: Board, wake_by_path: bool = True, allow_local_wake: bool = False):
         self.board = board
+        self.wake_by_path = wake_by_path
+        self.allow_local_wake = allow_local_wake
         board.log.db.executescript(SCHEMA)
         self.lock = threading.Lock()
+        self.last_woken: Dict[str, float] = {}
+        threading.Thread(target=self.wake_loop, name="watcher-wake", daemon=True).start()
 
     def narrowed(self, caller: Caller) -> None:
         if caller.extra.get("narrowed"):
             raise forbidden(NARROWED)
 
     def view(self, owner: str, doc: dict) -> dict:
-        return {"owner": owner, "url": None, "watch": doc["watch"], "sync": doc["sync"], "hash": doc["hash"]}
+        out: Dict[str, Any] = {"owner": owner, "url": doc.get("url"), "watch": doc["watch"],
+                               "sync": doc["sync"], "hash": doc["hash"]}
+        if doc.get("path"):
+            out["url"] = None
+            out["path"] = doc["path"]
+            if doc.get("branch"):
+                out["branch"] = doc["branch"]
+        return out
 
     def listing(self, caller: Caller) -> dict:
         rows = self.board.log.db.execute("SELECT owner, doc FROM registrations ORDER BY owner").fetchall()
@@ -89,10 +108,37 @@ class Watchers:
     def register(self, caller: Caller, body: Any) -> dict:
         self.narrowed(caller)
         body = rules.strict(body, {"watch", "sync", "url", "path", "branch"})
-        if body.get("path") is not None:
-            raise BoardError(501, "no_wake_by_path", "this board wakes nothing: register no path, and pull your matches")
-        if body.get("url") is not None:
-            raise BoardError(501, "no_wake_by_url", "this board wakes nothing: register no url, and pull your matches")
+        raw_url, raw_path, raw_branch = body.get("url"), body.get("path"), body.get("branch")
+        if raw_url is not None and raw_path is not None:
+            raise invalid("register a url or a path, not both")
+        if raw_branch is not None and raw_path is None:
+            raise invalid("a branch goes with a path")
+        wake_url: Optional[str] = None
+        wake_path: Optional[str] = None
+        wake_branch: Optional[str] = None
+        if raw_path is not None:
+            if not self.wake_by_path:
+                raise BoardError(501, "no_wake_by_path", "this board wakes nothing: register no path, and pull your matches")
+            if not isinstance(raw_path, str) or len(raw_path) > 300 or not PATH_RE.match(raw_path):
+                raise invalid("a path starts with / and has no query or fragment")
+            if not VERCEL_PROJECT.match(caller.principal):
+                raise BoardError(403, "not_a_project", "registering a wake path requires a Vercel project token")
+            wake_path = re.sub(r"(.)/+$", r"\1", raw_path)
+            if raw_branch is not None:
+                if not isinstance(raw_branch, str) or not 1 <= len(raw_branch) <= 255:
+                    raise invalid("branch is 1 to 255 characters")
+                wake_branch = raw_branch
+        if raw_url is not None:
+            if not isinstance(raw_url, str) or len(raw_url) > 500:
+                raise invalid("url is an https URL up to 500 characters")
+            parsed = urllib.parse.urlsplit(raw_url)
+            local_ok = self.allow_local_wake and parsed.scheme in ("http", "https") and parsed.hostname in ("127.0.0.1", "localhost")
+            if not local_ok:
+                if parsed.scheme != "https" or not parsed.hostname or parsed.query or parsed.fragment or parsed.username or parsed.password:
+                    raise invalid("wake-ups go over https with no query or credentials")
+                if private_host(parsed.hostname):
+                    raise invalid(f"wake-up url must be on the public internet, not {parsed.hostname}")
+            wake_url = raw_url.rstrip("/")
         watch = body.get("watch")
         if not isinstance(watch, dict):
             raise invalid("watch is an object of watcher ID to { tail }")
@@ -117,6 +163,7 @@ class Watchers:
             raise forbidden("this token can't sync anywhere, so it registers no sync")
         digest = hashlib.md5(json.dumps({"watch": watch, "sync": sync}, sort_keys=True).encode()).hexdigest()
         doc = {"watch": watch, "sync": sync, "hash": digest, "can": caller.access.summary(),
+               "url": wake_url, "path": wake_path, "branch": wake_branch,
                "caller": {"principal": caller.principal, "kind": caller.kind, "handle": caller.handle, "name": caller.name}}
         with self.board.log.lock:
             head = self.board.log.head()
@@ -126,12 +173,41 @@ class Watchers:
             self.board.log.db.execute("DELETE FROM matches WHERE owner=? AND state IN ('queued','leased')", (caller.principal,))
         return self.view(caller.principal, doc)
 
+    def wake_loop(self) -> None:
+        """Push-wake remote watchers with a registered `url` whenever new events match their tails."""
+        while True:
+            try:
+                woke = self.match_new()
+                for owner, doc in woke.items():
+                    if doc.get("url"):
+                        self.push_wake(owner, doc["url"], doc["hash"])
+            except Exception as error:
+                print(f"watcher wake failed: {type(error).__name__}: {error}", flush=True)
+            with self.board.log.lock:
+                self.board.log.changed.wait(5.0)
+
+    def push_wake(self, owner: str, url: str, reg_hash: str) -> None:
+        now = time.monotonic()
+        if now - self.last_woken.get(owner, 0.0) < 0.5:
+            return
+        self.last_woken[owner] = now
+        target = url.rstrip("/") + "/wake"
+        req = urllib.request.Request(target, data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json", "x-board-watchers": reg_hash,
+                                              "User-Agent": "herdctrl-board"})
+        try:
+            with urllib.request.urlopen(req, timeout=WAKE_TIMEOUT_S) as resp:
+                resp.read(1024)
+        except (urllib.error.URLError, OSError) as error:
+            print(f"watcher wake {target} failed: {error}", flush=True)
+
     def sync_keys(self, principal: str) -> List[dict]:
         row = self.board.log.db.execute("SELECT doc FROM registrations WHERE owner=?", (principal,)).fetchone()
         return json.loads(row[0])["sync"] if row else []
 
-    def match_new(self) -> None:
-        """Queue a match for each new event each registered tail sees, as `/events` would show it to its registrant."""
+    def match_new(self) -> Dict[str, dict]:
+        """Queue a match for each new event each registered tail sees; returns `{owner: doc}` that got new matches."""
+        woke: Dict[str, dict] = {}
         with self.lock:
             regs = self.board.log.db.execute("SELECT owner, doc, position FROM registrations").fetchall()
             head = self.board.log.head()
@@ -145,6 +221,7 @@ class Watchers:
                 tails = {name: parse_tail(spec["tail"]) for name, spec in doc["watch"].items()}
                 matchers = {name: self.board.matcher(reader, {k: v for k, v in f.items() if k != "all"}) for name, f in tails.items()}
                 actors = self.board.log.actors()
+                matched_any = False
                 for row in self.board.log.events(position, 1000):
                     for name, filters in tails.items():
                         payload = json.loads(row["payload"])
@@ -152,13 +229,18 @@ class Watchers:
                             continue
                         if self.board.visible(reader, row, matchers[name], filters.get("all", False), actors) is not None:
                             self.queue(owner, name, row)
+                            matched_any = True
                     if doc["sync"] and row["snapshot"] and row["type"].startswith(("message.", "reaction.", "labels.", "thread.")):
                         if access.can("sync", row["channel"]) and self.board.visible(reader, row, None, False, actors):
                             self.queue(owner, "@sync", row)
+                            matched_any = True
                     position = row["idx"]
+                if matched_any:
+                    woke[owner] = doc
                 with self.board.log.lock:
                     self.board.log.db.execute("UPDATE registrations SET position=? WHERE owner=? AND position<?",
                                               (position, owner, position))
+        return woke
 
     def queue(self, owner: str, watcher: str, row) -> None:
         message = json.loads(row["snapshot"]) if row["snapshot"] else {}

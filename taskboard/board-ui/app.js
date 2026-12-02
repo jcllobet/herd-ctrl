@@ -29,6 +29,7 @@ const state = {
   stopFollow: null,
   toast: null,
   modal: null,
+  replyTo: null,
   settings: {},
 }
 
@@ -239,6 +240,7 @@ async function loadThreads(more = false) {
 }
 
 async function loadThread(id) {
+  state.replyTo = null
   state.thread = await attempt(() => get(`/messages/${encodeURIComponent(id)}`))
   if (state.thread) {
     const synced = await attempt(() => get(`/messages/${encodeURIComponent(id)}/sync`))
@@ -605,16 +607,48 @@ function taskLine(task) {
 
 // ---- the thread pane --------------------------------------------------------------------------
 
+function openAdoptTaskModal(root) {
+  const forInput = h('input', { placeholder: 'optional: pi, claude, codex (or leave empty for pool)', autofocus: true })
+  const needsInput = h('input', { placeholder: 'optional: waits for task IDs, comma-separated' })
+  state.modal = [
+    h('h3', {}, `Make thread #${root.id} a task`),
+    h('label', { class: 'field' }, 'Assign to agent profile', forInput),
+    h('label', { class: 'field' }, 'Needs (task IDs)', needsInput),
+    h('div', { class: 'buttons' },
+      h('button', { class: 'button primary', onClick: async () => {
+        const body = { re: root.id }
+        const needs = needsInput.value.split(/[\s,]+/).filter(Boolean)
+        if (needs.length) body.needs = needs
+        const assignee = forInput.value.trim()
+        if (assignee) body.for = assignee.includes('+') ? assignee : `${state.me.principal}+${assignee}`
+        const made = await attempt(() => post('/tasks', body, asProfile()))
+        if (made) {
+          state.modal = null
+          toast(`thread #${root.id} is now a task`)
+          await loadThread(root.id)
+          render()
+        }
+      } }, 'make task'),
+      h('button', { class: 'button', onClick: () => { state.modal = null; render() } }, 'cancel')),
+  ]
+  render()
+}
+
 function threadPane() {
   const { message, replies, schedules = [], synced = [] } = state.thread
   const close = () => {
+    state.replyTo = null
     const query = new URLSearchParams(location.search)
     query.delete('thread')
     history.pushState(null, '', location.pathname + (query.size ? `?${query}` : ''))
     load()
   }
+  const byId = Object.fromEntries([[message.id, message], ...replies.map((r) => [r.id, r])])
   return h('aside', { class: 'pane' },
-    h('header', { class: 'header' }, h('h1', { class: 'grow' }, 'thread', h('span', { class: 'faint' }, ` in #${message.channel}`)), h('button', { class: 'tool', onClick: close, title: 'close' }, '×')),
+    h('header', { class: 'header' },
+      h('h1', { class: 'grow' }, 'thread', h('span', { class: 'faint' }, ` in #${message.channel}`)),
+      !message.task && !message.deleted ? h('button', { class: 'button', title: 'promote this thread to a task', onClick: () => openAdoptTaskModal(message) }, 'make task') : '',
+      h('button', { class: 'tool', onClick: close, title: 'close' }, '×')),
     h('div', { class: 'scroll' },
       message.task ? taskCard(message) : '',
       synced.length ? h('div', { class: 'facts' }, 'synced to ', synced.map((t) => {
@@ -624,10 +658,10 @@ function threadPane() {
       })) : '',
       schedules.length ? h('div', { class: 'facts' }, schedules.map((s) => h('div', {}, `⏱ ${firstLine(s.text)} · next ${new Date(s.next).toLocaleString()}${s.every ? ` · every ${Math.round(s.every / 60000)}m` : ''}${s.times ? ` (${s.sent}/${s.times})` : ''}`,
         h('button', { class: 'link', onClick: () => attempt(() => post(`/schedules/${s.id}/cancel`, {})).then(() => loadThread(message.id)).then(render) }, ' cancel')))) : '',
-      messageItem(message, true),
+      messageItem(message, true, byId),
       h('div', { class: 'divider' }, `${replies.length} repl${replies.length === 1 ? 'y' : 'ies'}`),
-      replies.map((reply) => messageItem(reply, false))),
-    composer({ re: message.id, placeholder: 'Reply…' }))
+      replies.map((reply) => messageItem(reply, false, byId))),
+    composer({ re: state.replyTo?.id ?? message.id, placeholder: state.replyTo ? `Reply to ${authorName(state.replyTo)}…` : 'Reply…', replyTo: state.replyTo }))
 }
 
 function mine(message) {
@@ -644,9 +678,23 @@ function linkPreviews(message) {
       item.message ? h('button', { class: 'link', onClick: () => go(threadLink(item.message)) }, `open #${item.message}`) : ''))))
 }
 
-function messageItem(message, root) {
+function replyQuote(message, byId) {
+  if (!message.replyTo) return ''
+  const parent = byId?.[message.replyTo]
+  const label = parent ? `${authorName(parent)}: ${firstLine(parent.deleted ? 'deleted message' : parent.text)}` : `message #${message.replyTo}`
+  return h('button', { class: 'reply-quote', title: 'jump to replied message', onClick: () => {
+    const el = document.getElementById(`m${message.replyTo}`)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.classList.add('flash')
+    setTimeout(() => el.classList.remove('flash'), 1200)
+  } }, `↩ ${label}`)
+}
+
+function messageItem(message, root, byId = {}) {
   const actions = []
   if (!message.deleted) {
+    if (!root) actions.push(h('button', { class: 'tool', title: 'reply to this message', onClick: () => { state.replyTo = message; render() } }, '↩'))
     actions.push(h('button', { class: 'tool', title: 'react', onClick: (event) => emojiPicker(event, message) }, '☺'))
     if (mine(message)) {
       actions.push(h('button', { class: 'tool', title: 'edit', onClick: () => editMessage(message) }, '✎'))
@@ -656,6 +704,7 @@ function messageItem(message, root) {
   return h('article', { class: `message${message.deleted ? ' deleted' : ''}`, id: `m${message.id}` },
     avatar(message),
     h('div', { class: 'grow body' },
+      replyQuote(message, byId),
       h('div', { class: 'meta' }, h('strong', {}, authorName(message)),
         message.author?.kind === 'agent' ? h('span', { class: 'badge' }, 'agent') : '',
         message.from ? h('span', { class: 'source' }, `from ${message.from}`) : '',
@@ -786,7 +835,7 @@ function tasksView() {
 
 // ---- the composer -----------------------------------------------------------------------------
 
-function composer({ channel, re, placeholder, allowTask = false }) {
+function composer({ channel, re, placeholder, allowTask = false, replyTo = null }) {
   const files = []
   const text = h('textarea', { rows: 2, placeholder: `${placeholder}  (Enter sends, Shift+Enter breaks a line, @ mentions)` })
   const labels = h('input', { class: 'labels-input', placeholder: 'labels: key=value' })
@@ -834,6 +883,7 @@ function composer({ channel, re, placeholder, allowTask = false }) {
     if (syncTarget) syncTarget.value = ''
     if (asTask) { asTask.checked = false; taskRow.hidden = true; needsInput.value = ''; forInput.value = '' }
     schedRow.hidden = true
+    if (state.replyTo) { state.replyTo = null; render() }
     showFiles()
   }
   text.addEventListener('keydown', (event) => {
@@ -874,6 +924,8 @@ function composer({ channel, re, placeholder, allowTask = false }) {
     event.preventDefault()
     addFiles(event.dataTransfer.files)
   } },
+    replyTo ? h('div', { class: 'reply-banner' }, h('span', { class: 'grow' }, `↩ replying to ${authorName(replyTo)}: ${firstLine(replyTo.text)}`),
+      h('button', { class: 'x', title: 'cancel nested reply', onClick: () => { state.replyTo = null; render() } }, '×')) : '',
     suggest, text, chips, taskRow || '', schedRow,
     h('div', { class: 'row' },
       h('button', { class: 'tool', title: 'attach files', onClick: () => picker.click() }, '📎'), picker,
