@@ -87,10 +87,10 @@ export function buildSyncConfig(env, boardOrigin) {
       }
       const slackDest = byBoard.get(msg.channel)
       const shared = Boolean(slackDest && (bySlackName.get(slackDest)?.length ?? 0) > 1)
-      if (shared && msg.re === null) {
+      if (shared) {
         const tag = `\`${shortRepoLabel(msg.channel)}\``
         await ctx.deliver({
-          render: ({ message }) => (message.text.startsWith(tag) ? message.text : `${tag} ${message.text}`),
+          render: ({ message }) => (message.re === null && !message.text.startsWith(tag) ? `${tag} ${message.text}` : message.text),
         })
       } else {
         await ctx.deliver()
