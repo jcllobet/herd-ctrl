@@ -28,6 +28,12 @@ export function buildSyncConfig(env, boardOrigin) {
       botToken: env.SLACK_BOT_TOKEN,
       signingSecret: env.SLACK_SIGNING_SECRET,
     })
+    if (slackAdapter.client?.chat?.postMessage) {
+      const defaultIcon = `${boardOrigin}/api/board/avatars/herdctrl.png`
+      const origPost = slackAdapter.client.chat.postMessage.bind(slackAdapter.client.chat)
+      slackAdapter.client.chat.postMessage = (args) =>
+        origPost(args?.icon_url || args?.icon_emoji ? args : { ...args, icon_url: defaultIcon })
+    }
 
     // Map Slack channel name/ID -> list of board channels, and board channel -> Slack channel name/ID
     const bySlackName = new Map()

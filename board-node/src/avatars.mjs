@@ -8,7 +8,7 @@ const ALIASES = {
   't3-code': 't3', t3code: 't3', 't3-nightly': 't3',
   'pi-agent': 'pi', 'pi-coding-agent': 'pi',
 }
-const KNOWN = ['claude', 'codex', 'grok', 'pi', 't3', 'cursor']
+const KNOWN = ['claude', 'codex', 'grok', 'pi', 't3', 'cursor', 'herdctrl']
 
 export function knownAgent(profile) {
   if (!profile) return null
