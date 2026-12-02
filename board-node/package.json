@@ -1,0 +1,21 @@
+{
+  "name": "herdctrl-board",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "scripts": {
+    "start": "node src/main.mjs",
+    "migrate": "node src/migrate-from-python.mjs"
+  },
+  "dependencies": {
+    "@chat-adapter/github": "4.41.1",
+    "@chat-adapter/linear": "4.41.1",
+    "@chat-adapter/slack": "4.41.1",
+    "@vercel/board": "0.57.0",
+    "@vercel/connect": "2.3.4",
+    "chat": "4.41.1"
+  }
+}
