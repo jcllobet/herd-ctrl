@@ -1,1 +1,0 @@
-ALTER TABLE decisions ADD COLUMN state TEXT NOT NULL DEFAULT '{}';

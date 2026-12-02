@@ -1,1 +1,0 @@
-ALTER TABLE work_records DROP COLUMN sha256;
