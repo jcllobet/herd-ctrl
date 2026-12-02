@@ -7,8 +7,7 @@ import { slack } from '@vercel/board/sync-slack'
 import { knownAgent } from './avatars.mjs'
 
 const REPO_TAG = /^\s*(?:`([^`\n]+)`|\[([^\]\n]+)\]|([a-z0-9][a-z0-9._/-]*):)\s*/i
-const SESSION_PREFIX = /^(?:⚒️|🚧|👀|✅|💤|❌|:(?:hammer_and_pick|construction|eyes|white_check_mark|zzz|x):)\s+/
-const THUMB_TAG = /\s*\[thumb:<?(https:\/\/[^\]>|]+)(?:\|[^\]]*)?>?\]\s*/
+const DIALOGUE_LINE = /^\*{1,2}[^*\n]+\((?:Human|Agent)\):\*{1,2}\s+/
 
 function shortRepoLabel(boardChannel) {
   const parts = String(boardChannel || '').split('/')
@@ -16,32 +15,28 @@ function shortRepoLabel(boardChannel) {
 }
 
 /**
- * Upgrade a 3-line living session root (`<icon> ...`, `→ ...` / `⚖️ ...`, `_meta_`, optional `[thumb:https://...]`)
- * into clean Slack Block Kit (section + optional right-hand thumbnail + context bar + "View prompt" modal button).
- * Handles both raw Unicode emojis and `@chat-adapter/slack` shortcodes (`:white_check_mark:`, `:eyes:`, etc.).
+ * Upgrade a clean 3-line Human/Agent dialogue card (`**Name (Human):** ask`, `**model (Agent):** response`, `_repo · Status_`)
+ * into calm, emoji-free Slack Block Kit (section + muted context bar + subtle "View prompt" button).
  */
 function buildSessionBlocks(text, boardMessageId) {
   if (typeof text !== 'string' || !text.includes('\n')) return null
-  let thumb = null
-  const clean = text.replace(THUMB_TAG, (_, url) => {
-    thumb = url
-    return ''
-  }).trim()
-  const lines = clean.split('\n').map((l) => l.trim()).filter(Boolean)
+  const lines = text.trim().split('\n').map((l) => l.trim()).filter(Boolean)
   if (lines.length < 2) return null
-  if (!SESSION_PREFIX.test(lines[0])) return null
+  const first = lines[0].replace(/^`[^`]+`\s+/, '')
+  if (!DIALOGUE_LINE.test(first)) return null
+  const toSlackBold = (s) => s.replace(/\*\*([^*\n]+)\*\*/g, '*$1*')
   const last = lines.at(-1)
-  const hasMeta = lines.length >= 3 && last.startsWith('_') && last.endsWith('_')
-  const meta = hasMeta ? last.replaceAll('_', '').replace(/\s+/g, ' ').trim() : null
-  const bodyLines = hasMeta ? lines.slice(0, -1) : lines
-  const section = {
-    type: 'section',
-    text: { type: 'mrkdwn', text: bodyLines.join('\n') },
-  }
-  if (thumb) {
-    section.accessory = { type: 'image', image_url: thumb, alt_text: 'Session preview' }
-  }
-  const blocks = [section]
+  const isStatusLine = lines.length >= 3 && (/^\*{1,2}Status:\*{1,2}/i.test(last) || (last.startsWith('_') && last.endsWith('_')))
+  const meta = isStatusLine
+    ? toSlackBold(last.startsWith('_') && last.endsWith('_') ? last.replaceAll('_', '').trim() : last)
+    : null
+  const bodyLines = (isStatusLine ? lines.slice(0, -1) : lines).map((line, i) => {
+    const cleaned = i === 0 ? line.replace(/^`[^`]+`\s+/, '') : line
+    return toSlackBold(cleaned)
+  })
+  const blocks = [
+    { type: 'section', text: { type: 'mrkdwn', text: bodyLines.join('\n') } },
+  ]
   if (meta) {
     blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: meta }] })
   }
@@ -50,7 +45,7 @@ function buildSessionBlocks(text, boardMessageId) {
       type: 'actions',
       elements: [{
         type: 'button',
-        text: { type: 'plain_text', text: 'View prompt', emoji: true },
+        text: { type: 'plain_text', text: 'View prompt' },
         action_id: 'herdctrl_view_prompt',
         value: String(boardMessageId),
       }],
@@ -189,15 +184,12 @@ export function buildSyncConfig(env, boardOrigin) {
         await ctx.deliver({
           render: ({ message }) => {
             if (message.re !== null) return message.text
-            // Put status icon before the repo tag when the root starts with a status emoji (`✅ `mcp` ...`)
-            const iconMatch = /^(⚒️|🚧|👀|✅|💤|❌)\s+/.exec(message.text)
-            let rendered
-            if (iconMatch) {
-              const rest = message.text.slice(iconMatch[0].length)
-              rendered = rest.startsWith(tag) ? message.text : `${iconMatch[1]} ${tag} ${rest}`
-            } else {
-              rendered = message.text.startsWith(tag) ? message.text : `${tag} ${message.text}`
+            // Session dialogue cards already include the repo in their muted footer; don't prepend a red `repo` pill
+            if (DIALOGUE_LINE.test(message.text.trim())) {
+              if (cid) boardIdByKey.set(`${cid}:${message.text.slice(0, 60)}`, message.id)
+              return message.text
             }
+            const rendered = message.text.startsWith(tag) ? message.text : `${tag} ${message.text}`
             if (cid) boardIdByKey.set(`${cid}:${rendered.slice(0, 60)}`, message.id)
             return rendered
           },
