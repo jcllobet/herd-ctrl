@@ -90,31 +90,38 @@ export function buildSyncConfig(env, boardOrigin) {
       }
       return args
     }
-    if (slackAdapter.client?.chat?.postMessage) {
+    const patchWebClient = (web) => {
+      if (!web?.chat) return
       const herdctrlIcon = `${boardOrigin}/api/board/avatars/herdctrl.png?v=2`
-      const origPost = slackAdapter.client.chat.postMessage.bind(slackAdapter.client.chat)
-      slackAdapter.client.chat.postMessage = async (rawArgs) => {
-        const isRoot = !rawArgs?.thread_ts
-        const boardMsgId = isRoot && rawArgs?.channel ? boardIdByKey.get(`last:${rawArgs.channel}`) : null
-        const args = enhancePayload(rawArgs, isRoot)
-        let callArgs = args
-        if (args && !args.icon_url && !args.icon_emoji) {
-          if (!args.username || args.username === 'herdctrl-board') {
-            callArgs = { ...args, username: 'herdctrl-board', icon_url: herdctrlIcon }
-          } else if (/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(args.username)) {
-            callArgs = { ...args, icon_url: `https://github.com/${args.username}.png?size=128` }
-          } else {
-            callArgs = { ...args, icon_url: herdctrlIcon }
+      if (web.chat.postMessage) {
+        const origPost = web.chat.postMessage.bind(web.chat)
+        web.chat.postMessage = async (rawArgs) => {
+          const isRoot = !rawArgs?.thread_ts
+          const boardMsgId = isRoot && rawArgs?.channel ? boardIdByKey.get(`last:${rawArgs.channel}`) : null
+          const args = enhancePayload(rawArgs, isRoot)
+          let callArgs = args
+          if (args && !args.icon_url && !args.icon_emoji) {
+            if (!args.username || args.username === 'herdctrl-board') {
+              callArgs = { ...args, username: 'herdctrl-board', icon_url: herdctrlIcon }
+            } else if (/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(args.username)) {
+              callArgs = { ...args, icon_url: `https://github.com/${args.username}.png?size=128` }
+            } else {
+              callArgs = { ...args, icon_url: herdctrlIcon }
+            }
           }
+          const res = await origPost(callArgs)
+          if (isRoot && boardMsgId && res?.ts) boardIdByTs.set(res.ts, boardMsgId)
+          return res
         }
-        const res = await origPost(callArgs)
-        if (isRoot && boardMsgId && res?.ts) boardIdByTs.set(res.ts, boardMsgId)
-        return res
+      }
+      if (web.chat.update) {
+        const origUpdate = web.chat.update.bind(web.chat)
+        web.chat.update = (rawArgs) => origUpdate(enhancePayload(rawArgs, true))
       }
     }
-    if (slackAdapter.client?.chat?.update) {
-      const origUpdate = slackAdapter.client.chat.update.bind(slackAdapter.client.chat)
-      slackAdapter.client.chat.update = (rawArgs) => origUpdate(enhancePayload(rawArgs, true))
+    patchWebClient(slackAdapter.client)
+    if (slackAdapter._client && slackAdapter._client !== slackAdapter.client) {
+      patchWebClient(slackAdapter._client)
     }
 
     // Map Slack channel name/ID -> list of board channels, and board channel -> Slack channel name/ID
