@@ -7,8 +7,8 @@ import { slack } from '@vercel/board/sync-slack'
 import { knownAgent } from './avatars.mjs'
 
 const REPO_TAG = /^\s*(?:`([^`\n]+)`|\[([^\]\n]+)\]|([a-z0-9][a-z0-9._/-]*):)\s*/i
-const SESSION_ICONS = ['⚒️', '🚧', '👀', '✅', '💤', '❌']
-const THUMB_TAG = /\s*\[thumb:(https:\/\/[^\]]+)\]\s*/
+const SESSION_PREFIX = /^(?:⚒️|🚧|👀|✅|💤|❌|:(?:hammer_and_pick|construction|eyes|white_check_mark|zzz|x):)\s+/
+const THUMB_TAG = /\s*\[thumb:<?(https:\/\/[^\]>|]+)(?:\|[^\]]*)?>?\]\s*/
 
 function shortRepoLabel(boardChannel) {
   const parts = String(boardChannel || '').split('/')
@@ -18,7 +18,7 @@ function shortRepoLabel(boardChannel) {
 /**
  * Upgrade a 3-line living session root (`<icon> ...`, `→ ...` / `⚖️ ...`, `_meta_`, optional `[thumb:https://...]`)
  * into clean Slack Block Kit (section + optional right-hand thumbnail + context bar + "View prompt" modal button).
- * Returns `null` for ordinary messages/replies so normal Slack threads stay plain text.
+ * Handles both raw Unicode emojis and `@chat-adapter/slack` shortcodes (`:white_check_mark:`, `:eyes:`, etc.).
  */
 function buildSessionBlocks(text, boardMessageId) {
   if (typeof text !== 'string' || !text.includes('\n')) return null
@@ -29,11 +29,10 @@ function buildSessionBlocks(text, boardMessageId) {
   }).trim()
   const lines = clean.split('\n').map((l) => l.trim()).filter(Boolean)
   if (lines.length < 2) return null
-  const first = lines[0]
-  if (!SESSION_ICONS.some((ic) => first.startsWith(ic) || first.includes(`\` ${ic}`) || first.includes(`\`  ${ic}`))) return null
+  if (!SESSION_PREFIX.test(lines[0])) return null
   const last = lines.at(-1)
   const hasMeta = lines.length >= 3 && last.startsWith('_') && last.endsWith('_')
-  const meta = hasMeta ? last.slice(1, -1) : null
+  const meta = hasMeta ? last.replaceAll('_', '').replace(/\s+/g, ' ').trim() : null
   const bodyLines = hasMeta ? lines.slice(0, -1) : lines
   const section = {
     type: 'section',
@@ -76,12 +75,12 @@ export function buildSyncConfig(env, boardOrigin) {
       signingSecret: env.SLACK_SIGNING_SECRET,
     })
     const boardIdByKey = new Map()
+    const boardIdByTs = new Map()
     const enhancePayload = (args, isRoot) => {
       if (!args) return args
       const text = typeof args.text === 'string' ? args.text : typeof args.markdown_text === 'string' ? args.markdown_text : null
       if (isRoot && text) {
-        const key = `${args.channel}:${text.slice(0, 60)}`
-        const boardMsgId = boardIdByKey.get(key) || boardIdByKey.get(`last:${args.channel}`) || null
+        const boardMsgId = (args.ts && boardIdByTs.get(args.ts)) || boardIdByKey.get(`last:${args.channel}`) || null
         const card = buildSessionBlocks(text, boardMsgId)
         if (card) {
           const next = { ...args, text: card.fallback, blocks: card.blocks }
@@ -94,16 +93,23 @@ export function buildSyncConfig(env, boardOrigin) {
     if (slackAdapter.client?.chat?.postMessage) {
       const herdctrlIcon = `${boardOrigin}/api/board/avatars/herdctrl.png?v=2`
       const origPost = slackAdapter.client.chat.postMessage.bind(slackAdapter.client.chat)
-      slackAdapter.client.chat.postMessage = (rawArgs) => {
-        const args = enhancePayload(rawArgs, !rawArgs?.thread_ts)
-        if (!args || args.icon_url || args.icon_emoji) return origPost(args)
-        if (!args.username || args.username === 'herdctrl-board') {
-          return origPost({ ...args, username: 'herdctrl-board', icon_url: herdctrlIcon })
+      slackAdapter.client.chat.postMessage = async (rawArgs) => {
+        const isRoot = !rawArgs?.thread_ts
+        const boardMsgId = isRoot && rawArgs?.channel ? boardIdByKey.get(`last:${rawArgs.channel}`) : null
+        const args = enhancePayload(rawArgs, isRoot)
+        let callArgs = args
+        if (args && !args.icon_url && !args.icon_emoji) {
+          if (!args.username || args.username === 'herdctrl-board') {
+            callArgs = { ...args, username: 'herdctrl-board', icon_url: herdctrlIcon }
+          } else if (/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(args.username)) {
+            callArgs = { ...args, icon_url: `https://github.com/${args.username}.png?size=128` }
+          } else {
+            callArgs = { ...args, icon_url: herdctrlIcon }
+          }
         }
-        if (/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(args.username)) {
-          return origPost({ ...args, icon_url: `https://github.com/${args.username}.png?size=128` })
-        }
-        return origPost({ ...args, icon_url: herdctrlIcon })
+        const res = await origPost(callArgs)
+        if (isRoot && boardMsgId && res?.ts) boardIdByTs.set(res.ts, boardMsgId)
+        return res
       }
     }
     if (slackAdapter.client?.chat?.update) {
