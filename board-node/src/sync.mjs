@@ -78,27 +78,23 @@ export function buildSyncConfig(env, boardOrigin) {
         return void (await ctx.import(target))
       }
 
-      // Outbound (Board -> Slack): prefix root messages with `repo` when sharing a Slack channel, and supply agent PNG avatar
+      // Outbound (Board -> Slack): start threads for mapped channels; prefix root messages with `repo` in shared channels
       const msg = ctx.message
-      const render = (message, author) => {
-        const agentKey = knownAgent(message.by?.profile)
-        const icon = agentKey ? `${boardOrigin}/api/board/avatars/${agentKey}.png` : undefined
-        const slackDest = byBoard.get(message.channel)
-        const shared = slackDest && (bySlackName.get(slackDest)?.length ?? 0) > 1
-        let text = message.text
-        if (shared && message.re === null) {
-          const tag = `\`${shortRepoLabel(message.channel)}\``
-          if (!text.startsWith(tag)) text = `${tag} ${text}`
-        }
-        return { text, ...(icon ? { avatar: icon } : {}) }
-      }
-
       if (ctx.target === null) {
         const dest = byBoard.get(msg.channel)
         if (!dest) return
-        return void (await ctx.start(dest, { render }))
+        return void (await ctx.start(dest))
       }
-      await ctx.deliver({ render })
+      const slackDest = byBoard.get(msg.channel)
+      const shared = Boolean(slackDest && (bySlackName.get(slackDest)?.length ?? 0) > 1)
+      if (shared && msg.re === null) {
+        const tag = `\`${shortRepoLabel(msg.channel)}\``
+        await ctx.deliver({
+          render: ({ message }) => (message.text.startsWith(tag) ? message.text : `${tag} ${message.text}`),
+        })
+      } else {
+        await ctx.deliver()
+      }
     }
 
     sync.slack = slack({ adapter: slackAdapter, join: env.HERDCTRL_SLACK_JOIN !== '0' }, slackFn)

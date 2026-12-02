@@ -6,7 +6,7 @@ import { Readable } from 'node:stream'
 import { HttpError, board } from '@vercel/board'
 import { local } from '@vercel/board/backend-local'
 import { SESSION_COOKIE, STATE_COOKIE, applyScope, cookieValue, identifyCaller, makeAuthenticate } from './auth.mjs'
-import { customAvatarResponse } from './avatars.mjs'
+import { customAvatarResponse, knownAgent } from './avatars.mjs'
 import { makeInspector } from './inspector.mjs'
 import { HerdctrlStore } from './store.mjs'
 import { buildSyncConfig } from './sync.mjs'
@@ -83,9 +83,21 @@ export function createHerdctrlApp({ dir, origin, github = null, owners = [], own
     return entry
   }
 
+  function withDefaultAgentAvatar(request) {
+    const prof = request.headers.get('x-board-profile')
+    if (!prof || prof.includes('avatar=')) return request
+    const name = prof.split(';')[0].trim().replace(/^"|"$/g, '')
+    const key = knownAgent(name)
+    if (!key) return request
+    const headers = new Headers(request.headers)
+    headers.set('x-board-profile', `${prof};avatar="${cleanOrigin}/api/board/avatars/${key}.png"`)
+    return new Request(request, { headers })
+  }
+
   async function dispatchToBoard(entry, request, rewrittenUrl) {
     const url = rewrittenUrl || request.url
-    const req = url === request.url ? request : new Request(url, request)
+    let req = url === request.url ? request : new Request(url, request)
+    req = withDefaultAgentAvatar(req)
     const identified = await identifyCaller(req, store, github, cleanOrigin)
     const scoped = identified?.scope ? applyScope(req, identified.scope) : req
     return entry.instance.fetch(scoped)
