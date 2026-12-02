@@ -86,7 +86,7 @@ Wire types are JSON Schemas in [`spec/schemas`](spec/schemas), each with valid a
 
 ## Status
 
-Pastor was designed and proven in Python ([`src/`](../src/README.md), 511 tests, 8 TLA+ models). This folder extracts the protocol from it, removes the dependency on Board, and rebuilds it as one Go binary. Board becomes a bridge that follows the hub's events.
+Pastor was designed and proven in Python (511 tests, 8 TLA+ models), kept in `src/` until this change removed it. This folder extracts the protocol from it, removes the dependency on Board, and rebuilds it as one Go binary. Board becomes a bridge that follows the hub's events.
 
 | Part | State |
 |---|---|
