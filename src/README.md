@@ -173,7 +173,7 @@ A former controller whose task moved to another agent has its edits in that task
 
 ## Start a hub
 
-The hub needs a Board server for threads and tasks. To run one on your laptop, install `@vercel/board@0.54.0` with `npm install @vercel/board@0.54.0 --ignore-scripts` in an empty folder, and start it with `XDG_CONFIG_HOME=~/.pastor/board-config board serve --no-inspect --no-open --dir ~/.pastor/board --port 4100`. It writes its token under `~/.pastor/board-config/board/local/`. Then run the hub:
+The hub needs a Board server for threads and tasks. To run one on your laptop, install `@vercel/board@0.57.0` with `npm install @vercel/board@0.57.0 --ignore-scripts` in an empty folder, and start it with `XDG_CONFIG_HOME=~/.pastor/board-config board serve --no-inspect --no-open --dir ~/.pastor/board --port 4100`. It writes its token under `~/.pastor/board-config/board/local/`. Then run the hub:
 
 ```sh
 mkdir -p ~/.pastor

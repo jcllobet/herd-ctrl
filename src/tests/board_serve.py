@@ -17,7 +17,7 @@ from tests.fake_board import FakeBoard
 
 REPO = Path(__file__).resolve().parents[2]
 SKIP_MESSAGE = ("the Board CLI was not found, so the real-board contract cases are skipped. Install it with "
-                "`npm install @vercel/board@0.54.0 --ignore-scripts` in a folder of your choice, then set "
+                "`npm install @vercel/board@0.57.0 --ignore-scripts` in a folder of your choice, then set "
                 "PASTOR_BOARD_CLI to its node_modules/.bin/board")
 
 
