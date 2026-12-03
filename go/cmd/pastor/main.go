@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jcllobet/pastor-ai/go/internal/bridge/board"
 	"github.com/jcllobet/pastor-ai/go/internal/client"
 	"github.com/jcllobet/pastor-ai/go/internal/components"
 	"github.com/jcllobet/pastor-ai/go/internal/hub"
@@ -42,7 +44,7 @@ Every command: pastor help
 const usage = `pastor: a trusted protocol for agents that work together.
 
 The hub, and letting people in:
-  pastor serve [--db FILE] [--bind ADDR] [--port N] [--bootstrap-owner-tokens FILE]
+  pastor serve [--db FILE] [--bind ADDR] [--port N] [--bootstrap-owner-tokens FILE] [--board URL]
   pastor invite LOGIN --hub URL --token-file FILE --as NAME
   pastor join LOGIN --hub URL --token-file FILE --as NAME [--out FILE]
   pastor access LOGIN --repo REPO [--repo REPO ...] --hub URL --token-file FILE --as NAME
@@ -141,6 +143,7 @@ func serve(args []string) error {
 	bind := fs.String("bind", env("PASTOR_BIND", "127.0.0.1"), "address to listen on (PASTOR_BIND)")
 	fs.IntVar(&port, "port", port, "port, 0 for a free one (PASTOR_PORT or PORT)")
 	tokens := fs.String("bootstrap-owner-tokens", "", "write an owner and a frontend token for each of PASTOR_OWNERS to FILE")
+	boardURL := fs.String("board", os.Getenv("PASTOR_BOARD_URL"), "mirror the hub onto this Board, such as https://herdctrl.com/api/board (PASTOR_BOARD_URL)")
 	fs.Parse(args)
 	d, err := store.Open(*db)
 	if err != nil {
@@ -168,5 +171,14 @@ func serve(args []string) error {
 		return err
 	}
 	fmt.Println(url)
+	if *boardURL != "" {
+		token := strings.TrimSpace(os.Getenv("PASTOR_BOARD_TOKEN"))
+		if token == "" {
+			return platform.Errorf("invalid_input", "Set PASTOR_BOARD_TOKEN to a Board token whose owner may manage every channel.",
+				"--board needs PASTOR_BOARD_TOKEN")
+		}
+		b := &board.Bridge{Hub: h, Board: &board.Client{URL: *boardURL, Token: token}}
+		go b.Run(context.Background())
+	}
 	return h.Serve(ln, time.Second)
 }

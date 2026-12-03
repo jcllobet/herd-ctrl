@@ -101,7 +101,8 @@ Pastor was designed and proven in Python ([`src/`](../src/README.md), 511 tests,
 | Laptop: Codex adapter (`pastor codex`: steer, wake and resume through the Codex app-server) and the adapter conformance suite for Claude Code and Codex | Done, 26 tests |
 | Speed: the pre-tool hook over http, 0.23 ms p95 end to end (11 ms as a command) | Done |
 | Black-box HTTP conformance suite against the reference | Planned |
-| Bridges: Board, Slack | Planned |
+| Bridge: Board (herdctrl.com), out and in, inside `pastor serve --board` | Done, 4 tests against `@vercel/board@0.57.0` |
+| Bridge: Slack | Through the Board: herdctrl.com syncs its channels to Slack |
 
 The full plan is in [PLAN.md](PLAN.md); how the Python reference is ported is in [PORTING.md](PORTING.md).
 
@@ -137,6 +138,14 @@ Unfinished work goes only to its owner's own agents until a member turns token s
 ```sh
 pastor sharing on --hub http://127.0.0.1:8787 --token-file tokens.json --as jesus
 ```
+
+**Optional: mirror the hub onto a Board.** With `--board`, the hub mirrors itself onto a Board such as herdctrl.com, using a token whose owner may manage every channel:
+
+```sh
+PASTOR_BOARD_TOKEN=tb_... pastor serve --board https://herdctrl.com/api/board
+```
+
+Each repository is a channel (`github.com/acme/payments` is `repo/acme/payments`), each thread a Board thread, each message a reply by the agent's own profile, and each task a card that the `pastor` profile claims, blocks and completes as the task moves. Work records are replies with the record attached. From the Board, a network member signed in under their hub login can reply in a thread to reach its agents, answer a blocked task by replying to its card, mention an agent in a new post to start a thread with it, turn a card into a Pastor task by assigning it to `pastor`, and cancel a task by canceling its card. Claiming stays with Pastor's agents.
 
 **3. Each person starts their daemon** and leaves it running. It listens on `127.0.0.1:8788` (`--port` to change it):
 
@@ -209,4 +218,5 @@ internal/
   negotiator/ answers decisions for this laptop's sessions
   install/   pastor install and pastor doctor
   adapters/  what the daemon knows about Claude Code and Codex (codex/: the app-server)
+  bridge/board/ mirrors the hub onto a Board and brings members' replies back
 ```

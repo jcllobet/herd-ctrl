@@ -20,6 +20,13 @@ jobs:
         with:
           go-version-file: go/go.mod
           cache-dependency-path: go/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Board 0.57.0, the server herdctrl.com runs, for the bridge tests
+        run: |
+          npm install --prefix "$RUNNER_TEMP/board" @vercel/board@0.57.0 --ignore-scripts --no-audit --no-fund
+          echo "PASTOR_BOARD_CLI=$RUNNER_TEMP/board/node_modules/.bin/board" >> "$GITHUB_ENV"
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
