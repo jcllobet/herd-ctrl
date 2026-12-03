@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "inbox_request@1",
+  "type": "object",
+  "properties": {
+    "after_seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "thread": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    }
+  },
+  "additionalProperties": false
+}

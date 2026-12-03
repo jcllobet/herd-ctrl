@@ -1,0 +1,61 @@
+{
+  "name": "coordination",
+  "source": "hub/conflicts/chart.py, moves the reference never takes removed (pareto NO_SCORES, owners_asked OVERRIDE)",
+  "initial": "plans",
+  "final": [
+    "settled"
+  ],
+  "states": [
+    "plans",
+    "owner_decides",
+    "debate",
+    "pareto",
+    "owners_asked",
+    "settled"
+  ],
+  "events": [
+    "ACCEPT",
+    "AGREE",
+    "APART",
+    "CLASH",
+    "CONTEST",
+    "DEADLINE_OWNERS",
+    "DEADLINE_PARETO",
+    "JUDGE_PICK",
+    "OVERRIDE",
+    "OWNERS_DECIDE",
+    "SAME_TASK",
+    "SHAPE",
+    "SILENT_24H"
+  ],
+  "transitions": {
+    "plans": {
+      "APART": "settled",
+      "SHAPE": "settled",
+      "CLASH": "owner_decides",
+      "SAME_TASK": "settled",
+      "OVERRIDE": "settled"
+    },
+    "owner_decides": {
+      "ACCEPT": "settled",
+      "CONTEST": "debate",
+      "OVERRIDE": "settled"
+    },
+    "debate": {
+      "AGREE": "settled",
+      "DEADLINE_OWNERS": "owners_asked",
+      "DEADLINE_PARETO": "pareto",
+      "OVERRIDE": "settled"
+    },
+    "pareto": {
+      "JUDGE_PICK": "settled",
+      "OVERRIDE": "settled"
+    },
+    "owners_asked": {
+      "OWNERS_DECIDE": "settled",
+      "SILENT_24H": "settled"
+    },
+    "settled": {}
+  },
+  "guards": {}
+}

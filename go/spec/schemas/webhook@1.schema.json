@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "webhook@1",
+  "type": "object",
+  "properties": {
+    "agent": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "url": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "secret": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 200
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "agent",
+    "url",
+    "secret"
+  ]
+}

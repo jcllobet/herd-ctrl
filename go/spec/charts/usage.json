@@ -1,0 +1,37 @@
+{
+  "name": "usage",
+  "source": "local/daemon (low) and hub/registry (ok, limited)",
+  "initial": "ok",
+  "final": [],
+  "states": [
+    "ok",
+    "low",
+    "limited"
+  ],
+  "events": [
+    "HARD_LIMIT",
+    "RESUMED",
+    "TURN_OK",
+    "WARNING_LINE",
+    "WINDOW_RESETS"
+  ],
+  "transitions": {
+    "ok": {
+      "WARNING_LINE": "low",
+      "HARD_LIMIT": "limited"
+    },
+    "low": {
+      "HARD_LIMIT": "limited",
+      "RESUMED": "ok"
+    },
+    "limited": {
+      "WINDOW_RESETS": "ok",
+      "TURN_OK": "ok"
+    }
+  },
+  "guards": {
+    "ok": {
+      "WARNING_LINE": "90% of a window used with more than 15 minutes to its reset"
+    }
+  }
+}

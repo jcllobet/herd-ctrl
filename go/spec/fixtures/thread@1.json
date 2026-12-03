@@ -1,0 +1,40 @@
+{
+  "valid": [
+    {
+      "id": "t_01JDA0",
+      "space": "github.com/jcllobet/pastor-ai",
+      "app": "chat",
+      "topic": "refunds test db",
+      "participants": [
+        {
+          "agent": "jesus/codex#01a1",
+          "role": "party"
+        },
+        {
+          "agent": "jan/claude-code#9a1",
+          "role": "party"
+        }
+      ],
+      "decision": null,
+      "created_ms": 1795238900000
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.participants[0].role",
+      "value": {
+        "id": "t_1",
+        "space": "github.com/jcllobet/pastor-ai",
+        "app": "chat",
+        "topic": "x",
+        "participants": [
+          {
+            "agent": "a/b",
+            "role": "boss"
+          }
+        ],
+        "created_ms": 1
+      }
+    }
+  ]
+}

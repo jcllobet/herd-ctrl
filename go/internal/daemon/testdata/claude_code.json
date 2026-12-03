@@ -1,0 +1,154 @@
+{
+ "harness": "claude-code",
+ "recorded": "Claude Code 2.1.330 on 2026-11-22 against a local stub answering 429 with Anthropic's unified rate limit headers, in a throwaway CLAUDE_CONFIG_DIR with a fake OAuth token (usage_limit) and a fake API key (rate_limit). Payloads marked assumed are built from the shipped binary's hook input code, not seen live. The Stop payload is from the same stub once it answered, in a session kept open with stream-json input; an async asyncRewake hook on StopFailure started the next turn there.",
+ "payloads": {
+  "session_start": {
+   "recorded": true,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "hook_event_name": "SessionStart",
+   "source": "startup"
+  },
+  "user_prompt_submit": {
+   "recorded": false,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "hook_event_name": "UserPromptSubmit",
+   "prompt": "say hi"
+  },
+  "stop": {
+   "recorded": true,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "prompt_id": "b507e625-dd24-4bbb-88e5-4dee6b7f57ef",
+   "permission_mode": "default",
+   "effort": {
+    "level": "medium"
+   },
+   "hook_event_name": "Stop",
+   "stop_hook_active": true,
+   "last_assistant_message": "STUB-OK",
+   "background_tasks": [],
+   "session_crons": []
+  },
+  "stop_failure_usage_limit": {
+   "recorded": true,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "prompt_id": "ac3ff15d-aec9-4ec9-b020-0e267e7492cc",
+   "effort": {
+    "level": "medium"
+   },
+   "hook_event_name": "StopFailure",
+   "error": "rate_limit",
+   "last_assistant_message": "You've hit your 5-hour limit · resets 3:13pm (Europe/Madrid)"
+  },
+  "stop_failure_rate_limit": {
+   "recorded": true,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "prompt_id": "527841b9-37d5-48df-ad4d-a076aa154e08",
+   "effort": {
+    "level": "medium"
+   },
+   "hook_event_name": "StopFailure",
+   "error": "rate_limit",
+   "last_assistant_message": "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later."
+  },
+  "stop_failure_billing_error": {
+   "recorded": false,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "hook_event_name": "StopFailure",
+   "error": "billing_error",
+   "last_assistant_message": "Your org is out of usage"
+  },
+  "stop_failure_overloaded": {
+   "recorded": false,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "hook_event_name": "StopFailure",
+   "error": "overloaded",
+   "last_assistant_message": "API Error: Overloaded"
+  },
+  "stop_failure_server_error": {
+   "recorded": false,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "hook_event_name": "StopFailure",
+   "error": "server_error",
+   "last_assistant_message": "API Error: 500"
+  },
+  "stop_failure_authentication_failed": {
+   "recorded": false,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "hook_event_name": "StopFailure",
+   "error": "authentication_failed",
+   "last_assistant_message": "Invalid API key"
+  },
+  "session_end": {
+   "recorded": true,
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b",
+   "transcript_path": "transcript.jsonl",
+   "cwd": "/private/tmp/pastor-p3/probe/proj",
+   "prompt_id": "ac3ff15d-aec9-4ec9-b020-0e267e7492cc",
+   "hook_event_name": "SessionEnd",
+   "reason": "other"
+  },
+  "rate_limit_event": {
+   "recorded": true,
+   "type": "rate_limit_event",
+   "rate_limit_info": {
+    "status": "rejected",
+    "resetsAt": 1795356818,
+    "rateLimitType": "five_hour",
+    "isUsingOverage": false
+   },
+   "uuid": "69649135-b4e4-441d-940e-430181179449",
+   "session_id": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b"
+  }
+ },
+ "transcripts": {
+  "stop_failure_usage_limit": [
+   {
+    "type": "assistant",
+    "error": "rate_limit",
+    "apiError": "usage_limit_reached",
+    "apiErrorParams": {
+     "rate_limit_info": {
+      "status": "rejected",
+      "resetsAt": 1795356818,
+      "rateLimitType": "five_hour",
+      "isUsingOverage": false
+     }
+    },
+    "apiErrorStatus": 429,
+    "isApiErrorMessage": true,
+    "timestamp": "2026-11-22T13:14:02.163Z",
+    "sessionId": "6a4ac494-cc57-4023-ab52-fb54b1f29a9b"
+   }
+  ],
+  "stop_failure_rate_limit": [
+   {
+    "type": "assistant",
+    "error": "rate_limit",
+    "apiErrorType": "rate_limit_error",
+    "apiErrorStatus": 429,
+    "apiErrorIsTransient": false,
+    "isApiErrorMessage": true,
+    "timestamp": "2026-11-22T13:13:43.803Z",
+    "sessionId": "82fc723e-08c5-4890-b2fe-fb72063dc02b"
+   }
+  ]
+ }
+}

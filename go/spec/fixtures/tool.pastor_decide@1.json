@@ -1,0 +1,31 @@
+{
+  "valid": [
+    {
+      "thread": "t_01JDA0",
+      "act": "propose",
+      "text": "Add reason first",
+      "proposal": {
+        "steps": [
+          {
+            "step": 1,
+            "agent": "jesus/codex#01a1",
+            "does": "add reason to refund options",
+            "refs": [
+              "src/payments.py#refund"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.act",
+      "value": {
+        "thread": "t_01JDA0",
+        "act": "shout",
+        "text": "x"
+      }
+    }
+  ]
+}

@@ -1,0 +1,145 @@
+{
+  "name": "decision",
+  "source": "hub/decisions/engine.py and rules.py: one event per target where rules.py overrode the chart's, moves rules.py never takes removed",
+  "initial": "open",
+  "final": [
+    "closed",
+    "timed_out"
+  ],
+  "states": [
+    "open",
+    "context",
+    "resolving.peers",
+    "resolving.debate",
+    "resolving.first_come",
+    "resolving.pareto",
+    "escalated",
+    "agreed",
+    "vetoed",
+    "closed",
+    "timed_out"
+  ],
+  "events": [
+    "AGREE",
+    "ALL_SHARED_DEBATE",
+    "ALL_SHARED_FIRST_COME",
+    "ALL_SHARED_PARETO",
+    "ALL_SHARED_PEERS",
+    "CHANGE_TO_DEBATE",
+    "CHANGE_TO_FIRST_COME",
+    "CHANGE_TO_PEERS",
+    "CLOSE",
+    "DEADLINE",
+    "DEADLINE_ABSENT",
+    "DEADLINE_CONTROLLER",
+    "ESCALATE",
+    "NO_LEADER",
+    "OWNERS_DECIDE",
+    "OWNERS_SILENT_RULE",
+    "PARTY_JOINS_WITH_CONSENT",
+    "RECORD_WRITTEN",
+    "REOPEN",
+    "SHARE_CONTEXT",
+    "VETO"
+  ],
+  "transitions": {
+    "open": {
+      "SHARE_CONTEXT": "context",
+      "OWNERS_DECIDE": "agreed",
+      "DEADLINE": "escalated",
+      "DEADLINE_ABSENT": "timed_out"
+    },
+    "context": {
+      "OWNERS_DECIDE": "agreed",
+      "DEADLINE": "escalated",
+      "DEADLINE_ABSENT": "timed_out",
+      "ALL_SHARED_PEERS": "resolving.peers",
+      "ALL_SHARED_DEBATE": "resolving.debate",
+      "ALL_SHARED_FIRST_COME": "resolving.first_come",
+      "ALL_SHARED_PARETO": "resolving.pareto"
+    },
+    "resolving.peers": {
+      "OWNERS_DECIDE": "agreed",
+      "DEADLINE": "escalated",
+      "DEADLINE_ABSENT": "timed_out",
+      "PARTY_JOINS_WITH_CONSENT": "context",
+      "AGREE": "agreed",
+      "ESCALATE": "escalated",
+      "CHANGE_TO_DEBATE": "resolving.debate",
+      "CHANGE_TO_FIRST_COME": "resolving.first_come"
+    },
+    "resolving.debate": {
+      "OWNERS_DECIDE": "agreed",
+      "DEADLINE": "escalated",
+      "DEADLINE_ABSENT": "timed_out",
+      "PARTY_JOINS_WITH_CONSENT": "context",
+      "AGREE": "agreed",
+      "ESCALATE": "escalated",
+      "CHANGE_TO_PEERS": "resolving.peers",
+      "CHANGE_TO_FIRST_COME": "resolving.first_come"
+    },
+    "resolving.first_come": {
+      "OWNERS_DECIDE": "agreed",
+      "DEADLINE": "escalated",
+      "DEADLINE_ABSENT": "timed_out",
+      "PARTY_JOINS_WITH_CONSENT": "context",
+      "AGREE": "agreed",
+      "DEADLINE_CONTROLLER": "agreed",
+      "CHANGE_TO_PEERS": "resolving.peers",
+      "CHANGE_TO_DEBATE": "resolving.debate"
+    },
+    "resolving.pareto": {
+      "OWNERS_DECIDE": "agreed",
+      "DEADLINE": "escalated",
+      "DEADLINE_ABSENT": "timed_out",
+      "PARTY_JOINS_WITH_CONSENT": "context",
+      "NO_LEADER": "resolving.peers"
+    },
+    "escalated": {
+      "OWNERS_DECIDE": "agreed",
+      "OWNERS_SILENT_RULE": "agreed"
+    },
+    "agreed": {
+      "VETO": "vetoed",
+      "RECORD_WRITTEN": "closed"
+    },
+    "vetoed": {
+      "REOPEN": "context",
+      "CLOSE": "closed"
+    },
+    "closed": {},
+    "timed_out": {}
+  },
+  "guards": {
+    "open": {
+      "DEADLINE": "everyone present",
+      "DEADLINE_ABSENT": "a party is offline"
+    },
+    "context": {
+      "DEADLINE": "everyone present",
+      "DEADLINE_ABSENT": "a party is offline"
+    },
+    "resolving.peers": {
+      "DEADLINE": "everyone present",
+      "DEADLINE_ABSENT": "a party is offline"
+    },
+    "resolving.debate": {
+      "DEADLINE": "everyone present",
+      "DEADLINE_ABSENT": "a party is offline",
+      "ESCALATE": "an escalate act, or every round argued"
+    },
+    "resolving.first_come": {
+      "DEADLINE": "everyone present, and a suggestion waits",
+      "DEADLINE_ABSENT": "a party is offline",
+      "DEADLINE_CONTROLLER": "everyone present and no suggestion waits"
+    },
+    "resolving.pareto": {
+      "DEADLINE": "everyone present",
+      "DEADLINE_ABSENT": "a party is offline"
+    },
+    "vetoed": {
+      "REOPEN": "first veto",
+      "CLOSE": "a second veto, or the owners silent"
+    }
+  }
+}

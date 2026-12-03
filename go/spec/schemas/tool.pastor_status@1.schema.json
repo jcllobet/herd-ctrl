@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool.pastor_status@1",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false,
+  "description": "Show presence, open threads, pending decisions, and your task parts."
+}

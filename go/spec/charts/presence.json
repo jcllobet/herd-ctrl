@@ -1,0 +1,56 @@
+{
+  "name": "presence",
+  "source": "hub/registry/presence.py",
+  "initial": "offline",
+  "final": [],
+  "states": [
+    "offline",
+    "idle",
+    "asleep",
+    "busy_interruptible",
+    "busy_uninterruptible"
+  ],
+  "events": [
+    "HEARTBEAT",
+    "NO_HEARTBEAT_60S",
+    "PROMPT",
+    "RUN_END",
+    "SESSION_END",
+    "SESSION_START",
+    "TOOL_END",
+    "TOOL_START",
+    "TURN_END",
+    "WAKE",
+    "WEBHOOK_FAILS_3X",
+    "WEBHOOK_HEALTHY"
+  ],
+  "transitions": {
+    "offline": {
+      "SESSION_START": "idle",
+      "WEBHOOK_HEALTHY": "asleep",
+      "HEARTBEAT": "idle"
+    },
+    "idle": {
+      "PROMPT": "busy_interruptible",
+      "WAKE": "busy_interruptible",
+      "SESSION_END": "offline",
+      "NO_HEARTBEAT_60S": "offline"
+    },
+    "asleep": {
+      "WAKE": "busy_interruptible",
+      "WEBHOOK_FAILS_3X": "offline"
+    },
+    "busy_interruptible": {
+      "SESSION_END": "offline",
+      "NO_HEARTBEAT_60S": "offline",
+      "TOOL_START": "busy_uninterruptible",
+      "TURN_END": "idle",
+      "RUN_END": "asleep"
+    },
+    "busy_uninterruptible": {
+      "NO_HEARTBEAT_60S": "offline",
+      "TOOL_END": "busy_interruptible"
+    }
+  },
+  "guards": {}
+}

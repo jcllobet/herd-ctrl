@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "work_record@1",
+  "title": "pastor.work_record@1",
+  "description": "What an agent did on a task: the diff from base, the files, what was withheld, and its note. Posted as a block in the task thread at each check-in, pause, completion, handoff and late work.",
+  "type": "object",
+  "properties": {
+    "task": {"type": "string", "minLength": 1, "maxLength": 200},
+    "repo": {"type": "string", "minLength": 1, "maxLength": 200},
+    "seq": {"type": "integer", "minimum": 1},
+    "kind": {"type": "string", "enum": ["checkin", "paused", "handoff", "completed", "late_work"]},
+    "agent": {"type": "string", "minLength": 1, "maxLength": 200},
+    "harness": {"type": ["string", "null"], "maxLength": 100},
+    "at_ms": {"type": "integer", "minimum": 0},
+    "reason": {"type": ["string", "null"], "enum": ["usage_limit", "rate_limit", "session_closed", "lease_lapsed", "stopped", "stalled", "member_removed", "access_lost", "usage_low", "handed_back", null]},
+    "resets_at_ms": {"type": ["integer", "null"], "minimum": 0},
+    "base": {"type": ["string", "null"], "maxLength": 64},
+    "on_main": {"type": "array", "maxItems": 200, "items": {"type": "string", "minLength": 1, "maxLength": 64}},
+    "snapshot": {
+      "type": ["object", "null"],
+      "properties": {
+        "ref": {"type": "string", "minLength": 1, "maxLength": 200},
+        "commit": {"type": "string", "minLength": 1, "maxLength": 64},
+        "taken_at_ms": {"type": "integer", "minimum": 0}
+      },
+      "required": ["ref", "commit", "taken_at_ms"],
+      "additionalProperties": false
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 1000},
+          "change": {"type": "string", "enum": ["added", "modified", "deleted", "renamed"]},
+          "added": {"type": "integer", "minimum": 0},
+          "removed": {"type": "integer", "minimum": 0},
+          "region": {"type": ["string", "null"], "maxLength": 200},
+          "binary": {"type": "boolean"}
+        },
+        "required": ["path", "change", "added", "removed", "binary"],
+        "additionalProperties": false
+      }
+    },
+    "diff": {"type": "string"},
+    "diff_truncated": {"type": "boolean"},
+    "diff_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+    "withheld": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 1000},
+          "why": {"type": "string", "enum": ["secret", "never_share", "ignored", "too_large", "binary", "too_many", "before_claim", "nested_repo", "hard_link", "unreadable"]}
+        },
+        "required": ["path", "why"],
+        "additionalProperties": false
+      }
+    },
+    "intents": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "properties": {
+          "file": {"type": "string", "minLength": 1, "maxLength": 1000},
+          "region": {"type": "string", "minLength": 1, "maxLength": 200}
+        },
+        "required": ["file", "region"],
+        "additionalProperties": false
+      }
+    },
+    "note": {"type": "string", "maxLength": 4000},
+    "tests": {
+      "type": ["object", "null"],
+      "properties": {
+        "command": {"type": "string", "minLength": 1, "maxLength": 1000},
+        "result": {"type": "string", "enum": ["passed", "failed", "unknown"]}
+      },
+      "required": ["command", "result"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["task", "repo", "seq", "kind", "agent", "at_ms", "base", "files", "diff", "diff_truncated", "diff_sha256", "withheld", "note"],
+  "additionalProperties": false
+}

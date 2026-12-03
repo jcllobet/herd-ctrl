@@ -1,0 +1,42 @@
+{
+  "name": "member",
+  "source": "hub/network/members.py",
+  "initial": "outside",
+  "final": [],
+  "states": [
+    "outside",
+    "invited",
+    "member",
+    "removed"
+  ],
+  "events": [
+    "ACCEPT",
+    "FOUND",
+    "INVITE",
+    "REMOVE"
+  ],
+  "transitions": {
+    "outside": {
+      "INVITE": "invited",
+      "FOUND": "member"
+    },
+    "invited": {
+      "INVITE": "invited",
+      "ACCEPT": "member"
+    },
+    "member": {
+      "REMOVE": "removed"
+    },
+    "removed": {
+      "INVITE": "invited"
+    }
+  },
+  "guards": {
+    "invited": {
+      "ACCEPT": "before the invite expires"
+    },
+    "member": {
+      "REMOVE": "another member remains"
+    }
+  }
+}

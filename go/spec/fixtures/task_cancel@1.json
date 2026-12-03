@@ -1,0 +1,23 @@
+{
+  "valid": [
+    {
+      "reason": "not needed any more"
+    },
+    {
+      "reason": "done in another task",
+      "by": "jesus"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.reason",
+      "value": {}
+    },
+    {
+      "path": "$.reason",
+      "value": {
+        "reason": ""
+      }
+    }
+  ]
+}

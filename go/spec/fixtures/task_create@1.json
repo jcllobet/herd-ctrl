@@ -1,0 +1,27 @@
+{
+  "valid": [
+    {
+      "text": "Add the refunds CSV export"
+    },
+    {
+      "text": "Fix CSV quoting",
+      "space": "github.com/acme/payments"
+    },
+    {
+      "title": "Retry failed refunds",
+      "text": "Refunds that fail with a 5xx are retried three times."
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.text",
+      "value": {}
+    },
+    {
+      "path": "$.text",
+      "value": {
+        "text": ""
+      }
+    }
+  ]
+}

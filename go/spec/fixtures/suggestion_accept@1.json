@@ -1,0 +1,17 @@
+{
+  "valid": [
+    {},
+    {
+      "note": "Yes, with the retry in the client",
+      "by": "jesus"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.reason",
+      "value": {
+        "reason": "no such field"
+      }
+    }
+  ]
+}

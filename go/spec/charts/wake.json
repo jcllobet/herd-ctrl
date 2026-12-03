@@ -1,0 +1,37 @@
+{
+  "name": "wake",
+  "source": "hub/delivery/wakes.py (implicit, read from its SQL)",
+  "initial": "queued",
+  "final": [
+    "claimed",
+    "expired"
+  ],
+  "states": [
+    "queued",
+    "handed",
+    "claimed",
+    "expired"
+  ],
+  "events": [
+    "CLAIM",
+    "DEADLINE",
+    "HAND_OVER",
+    "REDELIVER"
+  ],
+  "transitions": {
+    "queued": {
+      "HAND_OVER": "handed",
+      "CLAIM": "claimed",
+      "DEADLINE": "expired"
+    },
+    "handed": {
+      "HAND_OVER": "handed",
+      "CLAIM": "claimed",
+      "REDELIVER": "queued",
+      "DEADLINE": "expired"
+    },
+    "claimed": {},
+    "expired": {}
+  },
+  "guards": {}
+}

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tool.pastor_task@1",
+  "type": "object",
+  "properties": {
+    "action": {
+      "type": "string",
+      "enum": [
+        "create",
+        "claim",
+        "show",
+        "renew",
+        "checkin",
+        "complete",
+        "pause",
+        "resume",
+        "records"
+      ]
+    },
+    "task": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4000
+    },
+    "record": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Work on a task in your repository: create one with a title and the text that says what to do, claim it, renew it, check in, complete or pause it, resume it, show it, or read its records. To check in, complete or pause, pass text saying what is done and what is next: Pastor builds the work record from your checkout. Pass record, a pastor.work_record@1, only where Pastor cannot build one, as for a hosted agent with no checkout. task is the task's id, which create answers. The claim stays with Pastor.",
+  "required": [
+    "action"
+  ]
+}

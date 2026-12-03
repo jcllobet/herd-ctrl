@@ -1,0 +1,13 @@
+{
+  "valid": [
+    {}
+  ],
+  "invalid": [
+    {
+      "path": "$.verbose",
+      "value": {
+        "verbose": true
+      }
+    }
+  ]
+}

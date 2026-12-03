@@ -1,0 +1,16 @@
+{
+  "valid": [
+    {
+      "reason": "I am back in ten minutes"
+    },
+    {}
+  ],
+  "invalid": [
+    {
+      "path": "$.reason",
+      "value": {
+        "reason": 7
+      }
+    }
+  ]
+}

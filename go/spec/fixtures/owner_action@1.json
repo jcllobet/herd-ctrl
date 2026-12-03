@@ -1,0 +1,23 @@
+{
+  "valid": [
+    {
+      "decision": "d_01JDA0",
+      "choice": "veto"
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.choice",
+      "value": {
+        "decision": "d_01JDA0",
+        "choice": "ignore"
+      }
+    },
+    {
+      "path": "$.decision",
+      "value": {
+        "choice": "veto"
+      }
+    }
+  ]
+}

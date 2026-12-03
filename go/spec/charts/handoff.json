@@ -1,0 +1,39 @@
+{
+  "name": "handoff",
+  "source": "hub/watcher/chart.py, TASK_MOVED removed (an offered task moves only by CLAIM_HANDOFF, RESUME, VETO or OFFER_EXPIRED)",
+  "initial": "open",
+  "final": [
+    "claimed",
+    "vetoed",
+    "closed",
+    "expired"
+  ],
+  "states": [
+    "open",
+    "claimed",
+    "vetoed",
+    "closed",
+    "expired"
+  ],
+  "events": [
+    "CLAIM",
+    "DEADLINE",
+    "RESUME",
+    "VETO",
+    "WITHDRAW"
+  ],
+  "transitions": {
+    "open": {
+      "CLAIM": "claimed",
+      "VETO": "vetoed",
+      "RESUME": "closed",
+      "WITHDRAW": "closed",
+      "DEADLINE": "expired"
+    },
+    "claimed": {},
+    "vetoed": {},
+    "closed": {},
+    "expired": {}
+  },
+  "guards": {}
+}

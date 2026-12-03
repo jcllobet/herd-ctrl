@@ -1,0 +1,39 @@
+{
+  "valid": [
+    {
+      "id": "01JDA0Q3ZB8M2N6P4R7T9V1X3Y",
+      "space": "github.com/jcllobet/pastor-ai",
+      "at_ms": 1795239000000,
+      "type": "message.sent",
+      "actor": "jesus/codex#01a1",
+      "thread": "t_01JDA0",
+      "data": {}
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.type",
+      "value": {
+        "id": "01J",
+        "space": "github.com/jcllobet/pastor-ai",
+        "at_ms": 1,
+        "type": "message.lost",
+        "actor": "hub",
+        "thread": null,
+        "data": {}
+      }
+    },
+    {
+      "path": "$.data",
+      "value": {
+        "id": "01J",
+        "space": "github.com/jcllobet/pastor-ai",
+        "at_ms": 1,
+        "type": "message.sent",
+        "actor": "hub",
+        "thread": null,
+        "data": []
+      }
+    }
+  ]
+}

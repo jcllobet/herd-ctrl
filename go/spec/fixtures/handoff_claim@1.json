@@ -1,0 +1,13 @@
+{
+  "valid": [
+    {}
+  ],
+  "invalid": [
+    {
+      "path": "$.agent",
+      "value": {
+        "agent": "jan/claude"
+      }
+    }
+  ]
+}

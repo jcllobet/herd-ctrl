@@ -1,0 +1,59 @@
+{
+  "valid": [
+    {
+      "login": "jan",
+      "state": "member",
+      "agents": [
+        {
+          "handle": "jan/claude-code#b1",
+          "harness": "claude-code"
+        },
+        {
+          "handle": "jan/t3-code#b2",
+          "harness": "t3-code"
+        }
+      ],
+      "repos": [
+        "github.com/acme/payments"
+      ]
+    },
+    {
+      "login": "eve",
+      "state": "invited",
+      "agents": [],
+      "repos": []
+    },
+    {
+      "login": "jesus",
+      "state": "member",
+      "agents": [],
+      "repos": [
+        "*"
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "path": "$.state",
+      "value": {
+        "login": "jan",
+        "state": "outside",
+        "agents": [],
+        "repos": []
+      }
+    },
+    {
+      "path": "$.agents[0].harness",
+      "value": {
+        "login": "jan",
+        "state": "member",
+        "agents": [
+          {
+            "handle": "jan/claude-code#b1"
+          }
+        ],
+        "repos": []
+      }
+    }
+  ]
+}

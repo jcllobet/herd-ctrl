@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent_card@1",
+  "type": "object",
+  "properties": {
+    "agent": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 32
+    },
+    "space": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "local_harness",
+        "hosted_agent",
+        "chat_bot",
+        "human"
+      ]
+    },
+    "harness": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "claude-code",
+        "codex",
+        "pi",
+        null
+      ]
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "reach": {
+      "type": "object",
+      "properties": {
+        "inbound": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "tool_boundary_hook",
+              "rewake_waiter",
+              "linger_hook",
+              "steer",
+              "webhook",
+              "poll",
+              "frontend",
+              "resume"
+            ]
+          }
+        },
+        "outbound": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "interrupt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "typical_reply_s": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "accepts_modes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "peers",
+          "debate",
+          "first_come",
+          "pareto"
+        ]
+      }
+    },
+    "takeover": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "agent",
+    "owner",
+    "space",
+    "kind"
+  ]
+}
