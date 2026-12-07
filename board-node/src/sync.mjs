@@ -58,9 +58,11 @@ function buildSessionBlocks(text, boardMessageId) {
 
 /**
  * Build upstream Slack/GitHub/Linear sync adapters from environment configuration.
- * Supports many-to-1 Slack channels (e.g. `#skunkworks-agents` mirroring multiple `repo/*` channels with
+ * Supports many-to-1 Slack channels (e.g. `#remotely-agents` mirroring multiple `repo/*` channels with
  * `` `repo` `` root prefixes, plus `#skunkworks-sessions` for `sessions/*`) while inheriting all upstream
  * retry, file-upload, unfurl, email-mention, read, and join behavior.
+ * A board channel listed under several Slack channels posts new roots to the last one listed; earlier
+ * entries still import Slack replies and roots, so a retired channel can stay first in the map.
  */
 export function buildSyncConfig(env, boardOrigin) {
   const sync = {}
@@ -132,6 +134,7 @@ export function buildSyncConfig(env, boardOrigin) {
 
     // Resolve #name -> Slack channel ID lazily on first inbound event (outbound uses resolveChannel inside upstream)
     const idToBoards = new Map()
+    const keyToId = new Map()
     let resolvedOnce = false
     async function ensureChannelIds() {
       if (resolvedOnce) return
@@ -145,10 +148,14 @@ export function buildSyncConfig(env, boardOrigin) {
         for (const [slackKey, list] of bySlackName.entries()) {
           const cid = nameToId.get(slackKey) || slackKey
           idToBoards.set(cid, list)
+          keyToId.set(slackKey, cid)
         }
       } catch (err) {
         console.warn('slack channel ID resolution failed:', err.message)
-        for (const [slackKey, list] of bySlackName.entries()) idToBoards.set(slackKey, list)
+        for (const [slackKey, list] of bySlackName.entries()) {
+          idToBoards.set(slackKey, list)
+          keyToId.set(slackKey, slackKey)
+        }
       }
     }
 
@@ -179,7 +186,7 @@ export function buildSyncConfig(env, boardOrigin) {
       }
       const slackDest = byBoard.get(msg.channel)
       const shared = Boolean(slackDest && (bySlackName.get(slackDest)?.length ?? 0) > 1)
-      const cid = (slackDest && [...idToBoards.entries()].find(([, list]) => list.includes(msg.channel))?.[0]) || slackDest
+      const cid = (slackDest && keyToId.get(slackDest)) || slackDest
       if (cid && msg.re === null) boardIdByKey.set(`last:${cid}`, msg.id)
       if (shared) {
         const tag = `\`${shortRepoLabel(msg.channel)}\``
