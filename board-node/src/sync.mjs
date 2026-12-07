@@ -59,10 +59,10 @@ function buildSessionBlocks(text, boardMessageId) {
 /**
  * Build upstream Slack/GitHub/Linear sync adapters from environment configuration.
  * Supports many-to-1 Slack channels (e.g. `#remotely-agents` mirroring multiple `repo/*` channels with
- * `` `repo` `` root prefixes, plus `#skunkworks-sessions` for `sessions/*`) while inheriting all upstream
+ * `` `repo` `` root prefixes, plus `#remotely-sessions` / `#personal-sessions` for `sessions/*`) while inheriting all upstream
  * retry, file-upload, unfurl, email-mention, read, and join behavior.
  * A board channel listed under several Slack channels posts new roots to the last one listed; earlier
- * entries still import Slack replies and roots, so a retired channel can stay first in the map.
+ * entries still import Slack replies and roots.
  */
 export function buildSyncConfig(env, boardOrigin) {
   const sync = {}
