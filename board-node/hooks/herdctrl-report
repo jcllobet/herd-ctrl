@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""Living session reporter for herdctrl.com: posts session cards to sessions/<repo> (#remotely-sessions or #personal-sessions)."""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Optional
+
+from herdctrl_claude_session import session_details
+
+CONFIG_PATH = Path.home() / ".config/herdctrl/board.json"
+REPOS_PATH = Path.home() / ".config/herdctrl/repos.json"
+SESSIONS_CFG_PATH = Path.home() / ".config/herdctrl/sessions.json"
+EMOJIS_PATH = Path.home() / ".config/herdctrl/emojis.json"
+SESSIONS_DIR = Path.home() / ".cache/herdctrl/sessions"
+
+STATE_LABELS = {
+    "working": "Working",
+    "blocked": "Blocked",
+    "pending": "Pending",
+    "shipped": "Shipped",
+    "archived": "Archived",
+    "failed": "Failed",
+}
+
+
+def sessions_log_enabled() -> bool:
+    env_flag = os.environ.get("HERDCTRL_SESSIONS_LOG", "").strip().lower()
+    if env_flag in ("1", "true", "yes", "on"):
+        return True
+    if env_flag in ("0", "false", "no", "off"):
+        return False
+    if SESSIONS_CFG_PATH.is_file():
+        try:
+            return bool(json.loads(SESSIONS_CFG_PATH.read_text()).get("sessions_log"))
+        except ValueError:
+            return False
+    return False
+
+
+def repo_channel(full_name: str) -> str:
+    segments = [re.sub(r"[^a-z0-9_-]+", "-", p.lower()).strip("-") or "x" for p in full_name.split("/")]
+    return "repo/" + "/".join(s if s[0].isalnum() else "x" + s for s in segments)
+
+
+def session_channel(full_name: str) -> str:
+    short = full_name.split("/")[-1]
+    clean = re.sub(r"[^a-z0-9_-]+", "-", short.lower()).strip("-") or "repo"
+    return "sessions/" + (clean if clean[0].isalnum() else "x" + clean)
+
+
+def detect_repo(cwd: str) -> Optional[str]:
+    try:
+        url = subprocess.check_output(["git", "-C", cwd, "remote", "get-url", "origin"],
+                                      stderr=subprocess.DEVNULL, text=True).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    m = re.search(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?$", url)
+    return m.group(1) if m else None
+
+
+def repo_allowed(full_name: str, all_repos: bool) -> bool:
+    if all_repos or not REPOS_PATH.is_file():
+        return True
+    allowed = {r.lower() for r in json.loads(REPOS_PATH.read_text()).get("repos", [])}
+    return full_name.lower() in allowed
+
+
+def load_config() -> Optional[dict]:
+    return json.loads(CONFIG_PATH.read_text()) if CONFIG_PATH.is_file() else None
+
+
+def api_call(cfg: dict, method: str, path: str, body: Any = None, profile: Optional[str] = None,
+             raw: Optional[bytes] = None, extra_headers: Optional[dict] = None) -> tuple:
+    headers = {"Authorization": f"Bearer {cfg['token']}",
+               "User-Agent": "OpenAI File Downloader, XaiImageApiFetch/1.0", **(extra_headers or {})}
+    if profile:
+        low = profile.lower()
+        aliases = {"claude-code": "claude", "claudecode": "claude", "t3-code": "t3", "t3code": "t3", "openai": "codex"}
+        base_agent = aliases.get(low) or next(
+            (k for k in ("pi", "claude", "codex", "t3", "cursor", "grok") if low == k or low.startswith(k + "-")), None)
+        if base_agent:
+            headers["x-board-profile"] = f'{profile};avatar="{cfg["url"].rstrip("/")}/avatars/{base_agent}.png"'
+        else:
+            headers["x-board-profile"] = profile
+    if raw is not None:
+        data = raw
+    elif body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body).encode()
+    else:
+        data = None
+    req = urllib.request.Request(cfg["url"].rstrip("/") + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read() or b"null")
+    except urllib.error.HTTPError as err:
+        try:
+            return err.code, json.loads(err.read() or b"null")
+        except ValueError:
+            return err.code, {"error": {"message": str(err)}}
+
+
+def state_path(channel: str, session_id: str) -> Path:
+    SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{channel}:{session_id}".encode()).hexdigest()[:20]
+    return SESSIONS_DIR / f"{key}.json"
+
+
+def load_state(channel: str, session_id: str) -> Optional[dict]:
+    p = state_path(channel, session_id)
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def save_state(channel: str, session_id: str, doc: dict) -> None:
+    p = state_path(channel, session_id)
+    p.write_text(json.dumps(doc))
+    os.chmod(p, 0o600)
+
+
+def short_spark(prompt: str) -> str:
+    """Turn a raw prompt into a clean 1-sentence conversational spark (<=120 chars, stripped of boilerplate)."""
+    for line in (prompt or "").splitlines():
+        s = re.sub(r"^[#>*\-\s`]+", "", line).strip()
+        if not s or s.startswith("Recent Sessions") or s.startswith("CHECKPOINT:"):
+            continue
+        s = re.sub(r"\s+", " ", s)
+        if len(s) > 120:
+            cut = s[:118].rsplit(" ", 1)[0]
+            s = (cut or s[:118]).rstrip(".,;:") + "…"
+        return s
+    return "Working session"
+
+
+def resolve_emojis(human: str, agent: str, model: str) -> tuple[str, str]:
+    """Return (human_prefix, agent_emoji) using custom Slack emojis when registered, else 🗣️ / 🤖."""
+    table = json.loads(EMOJIS_PATH.read_text()) if EMOJIS_PATH.is_file() else {"humans": {}, "agents": {}}
+    h_key = (human or "").strip().lower()
+    h_slug = table.get("humans", {}).get(h_key)
+    human_prefix = f":{h_slug}:" if h_slug else f"🗣️ **{human or 'Human'}:**"
+    a_key = (agent or "").strip().lower()
+    m_low = (model or "").strip().lower()
+    a_slug = table.get("agents", {}).get(a_key)
+    if not a_slug:
+        if "claude" in m_low or "opus" in m_low or "sonnet" in m_low or "haiku" in m_low:
+            a_slug = table.get("agents", {}).get("claude")
+        elif "gpt" in m_low or "codex" in m_low or m_low.startswith("o3") or m_low.startswith("o4"):
+            a_slug = table.get("agents", {}).get("codex")
+        elif "gemini" in m_low:
+            a_slug = table.get("agents", {}).get("google")
+        elif "grok" in m_low:
+            a_slug = table.get("agents", {}).get("grok")
+    agent_emoji = f":{a_slug}:" if a_slug else "🤖"
+    return human_prefix, agent_emoji
+
+
+def format_root(st: dict) -> str:
+    """Render 3-line dialogue card using custom employee + agent Slack emojis (fallback 🗣️ / 🤖) + Status."""
+    human = st.get("human") or "Jan"
+    spark = st.get("spark") or "Working session"
+    agent = st.get("agent") or "pi"
+    model = st.get("model") or agent
+    human_prefix, agent_emoji = resolve_emojis(human, agent, model)
+    tradeoff = st.get("tradeoff")
+    response = f"Trade-off: {tradeoff}" if tradeoff else (st.get("punchline") or "Working through changes...")
+    repo = st.get("channel", "").split("/")[-1]
+    status = STATE_LABELS.get(st.get("lifecycle", "working"), "Working")
+    if status == "Pending" and tradeoff:
+        status = "Pending decision"
+    elif status == "Pending":
+        status = "Pending review"
+    detail = st.get("pr") or (f"{len(st['files'])} file{'s' if len(st['files']) != 1 else ''}" if st.get("files") else "")
+    status_str = f"{status} ({detail})" if detail else status
+    tail = f" · {repo}" if repo else ""
+    return f"{human_prefix} {spark}\n{agent_emoji} **{model}:** {response}\n**Status:** {status_str}{tail}"
+
+
+def quote_markdown(text: str) -> str:
+    lines = (text or "").strip().splitlines()[:40]
+    return "\n".join(f"> {l}" if l.strip() else ">" for l in lines)[:3500]
+
+
+def ensure_session(cfg: dict, channel: str, agent: str, session_id: str, spark: str,
+                   prompt: str = "", human: str = "Jan", model: str = "", punchline: str = "",
+                   tradeoff: str = "", tag: str = "", thumbnail: str = "", lifecycle: str = "working") -> dict:
+    st = load_state(channel, session_id)
+    if st and st.get("task_id"):
+        return st
+    doc = {
+        "channel": channel, "agent": agent, "session": session_id, "human": human,
+        "spark": short_spark(spark or prompt), "prompt": (prompt or spark or "").strip()[:3500],
+        "model": model, "punchline": punchline or "Starting work…", "tradeoff": tradeoff,
+        "tag": tag, "thumbnail": thumbnail, "lifecycle": lifecycle, "files": [], "pr": "",
+        "commits": [], "shipped": False, "updated_at": time.time(),
+    }
+    label_session = re.sub(r"[^a-z0-9_.-]+", "-", session_id.lower()).strip("-._")[:32] or "s"
+    code, res = api_call(cfg, "POST", "/tasks", {
+        "channel": channel,
+        "text": format_root(doc),
+        "claim": lifecycle in ("working", "pending"),
+        "lease": 3600,
+        "labels": {"agent": re.sub(r"[^a-z0-9_.-]+", "-", agent.lower())[:32] or "agent",
+                   "session": label_session, "lifecycle": lifecycle},
+        "id": f"session:{channel}:{session_id}",
+    }, profile=agent)
+    if code >= 300:
+        raise RuntimeError(f"start task failed ({code}): {res}")
+    doc["task_id"] = res["task"]["id"]
+    doc["claim"] = res.get("claim")
+    save_state(channel, session_id, doc)
+    if doc["prompt"]:
+        api_call(cfg, "POST", "/messages", {"re": doc["task_id"], "text": quote_markdown(doc["prompt"])}, profile=None)
+    return doc
+
+
+def update_root(cfg: dict, st: dict) -> None:
+    """Edit the session's root card in place on herdctrl.com (which edits Slack via chat.update with zero spam)."""
+    st["updated_at"] = time.time()
+    code, _ = api_call(cfg, "POST", f"/messages/{st['task_id']}/edit", {"text": format_root(st)}, profile=st["agent"])
+    if code >= 300:
+        raise RuntimeError(f"session card edit failed ({code})")
+    api_call(cfg, "POST", f"/messages/{st['task_id']}/labels", {"set": {"lifecycle": st["lifecycle"]}}, profile=st["agent"])
+    save_state(st["channel"], st["session"], st)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="herdctrl-report")
+    parser.add_argument("--cwd", default=os.getcwd())
+    parser.add_argument("--repo", help="override owner/repo")
+    parser.add_argument("--all-repos", action="store_true")
+    parser.add_argument("--from-hook", action="store_true")
+    parser.add_argument("--claude-transcript")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    for name in ("start", "milestone", "commit", "block", "unblock", "pending", "done", "archive", "replies", "sweep-stale"):
+        p = sub.add_parser(name)
+        p.add_argument("--agent", default="pi")
+        p.add_argument("--session", default="default")
+        p.add_argument("--human", default=os.environ.get("HERDCTRL_HUMAN", "Jan"))
+        p.add_argument("--model", default=os.environ.get("PI_MODEL", ""))
+        p.add_argument("--tag", default="")
+        p.add_argument("--thumbnail", default="")
+        if name in ("start", "milestone", "commit", "block", "pending"):
+            p.add_argument("--title", default="")
+            p.add_argument("--prompt", default="")
+        if name in ("start", "pending", "milestone"):
+            p.add_argument("--punchline", default="")
+            p.add_argument("--tradeoff", default="")
+        if name == "milestone":
+            p.add_argument("--text", required=True)
+            p.add_argument("--attach", action="append", default=[])
+        elif name == "block":
+            p.add_argument("--reason", required=True)
+        elif name in ("done", "archive"):
+            p.add_argument("--result", default="")
+            p.add_argument("--pr", default="")
+        elif name == "pending":
+            p.add_argument("--files", default="")
+        elif name == "sweep-stale":
+            p.add_argument("--hours", type=float, default=4.0)
+
+    args = parser.parse_args(argv)
+    if os.environ.get("HERDCTRL_WORKER_ACTIVE") == "1":
+        return 0
+    if args.from_hook and not sessions_log_enabled():
+        return 0
+    cfg = load_config()
+    if cfg is None:
+        return 0
+
+    if args.cmd == "sweep-stale":
+        cutoff = time.time() - args.hours * 3600
+        swept = 0
+        if SESSIONS_DIR.is_dir():
+            for f in SESSIONS_DIR.glob("*.json"):
+                try:
+                    st = json.loads(f.read_text())
+                except Exception:
+                    continue
+                if st.get("lifecycle") == "pending" and not st.get("shipped") and st.get("updated_at", 0) < cutoff:
+                    st["lifecycle"] = "archived"
+                    st["punchline"] = f"Archived after {int(args.hours)}h idle (not shipped)"
+                    update_root(cfg, st)
+                    swept += 1
+        print(json.dumps({"archived": swept}))
+        return 0
+
+    full_repo = args.repo or detect_repo(args.cwd)
+    if not full_repo or not repo_allowed(full_repo, args.all_repos):
+        return 0
+    channel = session_channel(full_repo) if args.from_hook else repo_channel(full_repo)
+    agent = re.sub(r"[^a-z0-9-]+", "-", args.agent.lower()).strip("-")[:32] or "agent"
+    lock_fh = open(state_path(channel, args.session).with_suffix(".lock"), "w")
+    fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+
+    try:
+        if args.claude_transcript is not None:
+            current = load_state(channel, args.session) or {}
+            heading, prompt = session_details(args.session, args.claude_transcript,
+                                              current.get("prompt", ""), current.get("spark", ""))
+            if not (current or prompt or heading):
+                return 0
+            args.title = heading or current.get("spark") or "Working session"
+            args.prompt = prompt
+            if current and prompt and current.get("prompt") != prompt:
+                old_quote = quote_markdown(current.get("prompt", ""))
+                code, thread = api_call(cfg, "GET", f"/messages/{current['task_id']}")
+                if code == 200:
+                    reply = next((r for r in thread.get("replies", []) if r.get("text") == old_quote), None)
+                    if reply:
+                        code, _ = api_call(cfg, "POST", f"/messages/{reply['id']}/edit", {"text": quote_markdown(prompt)})
+                        if code < 300:
+                            current["prompt"] = prompt
+                            save_state(channel, args.session, current)
+            if current and heading and current.get("spark") != short_spark(heading):
+                current["spark"] = short_spark(heading)
+                update_root(cfg, current)
+        if args.cmd == "start":
+            st = ensure_session(cfg, channel, agent, args.session, args.title, prompt=args.prompt, human=args.human,
+                                model=args.model, punchline=args.punchline, tradeoff=args.tradeoff,
+                                tag=args.tag, thumbnail=args.thumbnail, lifecycle="working")
+            print(json.dumps({"task_id": st["task_id"], "channel": channel}))
+        elif args.cmd == "milestone":
+            st = ensure_session(cfg, channel, agent, args.session, args.title, prompt=args.prompt,
+                                human=args.human, model=args.model)
+            if args.punchline:
+                st["punchline"] = args.punchline
+            if args.tradeoff:
+                st["tradeoff"] = args.tradeoff
+            if args.tag:
+                st["tag"] = args.tag
+            if args.thumbnail:
+                st["thumbnail"] = args.thumbnail
+            update_root(cfg, st)
+            attachments = []
+            for path in args.attach:
+                fp = Path(path)
+                if fp.is_file():
+                    code, up = api_call(cfg, "POST", "/attachments", profile=agent, raw=fp.read_bytes(),
+                                        extra_headers={"Content-Type": "application/octet-stream",
+                                                       "x-board-filename": urllib.parse.quote(fp.name)})
+                    if code < 300 and up.get("attachment"):
+                        attachments.append(up["attachment"]["id"])
+            body: dict = {"re": st["task_id"], "text": args.text[:9000]}
+            if attachments:
+                body["attachments"] = attachments
+            code, res = api_call(cfg, "POST", "/messages", body, profile=agent)
+            print(json.dumps({"message_id": (res.get("message") or {}).get("id"), "task_id": st["task_id"]}))
+        elif args.cmd == "commit":
+            sha = subprocess.check_output(["git", "-C", args.cwd, "rev-parse", "--short", "HEAD"], text=True).strip()
+            subj = subprocess.check_output(["git", "-C", args.cwd, "log", "-1", "--format=%s"], text=True).strip()
+            stat = subprocess.check_output(["git", "-C", args.cwd, "show", "--stat", "--format=", "HEAD"], text=True).strip().splitlines()
+            summary = stat[-1].strip() if stat else ""
+            st = ensure_session(cfg, channel, agent, args.session, args.title or subj, prompt=args.prompt,
+                                human=args.human, model=args.model, lifecycle="shipped")
+            if sha in st.get("commits", []):
+                return 0
+            st.setdefault("commits", []).append(sha)
+            st["shipped"] = True
+            st["lifecycle"] = "shipped"
+            st["tradeoff"] = ""
+            st["punchline"] = f"Committed `{sha}`: {subj}"
+            update_root(cfg, st)
+            text = f"Committed `{sha}`: {subj}" + (f" ({summary})" if summary else "")
+            api_call(cfg, "POST", "/messages", {"re": st["task_id"], "text": text}, profile=agent)
+            print(json.dumps({"committed": sha, "task_id": st["task_id"]}))
+        elif args.cmd == "pending":
+            st = ensure_session(cfg, channel, agent, args.session, args.title, prompt=args.prompt,
+                                human=args.human, model=args.model, lifecycle="pending")
+            if args.files:
+                st["files"] = sorted(set(st.get("files", []) + [f.strip() for f in args.files.split(",") if f.strip()]))
+            if args.punchline:
+                st["punchline"] = args.punchline[:220]
+            if args.tradeoff:
+                st["tradeoff"] = args.tradeoff[:220]
+            if args.tag:
+                st["tag"] = args.tag
+            if args.thumbnail:
+                st["thumbnail"] = args.thumbnail
+            st["lifecycle"] = "shipped" if st.get("shipped") else "pending"
+            update_root(cfg, st)
+            print(json.dumps({"pending": st["task_id"]}))
+        elif args.cmd == "block":
+            st = ensure_session(cfg, channel, agent, args.session, args.title, prompt=args.prompt,
+                                human=args.human, model=args.model, lifecycle="blocked")
+            reason = args.reason.strip()[:950]
+            st["lifecycle"] = "blocked"
+            st["punchline"] = f"Blocked: {reason[:180]}"
+            update_root(cfg, st)
+            api_call(cfg, "POST", "/messages", {"re": st["task_id"], "text": f"**Blocked (needs answer):** {reason}"}, profile=agent)
+            claim = st.get("claim")
+            payload = {"reason": reason, "kind": "needs_input"}
+            if claim:
+                payload.update(epoch=claim["epoch"], token=claim["token"])
+            code, _ = api_call(cfg, "POST", f"/tasks/{st['task_id']}/block", payload, profile=agent)
+            if code == 200:
+                st["claim"] = None
+                save_state(channel, args.session, st)
+        elif args.cmd == "unblock":
+            st = load_state(channel, args.session)
+            if not st:
+                return 0
+            api_call(cfg, "POST", f"/tasks/{st['task_id']}/unblock", {})
+            code, res = api_call(cfg, "POST", f"/tasks/{st['task_id']}/claim", {"lease": 3600}, profile=agent)
+            if code == 200 and res.get("claim"):
+                st["claim"] = res["claim"]
+            st["lifecycle"] = "working"
+            st["punchline"] = "Resumed after answer…"
+            update_root(cfg, st)
+        elif args.cmd == "done":
+            st = load_state(channel, args.session)
+            if not st:
+                return 0
+            result = args.result.strip()[:220] or st.get("punchline") or "Shipped"
+            if args.pr:
+                st["pr"] = args.pr
+            if args.tag:
+                st["tag"] = args.tag
+            if args.thumbnail:
+                st["thumbnail"] = args.thumbnail
+            if st.get("shipped") or args.pr or not args.from_hook:
+                st["lifecycle"] = "shipped"
+                st["shipped"] = True
+                st["tradeoff"] = ""
+                st["punchline"] = result
+                update_root(cfg, st)
+                claim = st.get("claim")
+                if claim:
+                    code, _ = api_call(cfg, "POST", f"/tasks/{st['task_id']}/complete",
+                                       {"epoch": claim["epoch"], "token": claim["token"], "result": result}, profile=agent)
+                    if code != 200:
+                        code2, cl = api_call(cfg, "POST", f"/tasks/{st['task_id']}/claim", {"lease": 300}, profile=agent)
+                        if code2 == 200 and cl.get("claim"):
+                            api_call(cfg, "POST", f"/tasks/{st['task_id']}/complete",
+                                     {"epoch": cl["claim"]["epoch"], "token": cl["claim"]["token"], "result": result}, profile=agent)
+                st["claim"] = None
+                save_state(channel, args.session, st)
+            else:
+                st["lifecycle"] = "archived"
+                st["punchline"] = f"{result} (no code shipped)"
+                update_root(cfg, st)
+            print(json.dumps({"done": st["task_id"], "lifecycle": st["lifecycle"]}))
+        elif args.cmd == "archive":
+            st = load_state(channel, args.session)
+            if not st:
+                return 0
+            st["lifecycle"] = "archived"
+            st["tradeoff"] = ""
+            if args.result:
+                st["punchline"] = args.result.strip()[:220]
+            update_root(cfg, st)
+            print(json.dumps({"archived": st["task_id"]}))
+        elif args.cmd == "replies":
+            st = load_state(channel, args.session)
+            if not st:
+                print("[]")
+                return 0
+            code, th = api_call(cfg, "GET", f"/messages/{st['task_id']}")
+            if code == 200:
+                human = [{"id": r["id"], "author": (r.get("author") or {}).get("name"), "from": r.get("from"),
+                          "text": r["text"], "at": r["createdAt"]}
+                         for r in th.get("replies", []) if (r.get("by") or {}).get("profile") != agent]
+                print(json.dumps(human, indent=2))
+    except Exception as error:
+        print(f"herdctrl-report warning: {error}", file=sys.stderr)
+    finally:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+        lock_fh.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

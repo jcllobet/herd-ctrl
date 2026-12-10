@@ -24,3 +24,17 @@ SOURCE_URL=https://herdctrl.com/api/board SOURCE_TOKEN=... \
 TARGET_URL=http://127.0.0.1:4100/api/board TARGET_TOKEN=... \
   npm run migrate
 ```
+
+## Claude session cards
+
+On a machine with Herdctrl Board session logging configured, install or update the hook and reporter from the repository root:
+
+```sh
+mkdir -p ~/.local/bin
+install -m 644 board-node/hooks/herdctrl_claude_session.py ~/.local/bin/
+install -m 755 board-node/hooks/herdctrl-{report,claude-hook} ~/.local/bin/
+```
+
+Claude Code calls `~/.local/bin/herdctrl-claude-hook` with `prompt` on UserPromptSubmit, `post` on PostToolUse (Bash, Edit, Write, AskUserQuestion), `pre` on PreToolUse (AskUserQuestion), and `stop` on Stop. The hook reads the transcript path supplied by Claude, including in worktrees. It captures the opening request with leading system reminders removed and uses Claude's session title as it becomes available. The reporter retains its existing prompt-preview and card length limits.
+
+Run the hook regression tests with `python3 -m unittest discover -s board-node/hooks`.
