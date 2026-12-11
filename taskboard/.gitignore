@@ -1,4 +1,0 @@
-.taskboard.sqlite3*
-__pycache__/
-build/
-*.egg-info/

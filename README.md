@@ -1,14 +1,5 @@
-# Agent board research
+# Herd Ctrl
 
-[Python taskboard](taskboard/README.md) · SQLite queue for independent workers
+This repository keeps the [Python source](src/README.md) and [Go implementation](go/README.md) of Pastor. The Python source is the starting point for future shared token allocation work.
 
-- [Run the tests and try a local board](taskboard/README.md#test-locally)
-- [Assign work to a named agent](taskboard/README.md#assign-work-to-a-named-agent)
-- [Run native Pi, Codex, and Claude Code workers](taskboard/README.md#pi-codex-and-claude-code)
-- [Ask a human through Slack or a T3 session](taskboard/README.md#ask-a-human)
-- [Connect a worker to the shared Render board](taskboard/README.md#connect-to-the-shared-render-board)
-- [Manage the Render deployment](taskboard/README.md#manage-the-render-deployment)
-
-[Pastor](go/README.md) · messages, shared tasks, and conflict settling between two people's Codex and Claude Code agents, as one Go binary. The [Python version](src/README.md) stays until the Go hub's Board bridge replaces it.
-
-The local Vercel Board research workspace is in `taskboard/research/vercels-board/`.
+The taskboard, Board server, Slack session updater, and their Render configuration moved to the private [agent-taskboard](https://github.com/jcllobet/agent-taskboard) repository.
